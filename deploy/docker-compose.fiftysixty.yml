@@ -24,14 +24,34 @@ services:
       dockerfile: apps/api/Dockerfile
     restart: unless-stopped
     env_file: ${FIFTYSIXTY_ENV_FILE:-.env.fiftysixty}
+    environment:
+      DOCUMENT_CONVERTER_URL: http://converter:3000
+    networks:
+      - default
+      - converter
     ports:
       - "127.0.0.1:3001:3001"
     volumes:
       - artifact-data:/var/lib/bytecrunch/artifacts
       - ./secrets:/run/secrets:ro
     depends_on:
+      converter:
+        condition: service_started
       postgres:
         condition: service_healthy
+
+  # Turns Word documents into PDFs. It parses uploaded files, so it has no route
+  # to the internet or to any service other than the API.
+  converter:
+    image: gotenberg/gotenberg:8.40.0-libreoffice
+    restart: unless-stopped
+    environment:
+      API_DISABLE_DOWNLOAD_FROM: "true"
+      WEBHOOK_DISABLE: "true"
+      LIBREOFFICE_DENY_PRIVATE_IPS: "true"
+      LIBREOFFICE_DENY_PUBLIC_IPS: "true"
+    networks:
+      - converter
 
   web:
     build:
@@ -44,6 +64,10 @@ services:
       - "127.0.0.1:3000:3000"
     depends_on:
       - api
+
+networks:
+  converter:
+    internal: true
 
 volumes:
   postgres-data:

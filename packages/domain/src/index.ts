@@ -259,13 +259,34 @@ export const AgreementPartySchema = z.object({
 });
 export type AgreementParty = z.infer<typeof AgreementPartySchema>;
 
+// A stored Word file. Bytes live in the document store, addressed by digest.
+export const WordDocumentSchema = z.object({
+  sha256: z.string().regex(/^[a-f0-9]{64}$/),
+  fileName: z.string().min(1).max(255),
+  sizeBytes: z.number().int().positive(),
+});
+export type WordDocument = z.infer<typeof WordDocumentSchema>;
+
+export const MAX_WORD_DOCUMENT_BYTES = 15 * 1024 * 1024;
+export const UploadWordDocumentSchema = z.object({
+  fileName: z.string().min(1).max(255).regex(/\.docx$/i, 'Upload a Word document in .docx format.'),
+  contentBase64: z.base64().min(1).max(Math.ceil(MAX_WORD_DOCUMENT_BYTES / 3) * 4),
+});
+export type UploadWordDocument = z.infer<typeof UploadWordDocumentSchema>;
+
+export const TEMPLATE_VARIABLES = [
+  '{{sender.legal_name}}', '{{sender.business_address}}', '{{counterparty.legal_name}}', '{{counterparty.business_address}}', '{{signature_blocks}}',
+] as const;
+
 export const TemplateSchema = z.object({
   id: z.string().min(1),
   key: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
   name: z.string().min(1).max(160),
   version: z.number().int().positive(),
   description: z.string().max(500).default(''),
+  // For Word templates this is the text extracted from the document.
   content: z.string().min(1),
+  document: WordDocumentSchema.nullable().default(null),
   createdAt: z.string().datetime(),
 });
 export type Template = z.infer<typeof TemplateSchema>;
@@ -402,6 +423,10 @@ export const ReviewTurnSchema = z.object({
   message: z.string().max(2000).default(''), sentAt: z.string().datetime(), returnedAt: z.string().datetime().nullable(),
 });
 
+// `text` keeps the unfilled placeholders so party details can be applied again.
+export const AgreementDocumentSchema = WordDocumentSchema.extend({ text: z.string().min(1) });
+export type AgreementDocument = z.infer<typeof AgreementDocumentSchema>;
+
 export const AgreementSchema = z.object({
   id: z.string().min(1),
   tenantId: z.string().min(1),
@@ -413,6 +438,9 @@ export const AgreementSchema = z.object({
   revision: z.number().int().positive(),
   content: z.string().min(1),
   contentSha256: z.string().length(64),
+  document: AgreementDocumentSchema.nullable().default(null),
+  // The sender's unsent edits. The counterparty never sees these.
+  documentDraft: AgreementDocumentSchema.nullable().default(null),
   participants: z.array(ParticipantSchema),
   parties: z.array(AgreementPartySchema).default([]),
   suggestions: z.array(SuggestionSchema),
@@ -439,9 +467,13 @@ export const CreateTemplateSchema = TemplateSchema.pick({
   key: true,
   name: true,
   description: true,
-  content: true,
+}).extend({
+  content: z.string().min(1).optional(),
+  document: UploadWordDocumentSchema.optional(),
+}).refine((value) => (value.content === undefined) !== (value.document === undefined), {
+  message: 'Provide either document text or a Word document.',
 });
-export type CreateTemplate = z.infer<typeof CreateTemplateSchema>;
+export type CreateTemplate = z.input<typeof CreateTemplateSchema>;
 
 export const CreateParticipantSchema = z.object({
   email: z.string().email(),
@@ -645,6 +677,7 @@ export function canTransition(from: AgreementStatus, to: AgreementStatus): boole
 }
 
 export function assertReadyForSignature(agreement: Agreement, completingReviewSide: 'sender' | 'counterparty' = 'sender'): void {
+  if (agreement.documentDraft) throw new Error('Send your document changes to the counterparty before signing can begin.');
   if (agreement.suggestions.some((suggestion) => suggestion.status === 'open')) {
     throw new Error('All suggestions must be resolved before signing can begin.');
   }

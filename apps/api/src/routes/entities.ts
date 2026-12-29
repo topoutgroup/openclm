@@ -18,6 +18,7 @@ import {
   createInvitationToken,
   hashInvitationToken,
 } from "../external-auth.js";
+import { copyTemplate } from "../documents.js";
 import type { Repository } from "../repository.js";
 
 type EntityRouteServices = {
@@ -90,12 +91,7 @@ export function registerEntityRoutes(
       .filter((item) => item.key === "mutual-nda")
       .sort((a, b) => b.version - a.version)[0];
     if (sourceTemplate)
-      await repository.createTemplate(entity.id, {
-        key: sourceTemplate.key,
-        name: sourceTemplate.name,
-        description: sourceTemplate.description,
-        content: sourceTemplate.content,
-      });
+      await copyTemplate(repository, "bytecrunch", sourceTemplate, entity.id);
     return context.json(entity, 201);
   });
 

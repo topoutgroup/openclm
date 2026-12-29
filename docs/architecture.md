@@ -54,6 +54,14 @@ Server integrations use entity-owned OAuth2 client credentials. `/oauth/token` i
 
 The recommended participant integration is `shared_oidc`. The host backend starts a handoff using the subject from its authenticated session, but that assertion does not create a signing session by itself. Contracts performs Authorization Code + PKCE against the entity's participant OIDC plugin, verifies the ID token signature, issuer, audience, state, nonce, verified email, and exact expected subject, then stores the resulting external principal and authentication context in signature evidence. This lets Cognito or another customer identity provider remain the source of truth without asking the person to link two accounts. `host_asserted` is an explicit lower-separation alternative for integrations that own and accept the entire authentication boundary. Ordinary email invitation and passkey recovery remain independent standalone flows.
 
+## Word documents
+
+A template or agreement can carry a Word file. The stored .docx is the source of truth and is content-addressed through `ArtifactStorage`; `content` holds only its text, for search and field checks. Uploads are rejected if they contain macros, content linked from outside the file, unresolved tracked changes, or unknown fields.
+
+Fields such as `{{counterparty.legal_name}}` are typed as ordinary text, in the browser or in Word, and take the formatting around them. For a preview or for signing, the API fills the fields in a copy, lays out the signature area at `{{signature_blocks}}` (or at the end), and has the converter make a PDF. Marker links in the signature area become recorded positions inside that PDF. Everyone reviews that PDF, the same bytes are frozen for signing, and execution stamps the signatures onto them.
+
+The content hash of a Word agreement covers the file's digest and the filled text. The sender's edits stay in `documentDraft` until they send the review. Counterparties comment on the document but do not edit it: text redlines are tied to character positions, which a Word file does not have.
+
 ## Signing boundary
 
 Signature orchestration runs through a provider interface. Opening signing freezes immutable JSON and PDF artifacts; every signer record binds the content hash, frozen PDF hash, and envelope ID. Execution renders the adopted marks and an electronic completion page into the document, applies a PAdES-B-B detached CMS organizational seal, verifies the ByteRange and CMS signature, and stores a sealed PDF, standalone completion certificate, validation report, and manifest. Finalization can resume idempotently after an adjacent storage/seal outage.

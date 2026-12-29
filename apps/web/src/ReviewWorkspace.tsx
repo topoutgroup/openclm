@@ -167,3 +167,14 @@ export function DocumentCommentCard({ item, busy, canEdit, canResolve, onEdit, o
 }
 
 export { BusyMark };
+
+/** Changes whenever the PDF of a Word agreement would look different. */
+export function documentPreviewVersion(agreement: Agreement): string {
+  return JSON.stringify([
+    agreement.id,
+    agreement.status,
+    agreement.contentSha256,
+    agreement.documentDraft?.sha256,
+    agreement.participants.map((item) => [item.id, item.role, item.name, item.title, item.capacity]),
+  ]);
+}

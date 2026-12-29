@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import {
   browserSupportsWebAuthn,
   startAuthentication,
@@ -24,6 +24,7 @@ import {
   Braces,
   Building2,
   FilePlus2,
+  FileUp,
   Files,
   History,
   Inbox,
@@ -42,6 +43,8 @@ import {
   X,
 } from "lucide-react";
 import {
+  MAX_WORD_DOCUMENT_BYTES,
+  TEMPLATE_VARIABLES,
   requiredEntityFieldsForTemplate,
   type Agreement,
   type CreateAgreement,
@@ -55,6 +58,7 @@ import logo from "./assets/logo.svg";
 import {
   api,
   statusLabel,
+  toWordUpload,
   type EntityMemberList,
   type EntityRole,
   type Passkey,
@@ -66,6 +70,7 @@ import {
   type Integration,
 } from "./api";
 import ExternalPortal from "./ExternalPortal";
+import { WordEditorDialog } from "./WordEditorDialog";
 import {
   DirectContractEditor,
   DocumentCommentCard,
@@ -73,6 +78,7 @@ import {
   SIGNATURE_BLOCKS_PLACEHOLDER,
   SelectableContract,
   type DraftSaveState,
+  documentPreviewVersion,
   type TextSelection,
 } from "./ReviewWorkspace";
 import {
@@ -89,6 +95,9 @@ import {
   PlatformCredit,
   ThemeToggle,
 } from "./components";
+
+const WordDocument = lazy(() => import("./WordDocument"));
+const DocumentPreview = lazy(() => import("./DocumentPreview"));
 
 type View =
   "dashboard" | "my-work" | "agreements" | "templates" | "members" | "settings";
@@ -485,6 +494,7 @@ function AdminApp() {
             key={user.activeEntityId}
             templates={templates}
             entityName={activeMembership?.entity.legalName ?? "Customer entity"}
+            userName={user.name}
             canWrite={Boolean(
               activeMembership?.permissions.includes("templates.write"),
             )}
@@ -1363,23 +1373,25 @@ function latestTemplates(templates: Template[]): Template[] {
     );
 }
 
-const templateVariables = [
-  "{{sender.legal_name}}",
-  "{{sender.business_address}}",
-  "{{counterparty.legal_name}}",
-  "{{counterparty.business_address}}",
-  "{{signature_blocks}}",
-] as const;
+function assertWordFile(file: File): void {
+  if (!/\.docx$/i.test(file.name)) throw new Error("Choose a Word document saved as .docx. Open an older .doc file in Word and save it as .docx first.");
+  if (file.size > MAX_WORD_DOCUMENT_BYTES) throw new Error("Word documents may be up to 15 MB.");
+}
+
+const suggestTemplateKey = (value: string) =>
+  value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 
 function TemplateWorkspace({
   templates,
   entityName,
+  userName,
   canWrite,
   onCreated,
   onError,
 }: {
   templates: Template[];
   entityName: string;
+  userName: string;
   canWrite: boolean;
   onCreated: (template: Template) => void;
   onError: (message: string) => void;
@@ -1387,12 +1399,49 @@ function TemplateWorkspace({
   const latest = latestTemplates(templates);
   const [selectedKey, setSelectedKey] = useState(latest[0]?.key);
   const [editor, setEditor] = useState<{ base?: Template }>();
+  const [wordEditor, setWordEditor] = useState<{ base?: Template; source: Blob; fileName: string }>();
+  const [opening, setOpening] = useState(false);
+  const filePicker = useRef<HTMLInputElement>(null);
   const selected = latest.find((item) => item.key === selectedKey) ?? latest[0];
   const versions = selected
     ? templates
         .filter((item) => item.key === selected.key)
         .sort((left, right) => right.version - left.version)
     : [];
+  function importWord(file: File | undefined) {
+    if (!file) return;
+    try {
+      assertWordFile(file);
+      setWordEditor({ source: file, fileName: file.name });
+    } catch (cause) {
+      onError((cause as Error).message);
+    }
+  }
+  async function editTemplate(base: Template) {
+    if (!base.document) return setEditor({ base });
+    try {
+      setOpening(true);
+      setWordEditor({ base, source: await api.templateDocument(base.id), fileName: base.document.fileName });
+    } catch (cause) {
+      onError(cause instanceof Error ? cause.message : "Could not open the Word document.");
+    } finally {
+      setOpening(false);
+    }
+  }
+  async function publish(input: CreateTemplate) {
+    const created = await api.createTemplate(input);
+    onCreated(created);
+    setSelectedKey(created.key);
+    setEditor(undefined);
+    setWordEditor(undefined);
+  }
+  const createButtons = (
+    <div className="template-create-actions">
+      <input ref={filePicker} type="file" hidden accept=".docx" onChange={(event) => { importWord(event.target.files?.[0]); event.target.value = ""; }} />
+      <button className="button button-secondary" onClick={() => setEditor({})}><Plus /> Write as text</button>
+      <button className="button button-accent" onClick={() => filePicker.current?.click()}><FileUp /> Import Word document</button>
+    </div>
+  );
   return (
     <div className="page template-page">
       <div className="page-heading">
@@ -1407,27 +1456,13 @@ function TemplateWorkspace({
             change underneath their participants.
           </p>
         </div>
-        {canWrite && (
-          <button
-            className="button button-accent"
-            onClick={() => setEditor({})}
-          >
-            <Plus /> New template
-          </button>
-        )}
+        {canWrite && latest.length > 0 && createButtons}
       </div>
       {latest.length === 0 ? (
         <div className="work-empty">
           <BookOpen />
           <p>No templates exist for {entityName}.</p>
-          {canWrite && (
-            <button
-              className="button button-accent"
-              onClick={() => setEditor({})}
-            >
-              Create the first template
-            </button>
-          )}
+          {canWrite && createButtons}
         </div>
       ) : (
         <div className="template-workspace">
@@ -1465,9 +1500,10 @@ function TemplateWorkspace({
                 {canWrite && (
                   <button
                     className="button button-secondary"
-                    onClick={() => setEditor({ base: selected })}
+                    disabled={opening}
+                    onClick={() => void editTemplate(selected)}
                   >
-                    Edit as new version <History />
+                    {opening ? <><BusyMark /> Opening…</> : <>Edit as new version <History /></>}
                   </button>
                 )}
               </header>
@@ -1482,8 +1518,13 @@ function TemplateWorkspace({
                   Published{" "}
                   <b>{new Date(selected.createdAt).toLocaleDateString()}</b>
                 </span>
+                {selected.document && <span>
+                  Word file <b>{selected.document.fileName}</b>
+                </span>}
               </div>
-              <TemplatePreview content={selected.content} />
+              {selected.document
+                ? <WordTemplatePreview key={selected.id} template={selected} onError={onError} />
+                : <TemplatePreview content={selected.content} />}
               <div className="template-history">
                 <span className="bc-eyebrow">// VERSION HISTORY</span>
                 {versions.map((version) => (
@@ -1506,10 +1547,7 @@ function TemplateWorkspace({
           onClose={() => setEditor(undefined)}
           onSave={async (input) => {
             try {
-              const created = await api.createTemplate(input);
-              onCreated(created);
-              setSelectedKey(created.key);
-              setEditor(undefined);
+              await publish(input);
             } catch (cause) {
               onError(
                 cause instanceof Error
@@ -1521,7 +1559,101 @@ function TemplateWorkspace({
           }}
         />
       )}
+      {wordEditor && (
+        <WordTemplateEditor
+          {...wordEditor}
+          entityName={entityName}
+          userName={userName}
+          existingKeys={latest.map((item) => item.key)}
+          onReplace={(file) => { assertWordFile(file); setWordEditor((current) => current && { ...current, source: file, fileName: file.name }); }}
+          onClose={() => setWordEditor(undefined)}
+          onSave={publish}
+        />
+      )}
     </div>
+  );
+}
+
+function WordTemplatePreview({ template, onError }: { template: Template; onError: (message: string) => void }) {
+  const [source, setSource] = useState<Blob>();
+  const report = useRef(onError);
+  report.current = onError;
+  useEffect(() => {
+    let active = true;
+    api.templateDocument(template.id)
+      .then((blob) => active && setSource(blob))
+      .catch((cause: unknown) => active && report.current(cause instanceof Error ? cause.message : "Could not open the Word document."));
+    return () => { active = false; };
+  }, [template.id]);
+  const loading = <p className="pdf-preview-status" role="status"><BusyMark /> Opening the Word document…</p>;
+  return (
+    <section className="word-template-preview" aria-label="Word document">
+      <span className="bc-eyebrow">// WORD DOCUMENT</span>
+      <Suspense fallback={loading}>
+        {source ? <WordDocument source={source} fileName={template.document!.fileName} readOnly /> : loading}
+      </Suspense>
+    </section>
+  );
+}
+
+function WordTemplateEditor({
+  base,
+  source,
+  fileName,
+  entityName,
+  userName,
+  existingKeys,
+  onReplace,
+  onClose,
+  onSave,
+}: {
+  base?: Template;
+  source: Blob;
+  fileName: string;
+  entityName: string;
+  userName: string;
+  existingKeys: string[];
+  onReplace: (file: File) => void;
+  onClose: () => void;
+  onSave: (input: CreateTemplate) => Promise<void>;
+}) {
+  const [name, setName] = useState(base?.name ?? fileName.replace(/\.docx$/i, "").replace(/[_-]+/g, " ").trim());
+  const [key, setKey] = useState(base?.key ?? suggestTemplateKey(name));
+  const [description, setDescription] = useState(base?.description ?? "");
+  const [replaced, setReplaced] = useState(false);
+  const newVersion = Boolean(base) || existingKeys.includes(key);
+  return (
+    <WordEditorDialog
+      eyebrow={entityName.toUpperCase()}
+      title={base ? `Create ${base.name} v${base.version + 1}` : "Import a Word template"}
+      source={source}
+      fileName={fileName}
+      userName={userName}
+      unsaved={!base || replaced}
+      saveLabel={newVersion ? "Publish new version" : "Publish template"}
+      note={!base && newVersion ? "This key already exists. Publishing will create its next immutable version." : "Fields are filled in when an agreement is created. Without a signature_blocks field, signatures are added at the end of the document."}
+      onReplace={(file) => { onReplace(file); setReplaced(true); }}
+      onClose={onClose}
+      onSave={async (document) => onSave({ key, name, description, document: await toWordUpload(document, fileName) })}
+    >
+      <div className="word-editor-fields">
+        <label>
+          Template name
+          <input required maxLength={160} value={name} onChange={(event) => {
+            if (!base && (!key || key === suggestTemplateKey(name))) setKey(suggestTemplateKey(event.target.value));
+            setName(event.target.value);
+          }} />
+        </label>
+        <label>
+          Template key
+          <input required disabled={Boolean(base)} pattern="[a-z0-9]+(?:-[a-z0-9]+)*" value={key} onChange={(event) => setKey(event.target.value.toLowerCase())} />
+        </label>
+        <label>
+          Description
+          <input maxLength={500} value={description} onChange={(event) => setDescription(event.target.value)} placeholder="When should this template be used?" />
+        </label>
+      </div>
+    </WordEditorDialog>
   );
 }
 
@@ -1572,11 +1704,6 @@ function TemplateEditorModal({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const textArea = useRef<HTMLTextAreaElement>(null);
-  const suggestedKey = (value: string) =>
-    value
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-|-$/g, "");
   function insertVariable(variable: string) {
     const field = textArea.current;
     if (!field) {
@@ -1646,10 +1773,10 @@ function TemplateEditorModal({
                 required
                 value={name}
                 onChange={(event) => {
-                  const previous = suggestedKey(name);
+                  const previous = suggestTemplateKey(name);
                   setName(event.target.value);
                   if (!base && (!key || key === previous))
-                    setKey(suggestedKey(event.target.value));
+                    setKey(suggestTemplateKey(event.target.value));
                 }}
                 placeholder="Mutual NDA"
               />
@@ -1689,7 +1816,7 @@ function TemplateEditorModal({
               <span>
                 <Braces /> Insert variable
               </span>
-              {templateVariables.map((variable) => (
+              {TEMPLATE_VARIABLES.map((variable) => (
                 <button
                   type="button"
                   key={variable}
@@ -1911,6 +2038,17 @@ function AgreementDetail({
   const [signing, setSigning] = useState(false);
   const [finishingReview, setFinishingReview] = useState(false);
   const [draftState, setDraftState] = useState<DraftSaveState>("saved");
+  const [wordSource, setWordSource] = useState<Blob>();
+  async function openWordEditor() {
+    try {
+      setBusy("word");
+      setWordSource(await api.agreementDocument(agreement.id));
+    } catch (cause) {
+      onError(cause instanceof Error ? cause.message : "Could not open the Word document.");
+    } finally {
+      setBusy(undefined);
+    }
+  }
   async function mutate(action: () => Promise<Agreement>, label: string) {
     try {
       setBusy(label);
@@ -1980,8 +2118,11 @@ function AgreementDetail({
       participant.id !== agreement.createdByParticipantId &&
       participant.status === "not_invited",
   );
+  const wordFile = agreement.documentDraft ?? agreement.document;
+  const canEditWord = Boolean(wordFile) && (canEdit || agreement.status === "draft");
   const openReviewItems =
     openSuggestions.length +
+    (agreement.documentDraft ? 1 : 0) +
     agreement.documentComments.filter((item) => item.status === "open").length;
   const nextBanner =
     ownerCanSign && owner ? (
@@ -2029,7 +2170,9 @@ function AgreementDetail({
           incomingOpenSuggestions.length
             ? "Accept or keep the original explicitly, or edit the clause directly to create a counterproposal."
             : openReviewItems
-              ? "Your counterproposals and new redlines are saved. Send them when ready."
+              ? agreement.documentDraft
+                ? "Your changes to the Word document are saved. Send them when ready."
+                : "Your counterproposals and new redlines are saved. Send them when ready."
               : "You can sign now and request the remaining signatures, or request signatures and sign later."
         }
         action={
@@ -2191,6 +2334,32 @@ function AgreementDetail({
               <span>SHA-256 · {agreement.contentSha256.slice(0, 12)}…</span>
             </div>
           </header>
+          {wordFile ? (
+            <>
+              <div className="word-agreement-bar">
+                <span>
+                  {agreement.documentDraft
+                    ? "This preview includes your changes. The counterparty sees them after you send them."
+                    : "This is the document that will be signed."}
+                </span>
+                {agreement.documentDraft && canEdit && (
+                  <button className="button button-secondary button-small" disabled={Boolean(busy)} onClick={() => {
+                    if (window.confirm("Discard your unsent changes to the Word document?")) void mutate(() => api.discardAgreementDocumentDraft(agreement.id), "discard-word");
+                  }}>
+                    Discard changes
+                  </button>
+                )}
+                {canEditWord && (
+                  <button className="button button-accent button-small" disabled={Boolean(busy)} onClick={() => void openWordEditor()}>
+                    {busy === "word" ? <><BusyMark /> Opening…</> : <><FilePenLine /> Edit document</>}
+                  </button>
+                )}
+              </div>
+              <Suspense fallback={<p className="pdf-preview-status" role="status"><BusyMark /> Preparing the document…</p>}>
+                <DocumentPreview load={() => api.agreementPreview(agreement.id)} version={documentPreviewVersion(agreement)} />
+              </Suspense>
+            </>
+          ) : (
           <div className="document-paper">
             {canEdit ? (
               <DirectContractEditor
@@ -2218,13 +2387,15 @@ function AgreementDetail({
               <SignatureBlocks agreement={agreement} />
             )}
           </div>
+          )}
         </article>
         <aside className="review-panel">
           <div className="review-heading">
             <span className="bc-eyebrow bc-text-orange">// REVIEW</span>
             <strong>
-              {openSuggestions.length} open redline
-              {openSuggestions.length === 1 ? "" : "s"}
+              {wordFile
+                ? "Word document"
+                : `${openSuggestions.length} open redline${openSuggestions.length === 1 ? "" : "s"}`}
             </strong>
           </div>
           {agreement.status === "in_review" && (
@@ -2232,7 +2403,9 @@ function AgreementDetail({
               <div>
                 <span>With {agreement.reviewAssignedTo}</span>
                 <p>
-                  {canEdit
+                  {canEdit && wordFile
+                    ? "Edit the Word document or comment. Your changes stay private until you send them."
+                    : canEdit
                     ? "Edit directly in the document. Your saved redlines stay private until you send changes."
                     : "Waiting for the counterparty to send their review."}
                 </p>
@@ -2471,6 +2644,22 @@ function AgreementDetail({
           </div>
         </aside>
       </div>
+      {wordSource && wordFile && (
+        <WordEditorDialog
+          eyebrow="EDIT AGREEMENT"
+          title={agreement.title}
+          source={wordSource}
+          fileName={wordFile.fileName}
+          userName={user.name}
+          saveLabel="Save changes"
+          note={agreement.status === "draft" ? undefined : "Saved changes stay private until you send them to the counterparty."}
+          onClose={() => setWordSource(undefined)}
+          onSave={async (document) => {
+            onUpdate(await api.saveAgreementDocument(agreement.id, await toWordUpload(document, wordFile.fileName)));
+            setWordSource(undefined);
+          }}
+        />
+      )}
       {finishingReview && (
         <FinishReviewDialog
           busy={Boolean(busy)}

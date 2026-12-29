@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import {
   AlertTriangle,
   ArrowRight,
@@ -18,6 +18,7 @@ import {
   SIGNATURE_BLOCKS_PLACEHOLDER,
   SelectableContract,
   type DraftSaveState,
+  documentPreviewVersion,
   type TextSelection,
 } from "./ReviewWorkspace";
 import {
@@ -27,6 +28,8 @@ import {
 } from "./SigningExperience";
 import { BrandIdentity, BusyMark, Dialog, IconButton, PlatformCredit } from "./components";
 import type { EntityBranding } from "@bytecrunch/contracts-domain";
+
+const DocumentPreview = lazy(() => import("./DocumentPreview"));
 
 export default function ExternalPortal() {
   const [view, setView] = useState<ExternalView>();
@@ -394,6 +397,7 @@ function Workspace({
       setDownloading(false);
     }
   }
+  const isWord = Boolean(view.agreement.document);
   const canReview =
     view.agreement.status === "in_review" &&
     (view.agreement.reviewAssignedTo === "counterparty" ||
@@ -481,7 +485,7 @@ function Workspace({
       ) : canApproveAndSign ? (
         <NextActionBanner
           title="Happy with the agreement?"
-          body="You do not need to send an unchanged review back. Approve this revision and sign it now, or edit the document below to propose changes."
+          body={`You do not need to send an unchanged review back. Approve this revision and sign it now, or ${isWord ? "add a comment" : "edit the document below"} to propose changes.`}
           action={{
             label: "Approve & sign",
             onClick: () =>
@@ -497,7 +501,7 @@ function Workspace({
       ) : canReview ? (
         <NextActionBanner
           title="Your review draft"
-          body="Edit directly in the document. Saved changes stay private until you send them to the sender."
+          body={`${isWord ? "Read the document and comment on what should change. Your comments" : "Edit directly in the document. Saved changes"} stay private until you send them to the sender.`}
         />
       ) : view.agreement.status === "in_review" ? (
         <NextActionBanner
@@ -546,6 +550,11 @@ function Workspace({
             <span>Revision {view.agreement.revision}</span>
             <span>SHA-256 · {view.agreement.contentSha256.slice(0, 12)}…</span>
           </div>
+          {isWord ? (
+            <Suspense fallback={<p className="pdf-preview-status" role="status"><BusyMark /> Preparing the document…</p>}>
+              <DocumentPreview load={api.externalPreview} version={documentPreviewVersion(view.agreement)} />
+            </Suspense>
+          ) : (
           <div className="document-paper">
             {canReview && view.participant.permissions.includes("suggest") ? (
               <DirectContractEditor
@@ -570,6 +579,7 @@ function Workspace({
               <SignatureBlocks agreement={view.agreement} />
             )}
           </div>
+          )}
         </article>
         <aside className="external-actions">
           {view.agreement.status === "in_review" && (
@@ -583,9 +593,9 @@ function Workspace({
                       : incomingOpenSuggestions.length
                         ? `Accept, keep the original, or edit inline to counter ${incomingOpenSuggestions.length} incoming redline${incomingOpenSuggestions.length === 1 ? "" : "s"}.`
                         : hasDraftChanges
-                          ? "Your saved edits are private until you send these changes."
+                          ? `Your saved ${isWord ? "comments" : "edits"} are private until you send them.`
                           : canApproveAndSign
-                            ? "No changes drafted. Approve and sign above, or edit the document."
+                            ? isWord ? "No comments drafted. Approve and sign above, or comment on the document." : "No changes drafted. Approve and sign above, or edit the document."
                             : "Review the document and send your response when ready."
                     : "You sent your review. Waiting for the sender."}
                 </p>
