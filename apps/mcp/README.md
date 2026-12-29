@@ -74,13 +74,19 @@ Use `apps/mcp/Dockerfile` behind HTTPS, with `MCP_PUBLIC_URL`, `MCP_AUTH=oidc` a
 
 ## Staff sign-in (Keycloak): CIMD and DCR
 
-Here Keycloak is the authorization server, so registration is configured there ([Keycloak's MCP guide](https://www.keycloak.org/securing-apps/mcp-authz-server)).
+Here Keycloak is the authorization server. Use 26.8.4 (the compose file pins it), start it with `--features=cimd` (experimental in Keycloak), and run once per realm:
 
-1. Create a client scope with the two protocol mappers `bytecrunch-contracts` uses (audience `bytecrunch-contracts`, and the `tenant_id` claim) and make it a realm default scope, so self-registered clients get both.
-2. CIMD: needs Keycloak 26.6 or later started with `--features=cimd` (experimental). This repository's compose file pins 26.3. Add a client profile with the `client-id-metadata-document` executor and a policy with the `client-id-uri` condition, listing the assistant domains you trust.
-3. DCR: under Client registration, anonymous access policies, allow the callback hosts in Trusted Hosts and the scope above in Allowed Client Scopes.
+```sh
+KEYCLOAK_URL=https://your-keycloak KEYCLOAK_ADMIN_PASSWORD=... node infra/keycloak/enable-mcp.mjs
+```
 
-Or skip both and create one public client with PKCE `S256` and the assistant's callback, and enter its ID in the assistant.
+With Docker Compose the `keycloak-mcp` service runs it for you. It:
+
+- adds a default client scope `openclm-api`, so self-registered clients get the API's audience and `tenant_id` claim (`TENANT_ID`, default `bytecrunch`);
+- lets assistants on known hosts and local apps register (DCR). The registering address is no longer checked, only where the client sends people back to. Keycloak still asks each person for consent;
+- accepts metadata documents (CIMD) from the same hosts.
+
+Change the hosts with `MCP_CLIENT_HOSTS`. Back up an existing Keycloak database before upgrading it: Keycloak migrates the schema on start and cannot go back.
 
 ## Counterparty sign-in
 
@@ -96,7 +102,8 @@ Counterparties have no account in Keycloak, so this server is their authorizatio
 
 - Running inside any real assistant. Views were tested in a local MCP Apps host; sign-in with the MCP SDK's OAuth client.
 - Fetching a real assistant's metadata document (CIMD) over the network.
-- Sign-in against a live Keycloak, including its CIMD and DCR settings.
+- Upgrading an existing Keycloak database from 26.3. Sign-in, CIMD and DCR were tested on a fresh 26.8.4.
+- Fetching a real assistant's metadata document through Keycloak.
 - The Docker image build.
 
 Word document import and signing are not covered.

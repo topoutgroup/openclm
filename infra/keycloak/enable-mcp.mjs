@@ -1,0 +1,101 @@
+/**
+ * Lets MCP clients (AI assistants) sign staff in: Client ID Metadata Documents and Dynamic Client
+ * Registration. Safe to run again, and on a realm that already exists (realm import would skip it).
+ *
+ *   KEYCLOAK_URL=http://localhost:8080 KEYCLOAK_ADMIN_PASSWORD=admin node infra/keycloak/enable-mcp.mjs
+ *
+ * CIMD needs Keycloak started with --features=cimd.
+ */
+const env = process.env;
+const base = (env.KEYCLOAK_URL ?? 'http://localhost:8080').replace(/\/$/, '');
+const realm = env.KEYCLOAK_REALM ?? 'bytecrunch';
+const tenant = env.TENANT_ID ?? 'bytecrunch';
+const audience = env.OIDC_AUDIENCE ?? 'bytecrunch-contracts';
+const list = (value) => value.split(',').map((item) => item.trim()).filter(Boolean);
+/** Hosts whose assistants may register or present a metadata document. */
+const hosts = list(env.MCP_CLIENT_HOSTS ?? 'claude.ai,claude.com,chatgpt.com,vscode.dev,cursor.com,www.cursor.com,callback.mistral.ai,oauth-redirect.googleusercontent.com');
+/** Desktop assistants return to the person's own machine. */
+const loopback = ['localhost', '127.0.0.1'];
+const allowHttp = env.MCP_CIMD_ALLOW_HTTP === 'true'; // local testing only
+
+if (!env.KEYCLOAK_ADMIN_PASSWORD) throw new Error('Set KEYCLOAK_ADMIN_PASSWORD.');
+
+async function token() {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const response = await fetch(`${base}/realms/master/protocol/openid-connect/token`, {
+        method: 'POST',
+        body: new URLSearchParams({ grant_type: 'password', client_id: 'admin-cli', username: env.KEYCLOAK_ADMIN ?? 'admin', password: env.KEYCLOAK_ADMIN_PASSWORD }),
+      });
+      if (response.ok && (await fetch(`${base}/realms/${realm}`)).ok) return (await response.json()).access_token;
+      if (response.status === 401) throw Object.assign(new Error('Keycloak refused the admin sign-in.'), { final: true });
+      throw new Error(`Keycloak answered ${response.status}.`);
+    } catch (error) {
+      if (error.final || attempt >= 60) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+    }
+  }
+}
+
+const bearer = await token();
+async function admin(method, path, body) {
+  const response = await fetch(`${base}/admin/realms/${realm}${path}`, {
+    method,
+    headers: { authorization: `Bearer ${bearer}`, ...(body ? { 'content-type': 'application/json' } : {}) },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  if (!response.ok) throw new Error(`${method} ${path}: ${response.status} ${await response.text()}`);
+  const text = await response.text();
+  return text ? JSON.parse(text) : undefined;
+}
+
+// 1. A default scope, so that a self-registered client gets the API's audience and tenant claim.
+const SCOPE = 'openclm-api';
+const claims = { 'id.token.claim': 'false', 'access.token.claim': 'true' };
+const findScope = async () => (await admin('GET', '/client-scopes')).find((item) => item.name === SCOPE);
+if (!(await findScope())) {
+  await admin('POST', '/client-scopes', {
+    name: SCOPE, protocol: 'openid-connect',
+    attributes: { 'include.in.token.scope': 'false', 'display.on.consent.screen': 'true', 'consent.screen.text': 'Act for you in Contracts' },
+    protocolMappers: [
+      { name: 'contracts audience', protocol: 'openid-connect', protocolMapper: 'oidc-audience-mapper', config: { 'included.client.audience': audience, ...claims } },
+      { name: 'tenant', protocol: 'openid-connect', protocolMapper: 'oidc-hardcoded-claim-mapper', config: { 'claim.name': 'tenant_id', 'claim.value': tenant, 'jsonType.label': 'String', ...claims } },
+    ],
+  });
+}
+const scopeId = (await findScope()).id;
+if (!(await admin('GET', '/default-default-client-scopes')).some((item) => item.id === scopeId)) {
+  await admin('PUT', `/default-default-client-scopes/${scopeId}`);
+}
+
+// 2. Dynamic Client Registration. Hosted assistants register from addresses that cannot be listed,
+//    so the check is on where the client sends people back to, not on who is calling.
+const policies = await admin('GET', '/components?type=org.keycloak.services.clientregistration.policy.ClientRegistrationPolicy');
+const trusted = policies.find((item) => item.providerId === 'trusted-hosts' && item.subType === 'anonymous');
+if (trusted) {
+  await admin('PUT', `/components/${trusted.id}`, { ...trusted, config: {
+    'host-sending-registration-request-must-match': ['false'],
+    'client-uris-must-match': ['true'],
+    'trusted-hosts': [...new Set([...(trusted.config['trusted-hosts'] ?? []), ...hosts, ...loopback])],
+  } });
+}
+
+// 3. Client ID Metadata Documents. Other profiles and policies in the realm are kept.
+const NAME = 'openclm-mcp-cimd';
+const profiles = await admin('GET', '/client-policies/profiles');
+await admin('PUT', '/client-policies/profiles', { profiles: [...(profiles.profiles ?? []).filter((item) => item.name !== NAME), {
+  name: NAME, description: 'MCP clients identified by a metadata document',
+  executors: [{ executor: 'client-id-metadata-document', configuration: {
+    'cimd-allow-http-scheme': allowHttp, 'cimd-allow-permitted-domains': [...hosts, ...loopback], 'cimd-restrict-same-domain': false,
+  } }],
+}] });
+const current = await admin('GET', '/client-policies/policies');
+await admin('PUT', '/client-policies/policies', { policies: [...(current.policies ?? []).filter((item) => item.name !== NAME), {
+  name: NAME, description: 'Client ids that are URLs on trusted hosts', enabled: true,
+  conditions: [{ condition: 'client-id-uri', configuration: {
+    'client-id-uri-scheme': allowHttp ? ['https', 'http'] : ['https'], 'client-id-uri-allow-permitted-domains': allowHttp ? [...hosts, ...loopback] : hosts,
+  } }],
+  profiles: [NAME],
+}] });
+
+console.log(`Realm "${realm}" accepts MCP clients (CIMD and DCR) from: ${hosts.join(', ')}, and local apps.`);

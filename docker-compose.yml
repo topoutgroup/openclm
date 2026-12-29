@@ -19,8 +19,9 @@ services:
       retries: 20
 
   keycloak:
-    image: quay.io/keycloak/keycloak:26.3
-    command: ["start-dev", "--import-realm"]
+    image: quay.io/keycloak/keycloak:26.8.4
+    # cimd (experimental in Keycloak) lets AI assistants identify themselves by URL. See apps/mcp/README.md.
+    command: ["start-dev", "--import-realm", "--features=cimd"]
     environment:
       KC_DB: postgres
       KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
@@ -38,6 +39,19 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+
+  # One-off: lets MCP clients sign staff in (CIMD and DCR). Safe to run again.
+  keycloak-mcp:
+    image: node:22-alpine
+    command: ["node", "/setup/enable-mcp.mjs"]
+    environment:
+      KEYCLOAK_URL: http://keycloak:8080
+      KEYCLOAK_ADMIN: admin
+      KEYCLOAK_ADMIN_PASSWORD: admin
+    volumes:
+      - ./infra/keycloak/enable-mcp.mjs:/setup/enable-mcp.mjs:ro
+    depends_on:
+      - keycloak
 
   mailpit:
     image: axllent/mailpit:v1.27
