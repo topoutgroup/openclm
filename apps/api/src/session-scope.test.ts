@@ -33,7 +33,7 @@ async function setup() {
   await repository.createTemplate('target', { key: source.key, name: source.name, description: source.description, content: source.content });
   await repository.createAgreement('target', CreateAgreementSchema.parse({ title: 'Target NDA', templateKey: source.key, participants: [{ email: victimEmail, name: 'Victim', role: 'signatory', required: true }] }));
   const spoofed = await cookie({ email: victimEmail, issuer: config.OIDC_ISSUER_URL, tenantId: 'attacker' }, 'victim-platform-subject');
-  return { app, repository, platform, spoofed };
+  return { app, repository, platform, spoofed, victim };
 }
 
 describe('company SSO session scope', () => {
@@ -82,6 +82,27 @@ describe('company SSO session scope', () => {
   it('asks for a new sign-in when a session does not state its origin', async () => {
     const { app } = await setup();
     expect((await app.request('/v1/me', { headers: await cookie({ email: victimEmail, tenantId: 'target' }) })).status).toBe(401);
+  });
+
+  it('does not add the account behind an asserted email to the company', async () => {
+    const { app, repository, platform, spoofed, victim } = await setup();
+    const spoofedMe = await (await app.request('/v1/me', { headers: spoofed })).json() as { id: string };
+    expect(spoofedMe.id).not.toBe(victim.id);
+    expect((await repository.listEntityMemberships(victim.id)).map((item) => item.entityId)).toEqual(['target']);
+    expect(await (await app.request('/v1/me', { headers: platform })).json()).toMatchObject({ id: victim.id, activeEntityId: 'target' });
+    expect((await repository.findAccountByEmail(victimEmail))?.id).toBe(victim.id);
+    const again = await cookie({ email: victimEmail, issuer: 'https://new-idp.example', tenantId: 'attacker' }, 'new-subject');
+    expect(await (await app.request('/v1/me', { headers: again })).json()).toMatchObject({ id: spoofedMe.id });
+  });
+
+  it('keeps the existing account of someone who already belongs to the company', async () => {
+    const { app, repository } = await setup();
+    const member = await repository.findOrCreateAccountByEmail('member@other.example', 'Member');
+    const membership = await repository.grantEntityMembership(member.id, 'attacker', ['administrator'], permissionsForEntityRoles(['administrator']));
+    const headers = await cookie({ email: 'member@other.example', issuer: 'https://idp.example', tenantId: 'attacker' }, 'member');
+    expect(await (await app.request('/v1/me', { headers })).json()).toMatchObject({ id: member.id, entities: [{ roles: ['administrator'] }] });
+    membership.status = 'suspended'; await repository.saveEntityMembership(membership);
+    expect((await app.request('/v1/agreements', { headers })).status).toBe(403);
   });
 
   it('issues a company-limited session from the real SSO callback', async () => {

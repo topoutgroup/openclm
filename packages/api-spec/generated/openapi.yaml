@@ -2385,6 +2385,9 @@ components:
         createdAt:
           type: string
           format: date-time
+        companySsoEntityId:
+          type: string
+          description: Set when only this company's SSO vouches for the email.
     AddInstallationOwner:
       type: object
       required:

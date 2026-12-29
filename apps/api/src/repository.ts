@@ -137,7 +137,8 @@ export interface Repository {
   claimPendingOutbox(limit: number): Promise<NotificationOutbox[]>;
   saveOutbox(item: NotificationOutbox): Promise<void>;
   deliveryQueueStats(): Promise<DeliveryQueueStats>;
-  findOrCreateAccountByIdentity(provider: 'dev' | 'oidc', issuer: string, subject: string, email: string, displayName: string): Promise<Account>;
+  findAccountByIdentity(provider: 'dev' | 'oidc', issuer: string, subject: string): Promise<Account | undefined>;
+  findOrCreateAccountByIdentity(provider: 'dev' | 'oidc', issuer: string, subject: string, email: string, displayName: string, companySsoEntityId?: string): Promise<Account>;
   findOrCreateAccountByEmail(email: string, displayName: string): Promise<Account>;
   findAccountByEmail(email: string): Promise<Account | undefined>;
   getAccount(id: string): Promise<Account | undefined>;
@@ -431,19 +432,35 @@ export class MemoryRepository implements Repository {
     });
     return { notification: summarize(this.notificationOutbox), webhook: summarize(this.webhookDeliveries) };
   }
-  async findOrCreateAccountByIdentity(provider: 'dev' | 'oidc', issuer: string, subject: string, email: string, displayName: string) {
+  async findAccountByIdentity(provider: 'dev' | 'oidc', issuer: string, subject: string) {
     const identity = this.authIdentities.find((item) => item.provider === provider && item.issuer === issuer && item.subject === subject);
-    if (identity) return structuredClone(this.accounts.find((item) => item.id === identity.accountId)!);
-    const account = await this.findOrCreateAccountByEmail(email, displayName);
+    return identity ? structuredClone(this.accounts.find((item) => item.id === identity.accountId)!) : undefined;
+  }
+  // Company SSO may use an installation-wide account only if that person already
+  // belongs to the company. Otherwise it gets an account of its own.
+  protected async findOrCreateCompanySsoAccount(entityId: string, email: string, displayName: string): Promise<Account> {
+    const existing = await this.findAccountByEmail(email);
+    if (existing && (await this.listEntityMemberships(existing.id)).some((item) => item.entityId === entityId)) return existing;
+    return this.findOrCreateScopedAccount(entityId, email, displayName);
+  }
+  protected async findOrCreateScopedAccount(entityId: string, email: string, displayName: string): Promise<Account> {
+    const normalized = email.toLowerCase(); const existing = this.accounts.find((item) => item.email === normalized && item.companySsoEntityId === entityId);
+    if (existing) return structuredClone(existing);
+    const account = AccountSchema.parse({ id: `acct_${randomUUID()}`, email: normalized, displayName, createdAt: now(), companySsoEntityId: entityId }); this.accounts.push(account); return structuredClone(account);
+  }
+  async findOrCreateAccountByIdentity(provider: 'dev' | 'oidc', issuer: string, subject: string, email: string, displayName: string, companySsoEntityId?: string) {
+    const linked = await this.findAccountByIdentity(provider, issuer, subject);
+    if (linked) return linked;
+    const account = companySsoEntityId ? await this.findOrCreateCompanySsoAccount(companySsoEntityId, email, displayName) : await this.findOrCreateAccountByEmail(email, displayName);
     this.authIdentities.push(AuthIdentitySchema.parse({ id: `auth_${randomUUID()}`, accountId: account.id, provider, issuer, subject, emailVerified: true, createdAt: now() }));
     return account;
   }
   async findOrCreateAccountByEmail(email: string, displayName: string) {
-    const normalized = email.toLowerCase(); const existing = this.accounts.find((item) => item.email === normalized);
+    const normalized = email.toLowerCase(); const existing = this.accounts.find((item) => item.email === normalized && !item.companySsoEntityId);
     if (existing) return structuredClone(existing);
     const account = AccountSchema.parse({ id: `acct_${randomUUID()}`, email: normalized, displayName, createdAt: now() }); this.accounts.push(account); return structuredClone(account);
   }
-  async findAccountByEmail(email: string) { const value = this.accounts.find((item) => item.email === email.toLowerCase()); return value ? structuredClone(value) : undefined; }
+  async findAccountByEmail(email: string) { const value = this.accounts.find((item) => item.email === email.toLowerCase() && !item.companySsoEntityId); return value ? structuredClone(value) : undefined; }
   async getAccount(id: string) { const value = this.accounts.find((item) => item.id === id); return value ? structuredClone(value) : undefined; }
   async getCustomerEntity(id: string) { const value = this.customerEntities.find((item) => item.id === id); return value ? structuredClone(value) : undefined; }
   async findCustomerEntityBySlug(slug: string) { const value = this.customerEntities.find((item) => item.slug === slug); return value ? structuredClone(value) : undefined; }
@@ -829,10 +846,22 @@ export class PostgresRepository extends MemoryRepository {
     };
     const [notification, webhook] = await Promise.all([summarize('notification_outbox'), summarize('webhook_deliveries')]); return { notification, webhook };
   }
-  override async findOrCreateAccountByIdentity(provider: 'dev' | 'oidc', issuer: string, subject: string, email: string, displayName: string) {
+  override async findAccountByIdentity(provider: 'dev' | 'oidc', issuer: string, subject: string) {
     const found = await this.pool.query('SELECT account.payload FROM auth_identities identity JOIN accounts account ON account.id=identity.account_id WHERE identity.provider=$1 AND identity.issuer=$2 AND identity.subject=$3', [provider, issuer, subject]);
-    if (found.rows[0]) return AccountSchema.parse(found.rows[0].payload);
-    const account = await this.findOrCreateAccountByEmail(email, displayName);
+    return found.rows[0] ? AccountSchema.parse(found.rows[0].payload) : undefined;
+  }
+  // The email column is the unique lookup key. The prefix is not a valid email
+  // address, so email lookups never return a company's own accounts.
+  protected override async findOrCreateScopedAccount(entityId: string, email: string, displayName: string) {
+    const normalized = email.toLowerCase(); const key = `company-sso:${entityId}:${normalized}`;
+    const account = AccountSchema.parse({ id: `acct_${randomUUID()}`, email: normalized, displayName, createdAt: now(), companySsoEntityId: entityId });
+    await this.pool.query('INSERT INTO accounts (id,email,payload) VALUES ($1,$2,$3) ON CONFLICT (email) DO NOTHING', [account.id, key, JSON.stringify(account)]);
+    const resolved = await this.pool.query('SELECT payload FROM accounts WHERE email=$1', [key]); return AccountSchema.parse(resolved.rows[0]?.payload ?? account);
+  }
+  override async findOrCreateAccountByIdentity(provider: 'dev' | 'oidc', issuer: string, subject: string, email: string, displayName: string, companySsoEntityId?: string) {
+    const linked = await this.findAccountByIdentity(provider, issuer, subject);
+    if (linked) return linked;
+    const account = companySsoEntityId ? await this.findOrCreateCompanySsoAccount(companySsoEntityId, email, displayName) : await this.findOrCreateAccountByEmail(email, displayName);
     const identity = AuthIdentitySchema.parse({ id: `auth_${randomUUID()}`, accountId: account.id, provider, issuer, subject, emailVerified: true, createdAt: now() });
     await this.pool.query('INSERT INTO auth_identities (id,provider,issuer,subject,account_id,payload) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (provider,issuer,subject) DO NOTHING', [identity.id, provider, issuer, subject, account.id, JSON.stringify(identity)]);
     const resolved = await this.pool.query('SELECT account.payload FROM auth_identities identity JOIN accounts account ON account.id=identity.account_id WHERE identity.provider=$1 AND identity.issuer=$2 AND identity.subject=$3', [provider, issuer, subject]);

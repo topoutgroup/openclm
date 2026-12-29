@@ -141,7 +141,7 @@ export function registerEntityRoutes(
     const existingAccounts = await Promise.all(
       existingMembers.map((item) => repository.getAccount(item.accountId)),
     );
-    if (existingAccounts.some((account) => account?.email === email))
+    if (existingAccounts.some((account) => account?.email === email && !account.companySsoEntityId))
       return context.json(
         {
           error: "already_member",

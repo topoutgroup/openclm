@@ -37,6 +37,10 @@ The first administrator uses the deployment's platform identity provider to crea
 
 Company administrators control their own OIDC issuer and signing keys, so the email address and issuer it asserts are trusted only inside that company. A company SSO session therefore reaches one entity only: it cannot switch to the account's other entities, see their work in the action inbox, accept their invitations, create another entity, use the bootstrap rules, or open the Installation page. Its `AuthIdentity` is keyed by the entity as well as issuer and subject. A member of several entities signs in with the platform identity provider to move between them.
 
+Company SSO uses a person's installation-wide `Account` only if they already belong to that company. Otherwise it creates an account that exists for that company alone, marked with `companySsoEntityId`. To let such a person also use the platform sign-in, invite their email address from **People**.
+
+API bearer tokens need a verified email (`email_verified: true`) before they can find or create an account. Tokens without an email claim, such as those of machine clients, get an account of their own.
+
 Templates, agreements, sender details, members, and policies follow the active entity. The template library therefore shows and versions only templates owned by the selected customer entity; publishing an edit creates a new immutable version rather than changing agreements already in progress. For platform sign-ins, the personal action inbox spans memberships so an entity switch cannot hide a required signature.
 
 ## Customer-entity invitation flow
@@ -54,7 +58,7 @@ An entity invitation grants application access only. It does not prove that the 
 
 1. The sender creates an agreement participant and sends an invitation.
 2. A GET displays the invitation landing experience but does not consume the token.
-3. Explicit exchange creates or resolves an account, grants `AgreementAccess`, links the participant, and consumes the invitation.
+3. Explicit exchange creates or resolves an account, grants `AgreementAccess`, links the participant, and consumes the invitation. It opens that one agreement only: the sender can copy the link, so it does not prove control of the email address. The inbox and passkeys need an emailed code, an emailed return link or an existing passkey.
 4. The recipient reviews and signs in an agreement-scoped session.
 5. If the browser/session is lost, reopening the accepted invitation sends a fresh 15-minute access email.
 6. The fresh link is consumed once and restores access through the durable assignment.

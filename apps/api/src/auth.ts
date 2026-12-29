@@ -21,6 +21,9 @@ export interface AuthUser {
   platformIdentity: boolean;
   email: string;
   emailVerified: boolean;
+  // The token claimed an email its provider has not verified. That address must
+  // never be used to find or create an account.
+  unverifiedEmail?: boolean;
   name: string;
   tenantId: string;
   scopes: string[];
@@ -125,8 +128,9 @@ export function authMiddleware(): MiddlewareHandler {
           authProvider: 'oidc',
           authIssuer: config.OIDC_ISSUER_URL,
           platformIdentity: true,
-          email: String(payload.email ?? `${payload.sub}@service.local`),
-          emailVerified: Boolean(payload.email_verified),
+          email: typeof payload.email === 'string' && payload.email_verified === true ? payload.email : `${payload.sub}@service.local`,
+          emailVerified: payload.email_verified === true,
+          unverifiedEmail: payload.email !== undefined && payload.email_verified !== true,
           name: String(payload.name ?? payload.preferred_username ?? payload.sub),
           tenantId: String(payload.tenant_id ?? 'bytecrunch'),
           scopes: String(payload.scope ?? '').split(' ').filter(Boolean),
@@ -158,15 +162,20 @@ const participantCallbackUri = () => new URL('/auth/participant-callback', confi
 
 async function entityMetadata(repository: Repository, entityId: string): Promise<{ metadata: OidcMetadata; issuer: string; clientId: string; clientSecret: string; emailDomains: string[] }> {
   const connection = await enterpriseOidcConnection(repository, entityId); if (!connection) throw new Error('Enterprise SSO is not enabled for this entity.');
-  const issuer = String(connection.issuerUrl).replace(/\/$/, ''); await assertExternalUrlAllowed(issuer, 'OIDC issuer'); const discoveryIssuer = issuer === config.OIDC_ISSUER_URL.replace(/\/$/, '') && config.OIDC_INTERNAL_ISSUER_URL ? config.OIDC_INTERNAL_ISSUER_URL.replace(/\/$/, '') : issuer; const response = await fetch(`${discoveryIssuer}/.well-known/openid-configuration`); if (!response.ok) throw new Error(`OIDC discovery failed with ${response.status}`);
+  const issuer = String(connection.issuerUrl).replace(/\/$/, ''); await assertExternalUrlAllowed(issuer, 'OIDC issuer'); const discoveryIssuer = issuer === config.OIDC_ISSUER_URL.replace(/\/$/, '') && config.OIDC_INTERNAL_ISSUER_URL ? config.OIDC_INTERNAL_ISSUER_URL.replace(/\/$/, '') : issuer; const response = await fetch(`${discoveryIssuer}/.well-known/openid-configuration`, { redirect: 'error' }); if (!response.ok) throw new Error(`OIDC discovery failed with ${response.status}`);
   const discovered = await response.json() as OidcMetadata;
+  // The platform's own discovery document may name internal hosts. Everything a
+  // company supplies, directly or through its discovery document, must be public.
+  const trustedDiscovery = issuer === config.OIDC_ISSUER_URL.replace(/\/$/, '');
+  const companyEndpoints = [connection.authorizationEndpoint, connection.tokenEndpoint, connection.jwksUri, ...(trustedDiscovery ? [] : [discovered.authorization_endpoint, discovered.token_endpoint, discovered.jwks_uri])].filter(Boolean);
+  await Promise.all(companyEndpoints.map((url) => assertExternalUrlAllowed(String(url), 'OIDC endpoint')));
   return { issuer, clientId: String(connection.clientId), clientSecret: String(connection.clientSecret), emailDomains: Array.isArray(connection.emailDomains) ? connection.emailDomains.map(String) : [], metadata: { ...discovered, ...(connection.authorizationEndpoint ? { authorization_endpoint: String(connection.authorizationEndpoint) } : {}), ...(connection.tokenEndpoint ? { token_endpoint: String(connection.tokenEndpoint) } : {}), ...(connection.jwksUri ? { jwks_uri: String(connection.jwksUri) } : {}) } };
 }
 
 async function participantMetadata(repository: Repository, entityId: string): Promise<{ metadata: OidcMetadata; issuer: string; clientId: string; clientSecret: string; identityProviderId: string }> {
   const connection = await participantOidcConnection(repository, entityId); if (!connection) throw new Error('Participant OIDC is not enabled for this entity.');
   const issuer = connection.issuerUrl.replace(/\/$/, ''); await assertExternalUrlAllowed(issuer, 'OIDC issuer');
-  const response = await fetch(`${issuer}/.well-known/openid-configuration`); if (!response.ok) throw new Error(`OIDC discovery failed with ${response.status}`);
+  const response = await fetch(`${issuer}/.well-known/openid-configuration`, { redirect: 'error' }); if (!response.ok) throw new Error(`OIDC discovery failed with ${response.status}`);
   const discovered = await response.json() as OidcMetadata;
   const metadata = { ...discovered, ...(connection.authorizationEndpoint ? { authorization_endpoint: connection.authorizationEndpoint } : {}), ...(connection.tokenEndpoint ? { token_endpoint: connection.tokenEndpoint } : {}), ...(connection.jwksUri ? { jwks_uri: connection.jwksUri } : {}) };
   await Promise.all([metadata.authorization_endpoint, metadata.token_endpoint, metadata.jwks_uri].map((url) => assertExternalUrlAllowed(url, 'OIDC endpoint')));
@@ -283,7 +292,7 @@ export function registerAuthRoutes(app: import('hono').Hono, repository: Reposit
     if (!code || !returnedState || !stateCookie) return context.text('Invalid authentication response.', 400);
     try {
       const { payload: authState } = await jwtVerify(stateCookie, secret, { algorithms: ['HS256'] }); if (authState.state !== returnedState || typeof authState.entityId !== 'string') throw new Error('State does not match');
-      const connection = await entityMetadata(repository, authState.entityId); const response = await fetch(internalUrl(connection.metadata.token_endpoint), { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: entityCallbackUri(), client_id: connection.clientId, client_secret: connection.clientSecret, code_verifier: String(authState.verifier) }) });
+      const connection = await entityMetadata(repository, authState.entityId); const response = await fetch(internalUrl(connection.metadata.token_endpoint), { method: 'POST', redirect: 'error', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: entityCallbackUri(), client_id: connection.clientId, client_secret: connection.clientSecret, code_verifier: String(authState.verifier) }) });
       if (!response.ok) throw new Error(`Token endpoint returned ${response.status}`); const tokens = await response.json() as { id_token: string }; const jwks = createRemoteJWKSet(new URL(internalUrl(connection.metadata.jwks_uri))); const { payload } = await jwtVerify(tokens.id_token, jwks, { issuer: connection.issuer, audience: connection.clientId });
       if (payload.nonce !== authState.nonce) throw new Error('Nonce does not match'); if (typeof payload.email !== 'string' || payload.email_verified !== true) throw new Error('A verified email address is required'); const emailDomain = payload.email.toLowerCase().split('@')[1] ?? ''; if (!connection.emailDomains.includes(emailDomain)) throw new Error('This verified email domain is not allowed for the customer entity.');
       const session = await new SignJWT({ email: payload.email, emailVerified: true, name: payload.name ?? payload.preferred_username ?? payload.email, issuer: connection.issuer, tenantId: authState.entityId, scopes: ['agreements:read', 'agreements:write', 'templates:write'] }).setProtectedHeader({ alg: 'HS256' }).setSubject(String(payload.sub)).setIssuedAt().setExpirationTime('8h').sign(secret);
@@ -300,7 +309,7 @@ export function registerAuthRoutes(app: import('hono').Hono, repository: Reposit
       const handoff = await repository.getIntegrationSessionByTokenHash(authState.tokenHash);
       if (!handoff || handoff.id !== authState.integrationSessionId || handoff.tenantId !== authState.entityId || handoff.status !== 'authenticating' || new Date(handoff.expiresAt).getTime() <= Date.now()) throw new Error('The signing handoff has expired');
       const connection = await participantMetadata(repository, handoff.tenantId);
-      const response = await fetch(connection.metadata.token_endpoint, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: participantCallbackUri(), client_id: connection.clientId, client_secret: connection.clientSecret, code_verifier: String(authState.verifier) }) });
+      const response = await fetch(connection.metadata.token_endpoint, { method: 'POST', redirect: 'error', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: participantCallbackUri(), client_id: connection.clientId, client_secret: connection.clientSecret, code_verifier: String(authState.verifier) }) });
       if (!response.ok) throw new Error(`Token endpoint returned ${response.status}`);
       const tokens = await response.json() as { id_token?: string }; if (!tokens.id_token) throw new Error('Token endpoint did not return an ID token');
       const jwks = createRemoteJWKSet(new URL(connection.metadata.jwks_uri)); const { payload } = await jwtVerify(tokens.id_token, jwks, { issuer: connection.issuer, audience: connection.clientId });

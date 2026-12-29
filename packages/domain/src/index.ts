@@ -227,6 +227,9 @@ export const CreateCustomerEntitySchema = CustomerEntitySchema.pick({
 
 export const AccountSchema = z.object({
   id: z.string().min(1), email: z.string().email(), displayName: z.string().min(1).max(160), createdAt: z.string().datetime(),
+  // Set when only this company's SSO vouches for the email. Such an account is
+  // separate from the installation-wide account with the same address.
+  companySsoEntityId: z.string().min(1).optional(),
 });
 export type Account = z.infer<typeof AccountSchema>;
 export const AuthIdentitySchema = z.object({

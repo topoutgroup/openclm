@@ -365,7 +365,10 @@ export function createApp(repository: Repository): Hono {
   app.use('/v1/*', authMiddleware());
   app.use('/v1/*', async (context, next) => {
     const authenticated = currentUser(context);
-    const account = await repository.findOrCreateAccountByIdentity(authenticated.authProvider, identityIssuerKey(authenticated), authenticated.authSubjectId, authenticated.email, authenticated.name);
+    let account = await repository.findAccountByIdentity(authenticated.authProvider, identityIssuerKey(authenticated), authenticated.authSubjectId);
+    if (!account && authenticated.unverifiedEmail) return context.json({ error: 'verified_email_required', message: 'Verify your email with the identity provider before signing in.' }, 403);
+    account ??= await repository.findOrCreateAccountByIdentity(authenticated.authProvider, identityIssuerKey(authenticated), authenticated.authSubjectId, authenticated.email, authenticated.name, authenticated.platformIdentity ? undefined : authenticated.tenantId);
+    if (authenticated.unverifiedEmail) authenticated.email = account.email;
     context.set('user', { ...authenticated, id: account.id });
     if (context.req.path === '/v1/entity-member-invitations/accept' || context.req.path === '/v1/my-work' || context.req.path === '/v1/installation' || context.req.path.startsWith('/v1/installation/')) return next();
     const reachableMemberships = async () => (await repository.listEntityMemberships(account.id)).filter((item) => sessionCanReachEntity(authenticated, item.entityId));
@@ -411,7 +414,7 @@ export function createApp(repository: Repository): Hono {
         memberships = await reachableMemberships();
       }
     }
-    if (memberships.length === 0 && authenticated.platformIdentity && (config.AUTH_MODE === 'dev' || authenticated.email.toLowerCase() === config.DEV_USER_EMAIL.toLowerCase())) {
+    if (memberships.length === 0 && authenticated.platformIdentity && (config.AUTH_MODE === 'dev' || authenticated.emailVerified && authenticated.email.toLowerCase() === config.DEV_USER_EMAIL.toLowerCase())) {
       let defaultEntity = await repository.getCustomerEntity(authenticated.tenantId);
       defaultEntity ??= await repository.createCustomerEntity({ id: authenticated.tenantId, slug: authenticated.tenantId, legalName: config.TENANT_LEGAL_NAME, businessAddress: config.TENANT_BUSINESS_ADDRESS || null, registrationNumber: null, jurisdiction: null });
       await repository.grantEntityMembership(account.id, defaultEntity.id, ['administrator'], permissionsForEntityRoles(['administrator']));
@@ -475,7 +478,6 @@ export function createApp(repository: Repository): Hono {
     await repository.createAgreementAccess(access);
     invitation.status = 'accepted'; invitation.acceptedAt = isoNow(); invitation.acceptedByAccountId = account.id; await repository.saveInvitation(invitation);
     await setExternalSession(context, { invitationId: invitation.id, agreementId: invitation.agreementId, participantId: invitation.participantId, tenantId: invitation.tenantId, accountId: account.id, authenticationMethod: 'invitation' });
-    await setRecipientSession(context, { accountId: account.id, email: account.email, authenticationMethod: 'invitation' });
     return context.json({ accepted: true });
   });
 

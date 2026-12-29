@@ -431,7 +431,7 @@ model InstallationAuditEvent { id: string; type: "settings.updated" | "owner.add
 model Installation { settings: InstallationSettings; owners: InstallationOwner[]; history: InstallationAuditEvent[]; }
 model AddInstallationOwner { email: string; }
 model EntityContext { @header("x-bytecrunch-entity-id") entityId?: string; }
-model AccountSummary { id: string; email: string; displayName: string; createdAt: utcDateTime; }
+model AccountSummary { id: string; email: string; displayName: string; createdAt: utcDateTime; @doc("Set when only this company's SSO vouches for the email.") companySsoEntityId?: string; }
 model EntityMember { membership: EntityMembershipRecord; account: AccountSummary; }
 model EntityMemberInvitation { id: string; entityId: string; email: string; roles: EntityRole[]; status: "pending" | "accepted" | "revoked" | "expired"; invitedByAccountId: string; acceptedByAccountId: string | null; expiresAt: utcDateTime; createdAt: utcDateTime; acceptedAt: utcDateTime | null; invitationUrl?: url; }
 model EntityMemberList { members: EntityMember[]; invitations: EntityMemberInvitation[]; }
