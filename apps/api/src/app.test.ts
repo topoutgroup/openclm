@@ -70,7 +70,7 @@ describe('contracts API vertical slice', () => {
     const repository = new MemoryRepository(); await repository.init(); const app = createApp(repository); const createdAt = new Date().toISOString();
     await repository.createNotification(
       { id: 'note_delivery_test', tenantId: 'bytecrunch', recipientPersonId: 'person_delivery_test', recipientEmail: 'recipient@example.com', type: 'review.assigned', title: 'Review ready', body: 'Please review.', agreementId: 'agr_delivery_test', threadId: null, actorName: 'Admin', readAt: null, createdAt },
-      { id: 'out_delivery_test', notificationId: 'note_delivery_test', recipientEmail: 'recipient@example.com', subject: 'Review ready', body: 'Please review.', actionUrl: 'http://localhost:3000/invite', status: 'pending', attempts: 0, nextAttemptAt: createdAt, lastError: null, createdAt, deliveredAt: null },
+      { tenantId: null, id: 'out_delivery_test', notificationId: 'note_delivery_test', recipientEmail: 'recipient@example.com', subject: 'Review ready', body: 'Please review.', actionUrl: 'http://localhost:3000/invite', status: 'pending', attempts: 0, nextAttemptAt: createdAt, lastError: null, createdAt, deliveredAt: null },
     );
     const firstClaim = await repository.claimPendingOutbox(1); const secondClaim = await repository.claimPendingOutbox(1);
     expect(firstClaim).toMatchObject([{ id: 'out_delivery_test', status: 'sending', attempts: 1 }]); expect(secondClaim).toEqual([]);

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import {
   AlertTriangle,
   ArrowRight,
@@ -26,7 +26,8 @@ import {
   SignatureBlocks,
   SignatureCeremony,
 } from "./SigningExperience";
-import { BrandIdentity, BusyMark, Dialog, IconButton, PlatformCredit } from "./components";
+import { BrandIdentity, BusyMark, Dialog, IconButton } from "./components";
+import { useBrandColors } from "./installation";
 import type { EntityBranding } from "@bytecrunch/contracts-domain";
 
 const DocumentPreview = lazy(() => import("./DocumentPreview"));
@@ -167,8 +168,9 @@ export default function ExternalPortal() {
 }
 
 function PortalFrame({ children, branding }: { children: ReactNode; branding?: EntityBranding | null }) {
+  useBrandColors(branding);
   return (
-    <main className="external-shell" style={{ '--bc-orange': branding?.primaryColor, '--bc-blue': branding?.secondaryColor } as CSSProperties}>
+    <main className="external-shell">
       <header className="external-header">
         <BrandIdentity branding={branding} className="external-brand" />
         <div className="external-header-actions">
@@ -179,7 +181,6 @@ function PortalFrame({ children, branding }: { children: ReactNode; branding?: E
         </div>
       </header>
       {children}
-      <PlatformCredit />
     </main>
   );
 }

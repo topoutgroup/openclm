@@ -57,13 +57,10 @@ export function registerInstallationRoutes(app: Hono, repository: Repository): v
   app.put('/v1/installation/settings', async (context) => {
     const input = UpdateInstallationSettingsSchema.parse(await context.req.json()); const user = currentUser(context);
     await repository.changeInstallation((current) => {
-      const settings: InstallationSettings = {
-        productName: input.productName,
-        logoDataUrl: input.logoDataUrl === undefined ? current.settings.logoDataUrl : input.logoDataUrl,
-        accentColor: input.accentColor ?? current.settings.accentColor,
-      };
+      const provided = Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined)) as Partial<InstallationSettings>;
+      const settings: InstallationSettings = { ...current.settings, ...provided };
       // Images are noted, not copied, into the history.
-      const shown = (field: keyof InstallationSettings, value: string | null) => (field === 'logoDataUrl' && value ? 'an image' : value);
+      const shown = (field: keyof InstallationSettings, value: string | null) => (field.endsWith('DataUrl') && value ? 'an image' : value);
       const changes = (Object.keys(settings) as Array<keyof InstallationSettings>).filter((field) => current.settings[field] !== settings[field])
         .map((field) => ({ field, before: shown(field, current.settings[field]), after: shown(field, settings[field]) }));
       return changes.length ? { record: { ...current, settings }, event: auditEvent(user, 'settings.updated', changes) } : undefined;

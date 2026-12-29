@@ -2,6 +2,7 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { DOCUMENT_PRESENTATION } from '@bytecrunch/contracts-domain';
 import App from './App';
+import { PlatformCredit } from './components';
 import { InstallationProvider } from './installation';
 import { ThemeProvider } from './theme';
 import '@fontsource/source-serif-4/latin-400.css';
@@ -23,5 +24,5 @@ rootStyle.setProperty('--document-signature-height', `${DOCUMENT_PRESENTATION.si
 rootStyle.setProperty('--document-signed-rule', DOCUMENT_PRESENTATION.signedRule);
 
 createRoot(document.getElementById('root')!).render(
-  <React.StrictMode><ThemeProvider><InstallationProvider><App /></InstallationProvider></ThemeProvider></React.StrictMode>,
+  <React.StrictMode><ThemeProvider><InstallationProvider><App /><PlatformCredit /></InstallationProvider></ThemeProvider></React.StrictMode>,
 );

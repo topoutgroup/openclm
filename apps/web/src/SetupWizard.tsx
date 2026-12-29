@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { ArrowRight, Send, UserPlus } from 'lucide-react';
-import type { EntityRole, InstallationView } from '@bytecrunch/contracts-domain';
+import { DEFAULT_PRIMARY_COLOR, DEFAULT_PRODUCT_NAME, DEFAULT_SECONDARY_COLOR, effectiveBrand, type EntityRole, type InstallationView } from '@bytecrunch/contracts-domain';
 import { api, type User } from './api';
 import { BusyMark } from './components';
 import { useInstallation } from './installation';
@@ -12,7 +12,7 @@ const slugOf = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, '-'
 const messageOf = (cause: unknown) => (cause instanceof Error ? cause.message : 'Something went wrong.');
 
 export function SetupWizard({ user, onDone, onSkip }: { user: User; onDone: (entityId: string) => void; onSkip: () => void }) {
-  const { setProductName } = useInstallation();
+  const { update } = useInstallation();
   // Setup changes the company the owner already administers, or creates their first one.
   const membership = user.entities.find((item) => item.entityId === user.activeEntityId && item.roles.includes('administrator'))
     ?? user.entities.find((item) => item.roles.includes('administrator'));
@@ -31,7 +31,7 @@ export function SetupWizard({ user, onDone, onSkip }: { user: User; onDone: (ent
     registrationNumber: current?.registrationNumber ?? '', jurisdiction: current?.jurisdiction ?? '',
   });
   const [brand, setBrand] = useState({
-    productName: '', primaryColor: current?.branding?.primaryColor ?? '#ed650f', secondaryColor: current?.branding?.secondaryColor ?? '#05a9ef',
+    productName: '', primaryColor: current?.branding?.primaryColor ?? DEFAULT_PRIMARY_COLOR, secondaryColor: current?.branding?.secondaryColor ?? DEFAULT_SECONDARY_COLOR,
     logoDataUrl: current?.branding?.logoDataUrl ?? null, markDataUrl: current?.branding?.markDataUrl ?? null,
   });
   const [mail, setMail] = useState({ host: '', port: 587, security: 'starttls' as 'starttls' | 'tls' | 'none', username: '', password: '', from: '' });
@@ -42,6 +42,10 @@ export function SetupWizard({ user, onDone, onSkip }: { user: User; onDone: (ent
     if (entityId) api.selectEntity(entityId);
     void api.installation().then((value) => {
       setInstallation(value);
+      if (value.settings.productName !== DEFAULT_PRODUCT_NAME) setBrand((form) => ({ ...form, productName: value.settings.productName }));
+      // Start from the product's saved colours, so running setup again cannot reset them.
+      const { accentColor, secondaryColor } = effectiveBrand(value.settings, current?.branding);
+      setBrand((form) => ({ ...form, primaryColor: accentColor, secondaryColor }));
       if (value.email) setMail({ ...value.email, password: '' });
     }).catch((cause) => setError(messageOf(cause)));
   }, []);
@@ -85,8 +89,10 @@ export function SetupWizard({ user, onDone, onSkip }: { user: User; onDone: (ent
     void run(async () => {
       const { productName, ...colours } = brand;
       await api.updateEntityBranding({ displayName: company.legalName.trim(), ...colours });
-      const saved = await api.updateInstallationSettings({ productName: productName.trim(), accentColor: brand.primaryColor, logoDataUrl: brand.markDataUrl ?? brand.logoDataUrl });
-      setInstallation(saved); setProductName(saved.settings.productName);
+      const saved = await api.updateInstallationSettings({ productName: productName.trim(), accentColor: brand.primaryColor, secondaryColor: brand.secondaryColor,
+        // Leaves images set on the Installation page alone when none are chosen here.
+        ...(brand.markDataUrl ?? brand.logoDataUrl ? { logoDataUrl: brand.markDataUrl ?? brand.logoDataUrl } : {}), ...(brand.logoDataUrl ? { iconDataUrl: brand.logoDataUrl } : {}) });
+      setInstallation(saved); update(saved.settings);
       next();
     });
   };
