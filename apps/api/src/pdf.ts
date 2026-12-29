@@ -234,10 +234,11 @@ export async function renderExecutedDocumentPdf(signingPdf: Uint8Array, agreemen
 async function drawSignatureMark(document: PDFDocument, fonts: Fonts, page: PDFPage, participant: Participant, x: number, y: number, width: number, height: number): Promise<void> {
   const signature = participant.signature!; const encoded = signature.method === 'drawn' ? signature.imageDataUrl?.split(',')[1] : undefined;
   if (encoded) {
-    try { const png = await document.embedPng(Buffer.from(encoded, 'base64')); page.drawImage(png, { x, y, ...png.scaleToFit(width, height) }); return; }
+    try { const png = await document.embedPng(Buffer.from(encoded, 'base64')); page.drawImage(png, { x, y, ...png.scaleToFit(width, Math.max(height, 24)) }); return; }
     catch { /* An unreadable drawing falls back to the typed name. */ }
   }
-  const size = Math.min(24, 24 * width / fonts.italic.widthOfTextAtSize(signature.typedName, 24));
+  // On a text-sized signature line the mark may rise above the line, as it would on paper.
+  const size = Math.min(24, height * 1.5, 24 * width / fonts.italic.widthOfTextAtSize(signature.typedName, 24));
   page.drawText(signature.typedName, { x, y: y + height * 0.25, size, font: fonts.italic, color: COLORS.signature });
 }
 

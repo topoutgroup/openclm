@@ -27,7 +27,7 @@ describe('Word document handling', () => {
 
   it('fills split fields, headers and special characters, and leaves other parts untouched', () => {
     const source = docx(p('A {{sender.', 'legal_name}} B {{counterparty.legal_name}} C') + p('{{signature_blocks}}') + p('Schedule'), { 'word/header1.xml': `<w:hdr ${W}>${p('{{counterparty.legal_name}}')}</w:hdr>` });
-    const filled = fillDocx(source, { '{{sender.legal_name}}': 'One & Co', '{{counterparty.legal_name}}': '<Two>' }, [{ name: 'Signer', title: 'CEO', party: 'One & Co' }]);
+    const filled = fillDocx(source, { '{{sender.legal_name}}': 'One & Co', '{{counterparty.legal_name}}': '<Two>' }, [{ name: 'Signer', title: 'CEO', email: 'ceo@example.com', party: 'One & Co', side: 'sender' }]);
     expect(texts(xml(filled))).toContain('A One &amp; Co B &lt;Two&gt; C');
     expect(texts(xml(filled, 'word/header1.xml'))).toBe('&lt;Two&gt;');
     expect(xml(filled, 'word/media/logo.png')).toBe('logo-bytes');
@@ -36,8 +36,20 @@ describe('Word document handling', () => {
   });
 
   it('adds the signature area at the end when the document does not place it', () => {
-    const filled = xml(fillDocx(docx(p('Terms')), {}, [{ name: 'Signer', title: 'CEO', party: 'One' }]));
+    const filled = xml(fillDocx(docx(p('Terms')), {}, [{ name: 'Signer', title: 'CEO', email: 'ceo@example.com', party: 'One', side: 'sender' }]));
     expect(filled.indexOf('<w:tbl')).toBeGreaterThan(filled.indexOf('Terms')); expect(filled.indexOf('<w:sectPr')).toBeGreaterThan(filled.indexOf('</w:tbl>'));
+  });
+
+  it('signs on the lines the document already has, and adds blocks only for other signers', () => {
+    const lines = (side: string) => p(`Signed: {{${side}.sig`, 'nature}} (seal)') + p(`Name: {{${side}.signatory_name}}, {{${side}.signatory_title}}, {{${side}.signatory_email}}`) + p(`Date: {{${side}.signature_date}}`);
+    const signers = [{ name: 'Ann', title: 'CEO', email: 'ceo@example.com', party: 'One', side: 'sender' as const }, { name: 'Bob', title: 'CFO', email: 'cfo@example.com', party: 'Two', side: 'counterparty' as const }];
+    const source = docx(lines('sender') + lines('counterparty')); readDocx(source);
+    const filled = xml(fillDocx(source, {}, signers)); const rule = '_'.repeat(30);
+    expect(texts(filled)).toBe(`Signed: ${rule} (seal)Name: Ann, CEO, ceo@example.comDate: ${rule}Signed: ${rule} (seal)Name: Bob, CFO, cfo@example.comDate: ${rule}`);
+    expect(filled).not.toContain('<w:tbl'); expect([...filled.matchAll(/signature-slot\.invalid\/(\d\/\w+)/g)].map((match) => match[1])).toEqual(['0/signature', '0/date', '1/signature', '1/date']);
+    const second = xml(fillDocx(source, {}, [...signers, { name: 'Cy', title: 'COO', email: 'coo@example.com', party: 'Two', side: 'counterparty' }]));
+    expect(second).toContain('<w:tbl'); expect(texts(second)).toContain('Name: Cy'); expect(second).toContain('/2/signature');
+    expect(texts(xml(fillDocx(source, {}, [signers[0]!])))).toContain(`Name: ${rule}, ${rule}, ${rule}`);
   });
 
   it.each([
@@ -49,6 +61,7 @@ describe('Word document handling', () => {
     ['tracked changes', docx(`<w:p><w:ins w:id="1" w:author="A"><w:r><w:t>new</w:t></w:r></w:ins></w:p>`), /tracked changes/],
     ['unknown fields', docx(p('{{buyer.name}}')), /Unknown field.*\{\{buyer\.name\}\}/],
     ['signatures in a header', docx(p('Terms'), { 'word/header1.xml': `<w:hdr ${W}>${p('{{signature_blocks}}')}</w:hdr>` }), /into the body/],
+    ['a signature line in a footer', docx(p('Terms'), { 'word/footer1.xml': `<w:ftr ${W}>${p('{{sender.signature}}')}</w:ftr>` }), /into the body/],
     ['no text', docx('<w:p/>'), /no text/],
   ])('rejects %s', (_name, bytes, message) => { expect(() => readDocx(bytes)).toThrow(message); });
 });

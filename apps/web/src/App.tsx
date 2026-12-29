@@ -1631,7 +1631,7 @@ function WordTemplateEditor({
       userName={userName}
       unsaved={!base || replaced}
       saveLabel={newVersion ? "Publish new version" : "Publish template"}
-      note={!base && newVersion ? "This key already exists. Publishing will create its next immutable version." : "Fields are filled in when an agreement is created. Without a signature_blocks field, signatures are added at the end of the document."}
+      note={!base && newVersion ? "This key already exists. Publishing will create its next immutable version." : "Select a blank and choose a field to replace it. If the document has its own signature lines, use the signature fields there. Otherwise signatures are added at signature_blocks, or at the end."}
       onReplace={(file) => { onReplace(file); setReplaced(true); }}
       onClose={onClose}
       onSave={async (document) => onSave({ key, name, description, document: await toWordUpload(document, fileName) })}

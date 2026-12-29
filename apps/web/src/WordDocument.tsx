@@ -78,9 +78,11 @@ export default function WordDocument({
     },
     async insertText(text) {
       const doc = instance.current?.activeEditor?.doc;
-      const target = doc && (await doc.selection.current()).selectionTarget;
-      if (!target) throw new Error("Click in the document where the field should go, then insert it.");
-      const receipt = await doc.insert({ target, value: text });
+      const selection = await doc?.selection.current();
+      const target = selection?.selectionTarget;
+      if (!doc || !target) throw new Error("Click in the document where the field should go, then insert it.");
+      // A selected blank is replaced by the field.
+      const receipt = selection.empty ? await doc.insert({ target, value: text }) : await doc.replace({ target, text });
       if (!receipt.success) throw new Error("The field could not be inserted here.");
     },
   }), []);

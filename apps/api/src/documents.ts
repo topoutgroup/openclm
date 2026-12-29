@@ -69,8 +69,9 @@ export function renderDocumentPdf(repository: Repository, agreement: Agreement, 
   if (!document) throw new Error('This agreement has no Word document.');
   const values = { ...FIELD_LABELS, '{{party_one}}': FIELD_LABELS['{{sender.legal_name}}']!, '{{party_two}}': FIELD_LABELS['{{counterparty.legal_name}}']!, ...partyVariables(agreement) };
   const blocks = orderedSignatories(agreement).map((participant) => ({
-    id: participant.id, name: participant.name, title: participant.title ?? participant.capacity?.replaceAll('_', ' ') ?? 'Authorized signatory',
+    id: participant.id, name: participant.name, email: participant.email, title: participant.title ?? participant.capacity?.replaceAll('_', ' ') ?? 'Authorized signatory',
     party: agreement.parties.find((party) => party.id === participant.partyId)?.entity.legalName ?? '[Legal entity pending]',
+    side: agreement.parties.find((party) => party.id === participant.partyId)?.role === 'sender' ? 'sender' as const : 'counterparty' as const,
   }));
   const key = createHash('sha256').update(JSON.stringify([agreement.id, agreement.revision, agreement.title, document.sha256, values, blocks])).digest('hex');
   const existing = rendered.get(key);

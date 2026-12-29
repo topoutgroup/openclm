@@ -1,6 +1,6 @@
 import { lazy, Suspense, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Braces, FileUp, Save, X } from "lucide-react";
-import { TEMPLATE_VARIABLES } from "@bytecrunch/contracts-domain";
+import { TEMPLATE_VARIABLES, WORD_SIGNATURE_VARIABLES } from "@bytecrunch/contracts-domain";
 import { BusyMark, Dialog, IconButton, InlineAlert } from "./components";
 import type { WordDocumentHandle } from "./WordDocument";
 
@@ -89,7 +89,7 @@ export function WordEditorDialog({
         {note && <p className="word-editor-note">{note}</p>}
         <div className="template-editor-toolbar word-fields">
           <span><Braces /> Insert field</span>
-          {TEMPLATE_VARIABLES.map((variable) => (
+          {[...TEMPLATE_VARIABLES, ...WORD_SIGNATURE_VARIABLES].map((variable) => (
             <button
               type="button"
               key={variable}

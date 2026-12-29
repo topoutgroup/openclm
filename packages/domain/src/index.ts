@@ -278,6 +278,12 @@ export const TEMPLATE_VARIABLES = [
   '{{sender.legal_name}}', '{{sender.business_address}}', '{{counterparty.legal_name}}', '{{counterparty.business_address}}', '{{signature_blocks}}',
 ] as const;
 
+/** Fields for documents that have their own signature lines. Only Word documents support them. */
+export const WORD_SIGNATURE_VARIABLES = [
+  '{{sender.signature}}', '{{sender.signatory_name}}', '{{sender.signatory_title}}', '{{sender.signatory_email}}', '{{sender.signature_date}}',
+  '{{counterparty.signature}}', '{{counterparty.signatory_name}}', '{{counterparty.signatory_title}}', '{{counterparty.signatory_email}}', '{{counterparty.signature_date}}',
+] as const;
+
 export const TemplateSchema = z.object({
   id: z.string().min(1),
   key: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
