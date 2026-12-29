@@ -1,17 +1,15 @@
 # Live install on Coolify as a "Docker Compose (empty)" service. Coolify generates every SERVICE_PASSWORD_*
 # value. Set the other variables, then give web, api, keycloak and mcp their domains in Coolify.
-# Files from the repository are baked into small images, so nothing needs a checkout on the server.
+# Images are built by .github/workflows/images.yml. Never build on the server. OPENCLM_REF is the commit.
+# Each service has a memory ceiling so this stack cannot starve whatever else the machine runs.
 x-urls: &urls
   WEB_URL: ${WEB_URL:?}
   API_URL: ${API_URL:?}
 
 services:
   postgres:
-    build:
-      context: https://github.com/topoutgroup/openclm.git#${OPENCLM_REF:?}
-      dockerfile_inline: |
-        FROM postgres:17-alpine
-        COPY infra/postgres/init.sql /docker-entrypoint-initdb.d/01-init.sql
+    mem_limit: 512m
+    image: ghcr.io/topoutgroup/openclm-postgres:${OPENCLM_REF:?}
     restart: unless-stopped
     environment:
       POSTGRES_USER: contracts
@@ -26,11 +24,8 @@ services:
       retries: 20
 
   keycloak:
-    build:
-      context: https://github.com/topoutgroup/openclm.git#${OPENCLM_REF:?}
-      dockerfile_inline: |
-        FROM quay.io/keycloak/keycloak:26.8.4
-        COPY deploy/keycloak/realm.production.json /opt/keycloak/data/import/realm.json
+    mem_limit: 1g
+    image: ghcr.io/topoutgroup/openclm-keycloak:${OPENCLM_REF:?}
     restart: unless-stopped
     command: ["start", "--import-realm", "--features=cimd"]
     environment:
@@ -56,11 +51,8 @@ services:
         condition: service_healthy
 
   keycloak-mcp:
-    build:
-      context: https://github.com/topoutgroup/openclm.git#${OPENCLM_REF:?}
-      dockerfile_inline: |
-        FROM node:22-alpine
-        COPY infra/keycloak/enable-mcp.mjs /setup/enable-mcp.mjs
+    mem_limit: 128m
+    image: ghcr.io/topoutgroup/openclm-keycloak-mcp:${OPENCLM_REF:?}
     restart: "no"
     command: ["node", "/setup/enable-mcp.mjs"]
     environment:
@@ -72,6 +64,7 @@ services:
   # Makes the PDF seal once and keeps it. Self-signed: PDF readers will not vouch for the signer.
   # To use a bought certificate, put it in the volume as seal.p12 with PDF_SEAL_PASSWORD.
   seal:
+    mem_limit: 128m
     image: alpine:3.22
     restart: "no"
     environment:
@@ -92,9 +85,8 @@ services:
       - seal:/seal
 
   api:
-    build:
-      context: https://github.com/topoutgroup/openclm.git#${OPENCLM_REF:?}
-      dockerfile: apps/api/Dockerfile
+    mem_limit: 768m
+    image: ghcr.io/topoutgroup/openclm-api:${OPENCLM_REF:?}
     restart: unless-stopped
     environment:
       <<: *urls
@@ -145,6 +137,7 @@ services:
   # Turns Word documents into PDFs. It parses uploaded files, so it gets its own network with
   # the API and LibreOffice is told to fetch nothing.
   converter:
+    mem_limit: 1g
     image: gotenberg/gotenberg:8.40.0-libreoffice
     restart: unless-stopped
     environment:
@@ -156,19 +149,15 @@ services:
       - converter
 
   web:
-    build:
-      context: https://github.com/topoutgroup/openclm.git#${OPENCLM_REF:?}
-      dockerfile: apps/web/Dockerfile
-      args:
-        VITE_API_URL: ${API_URL:?}
+    mem_limit: 128m
+    image: ghcr.io/topoutgroup/openclm-web:${OPENCLM_REF:?}
     restart: unless-stopped
     depends_on:
       - api
 
   mcp:
-    build:
-      context: https://github.com/topoutgroup/openclm.git#${OPENCLM_REF:?}
-      dockerfile: apps/mcp/Dockerfile
+    mem_limit: 256m
+    image: ghcr.io/topoutgroup/openclm-mcp:${OPENCLM_REF:?}
     restart: unless-stopped
     environment:
       NODE_ENV: production
