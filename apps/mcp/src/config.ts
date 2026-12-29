@@ -14,6 +14,11 @@ const EnvironmentSchema = z.object({
   OIDC_AUDIENCE: z.string().default('bytecrunch-contracts'),
   MCP_CONFIRM_SECRET: z.string().min(32).optional(),
   MCP_ALLOW_UNAUTHENTICATED: z.enum(['true', 'false']).default('false'),
+  MCP_STAFF_ENABLED: z.enum(['true', 'false']).default('true'),
+  MCP_CLIENT_ENABLED: z.enum(['true', 'false']).default('false'),
+  MCP_CLIENT_REDIRECT_URIS: z.string().default(''),
+  MCP_VIEW_ACTIONS: z.enum(['true', 'false']).default('true'),
+  MCP_TRUST_PROXY: z.enum(['true', 'false']).default('false'),
 });
 
 export interface Config {
@@ -29,6 +34,11 @@ export interface Config {
   audience: string;
   confirmSecret: string;
   allowUnauthenticated: boolean;
+  staffEnabled: boolean;
+  clientEnabled: boolean;
+  clientRedirectUris: string[];
+  viewActions: boolean;
+  trustProxy: boolean;
 }
 
 const trimSlash = (value: string) => value.replace(/\/+$/, '');
@@ -38,6 +48,7 @@ export function loadConfig(environment: NodeJS.ProcessEnv = process.env): Config
   const env = EnvironmentSchema.parse(Object.fromEntries(Object.entries(environment).filter(([, value]) => value !== '')));
   if (env.MCP_AUTH === 'oidc' && !env.OIDC_ISSUER_URL) throw new Error('MCP_AUTH=oidc requires OIDC_ISSUER_URL.');
   if (env.MCP_AUTH === 'oidc' && !env.MCP_PUBLIC_URL) throw new Error('MCP_AUTH=oidc requires MCP_PUBLIC_URL.');
+  if (env.MCP_CLIENT_ENABLED === 'true' && !['127.0.0.1', '::1', 'localhost'].includes(env.MCP_HOST) && !env.MCP_PUBLIC_URL) throw new Error('The client endpoint needs MCP_PUBLIC_URL.');
   return {
     apiUrl: trimSlash(env.OPENCLM_API_URL),
     webUrl: trimSlash(env.OPENCLM_WEB_URL),
@@ -51,5 +62,10 @@ export function loadConfig(environment: NodeJS.ProcessEnv = process.env): Config
     audience: env.OIDC_AUDIENCE,
     confirmSecret: env.MCP_CONFIRM_SECRET ?? randomBytes(32).toString('base64url'),
     allowUnauthenticated: env.MCP_ALLOW_UNAUTHENTICATED === 'true',
+    staffEnabled: env.MCP_STAFF_ENABLED === 'true',
+    clientEnabled: env.MCP_CLIENT_ENABLED === 'true',
+    clientRedirectUris: env.MCP_CLIENT_REDIRECT_URIS.split(',').map((item) => item.trim()).filter(Boolean),
+    viewActions: env.MCP_VIEW_ACTIONS === 'true',
+    trustProxy: env.MCP_TRUST_PROXY === 'true',
   };
 }

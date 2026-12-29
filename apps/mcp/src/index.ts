@@ -14,6 +14,7 @@ if (process.argv.includes('--stdio')) {
   await server.connect(new StdioServerTransport());
 } else {
   createHttpServer(config).listen(config.port, config.host, () => {
-    console.log(`OpenCLM MCP listening on ${config.publicUrl}/mcp (sign-in: ${config.auth})`);
+    if (config.staffEnabled) console.log(`OpenCLM MCP (staff) on ${config.publicUrl}/mcp (sign-in: ${config.auth})`);
+    if (config.clientEnabled) console.log(`OpenCLM MCP (counterparties) on ${config.publicUrl}/client/mcp (sign-in: emailed code)`);
   });
 }

@@ -44,3 +44,4 @@ del { background: var(--del); cursor: pointer; }
 .composer { border: 1px solid var(--accent); border-radius: 10px; padding: 10px 12px; margin: 8px 0; }
 table { width: 100%; border-collapse: collapse; }
 td { border-bottom: 1px solid var(--line); padding: 7px 4px; vertical-align: top; }
+select { font: inherit; color: inherit; background: transparent; display: block; width: 100%; padding: .4rem; margin: .25rem 0 .75rem; border: 1px solid var(--color-border-primary, #ddd); border-radius: 8px; }

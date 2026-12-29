@@ -2,21 +2,27 @@ import { createServer, type IncomingMessage, type ServerResponse, type Server } 
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from 'jose';
 import { OpenClmClient, type Fetch } from './api.js';
+import type { MetadataFetcher } from './client/cimd.js';
+import { createClientOAuth } from './client/oauth.js';
+import { Recipient } from './client/recipient.js';
+import { createClientServer } from './client/server.js';
 import type { Config } from './config.js';
 import { createMcpServer } from './server.js';
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { Tickets } from './tickets.js';
 
 const MAX_BODY = 1_000_000;
 
-export interface HttpOptions { fetcher?: Fetch; verifyKey?: JWTVerifyGetKey | undefined }
+export interface HttpOptions { fetcher?: Fetch; verifyKey?: JWTVerifyGetKey | undefined; fetchMetadata?: MetadataFetcher }
 
 const isLoopback = (host: string) => ['127.0.0.1', '::1', 'localhost'].includes(host);
 
 export function createHttpServer(config: Config, options: HttpOptions = {}): Server {
-  if (config.auth === 'none' && !isLoopback(config.host) && !config.allowUnauthenticated) {
+  if (config.staffEnabled && config.auth === 'none' && !isLoopback(config.host) && !config.allowUnauthenticated) {
     throw new Error('Refusing to serve contracts without sign-in on a public address. Set MCP_AUTH=oidc, or MCP_ALLOW_UNAUTHENTICATED=true for a throwaway test with demo data.');
   }
   const tickets = new Tickets(config.confirmSecret);
+  const clientAuth = config.clientEnabled ? createClientOAuth(config, options) : undefined;
   const resource = `${config.publicUrl}/mcp`;
   const metadataUrl = `${config.publicUrl}/.well-known/oauth-protected-resource/mcp`;
   let jwks: Promise<JWTVerifyGetKey> | undefined;
@@ -64,9 +70,30 @@ export function createHttpServer(config: Config, options: HttpOptions = {}): Ser
     return JSON.parse(Buffer.concat(chunks).toString('utf8'));
   }
 
+  async function serve(server: McpServer, request: IncomingMessage, response: ServerResponse): Promise<void> {
+    if (request.method !== 'POST') return send(response, 405, { error: 'method_not_allowed' }, { allow: 'POST' });
+    let body: unknown;
+    try { body = await readBody(request); } catch (error) { return send(response, error instanceof RangeError ? 413 : 400, { error: 'invalid_request' }); }
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined as never, enableJsonResponse: true });
+    response.on('close', () => { void transport.close(); void server.close(); });
+    await server.connect(transport as never);
+    await transport.handleRequest(request, response, body);
+  }
+
   async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    const path = new URL(request.url ?? '/', 'http://localhost').pathname;
+    const url = new URL(request.url ?? '/', 'http://localhost');
+    const path = url.pathname;
     if (path === '/health') return send(response, 200, { status: 'ok' });
+    if (clientAuth) {
+      if (await clientAuth.handle(request, response, url)) return;
+      if (path === '/client/mcp') {
+        const identity = await clientAuth.identify(request.headers.authorization);
+        if (!identity) return send(response, 401, { error: 'unauthorized' }, { 'www-authenticate': `Bearer resource_metadata="${clientAuth.metadataUrl}"` });
+        const recipient = new Recipient(config, identity.session, options.fetcher ?? fetch);
+        return serve(createClientServer({ recipient, accountId: identity.accountId, email: identity.email, name: identity.name, config, tickets }), request, response);
+      }
+    }
+    if (!config.staffEnabled) return send(response, 404, { error: 'not_found' });
     if (config.auth === 'oidc' && path.startsWith('/.well-known/oauth-protected-resource')) {
       return send(response, 200, { resource, authorization_servers: [config.issuer], scopes_supported: ['openid', 'profile', 'email'], bearer_methods_supported: ['header'] }, { 'access-control-allow-origin': '*' });
     }
@@ -85,18 +112,9 @@ export function createHttpServer(config: Config, options: HttpOptions = {}): Ser
     if (!identity) {
       return send(response, 401, { error: 'unauthorized' }, { 'www-authenticate': `Bearer resource_metadata="${metadataUrl}"` });
     }
-    if (request.method !== 'POST') return send(response, 405, { error: 'method_not_allowed' }, { allow: 'POST' });
-
-    let body: unknown;
-    try { body = await readBody(request); } catch (error) { return send(response, error instanceof RangeError ? 413 : 400, { error: 'invalid_request' }); }
-
     // Stateless: each request gets its own server bound to the caller's token.
     const client = new OpenClmClient(config.apiUrl, identity.token, undefined, options.fetcher);
-    const server = createMcpServer({ client, subject: identity.subject, config, tickets });
-    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined as never, enableJsonResponse: true });
-    response.on('close', () => { void transport.close(); void server.close(); });
-    await server.connect(transport as never);
-    await transport.handleRequest(request, response, body);
+    await serve(createMcpServer({ client, subject: identity.subject, config, tickets }), request, response);
   }
 
   return createServer((request, response) => {

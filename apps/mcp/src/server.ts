@@ -23,6 +23,7 @@ const INSTRUCTIONS = `OpenCLM is a contract lifecycle system: templates become a
 - Sending to the counterparty, accepting or rejecting redlines, replying in redline threads, resolving comments, inviting people, opening signature and signing happen only when the person presses the button in review_agreement. You cannot do them. Open that view and tell the person which button to press.
 - Signing can open only once redlines and comments are resolved and every signing company has confirmed its legal details.
 - New redlines and comments you add stay private to this side until the person sends them. You can recommend which incoming redlines to accept; the person decides in the view.
+- If this app shows no view or its buttons are off, give the person the webUrl from get_agreement and let them finish there.
 - Pass entityId only if the person belongs to several companies (see whoami).`;
 
 let uiHtml: Promise<string> | undefined;

@@ -28,16 +28,16 @@ export function registerViewTools(server: McpServer, session: Session, register:
     ]);
     const detail = describeAgreement(agreement, session.config.webUrl);
     const data = {
-      view: 'agreement', entityId: entity ?? null, notice: notice ?? null,
+      view: 'agreement', side: 'staff', actions: session.config.viewActions, entityId: entity ?? null, notice: notice ?? null,
       // The view needs the whole document and the redline positions.
       agreement: { ...detail, content: agreement.content, nextContentOffset: undefined, anchors: Object.fromEntries(agreement.suggestions.map((item) => [item.id, item.anchor])), reviewRound: agreement.reviewRound },
       you: { id: me.id, name: me.name, participantId: agreement.createdByParticipantId },
       audit,
     };
     const open = detail.openRedlines;
-    return view(data, `Showing "${agreement.title}" (${agreement.status}, ${open} open redline${open === 1 ? '' : 's'}). Use get_agreement to read its text.`, {
-      'openclm/ticket': session.tickets.issue(session.subject, entity ?? '', agreement),
-    });
+    return view(data, `Showing "${agreement.title}" (${agreement.status}, ${open} open redline${open === 1 ? '' : 's'}). Use get_agreement to read its text.`, session.config.viewActions
+      ? { 'openclm/ticket': session.tickets.issue(session.subject, entity ?? '', agreement) }
+      : undefined);
   }
 
   register(server, 'show_agreements', {
@@ -71,6 +71,7 @@ export function registerViewTools(server: McpServer, session: Session, register:
     name: string, description: string, shape: Shape,
     run: (args: Record<string, any>, agreement: Agreement, base: string, client: Session['client']) => Promise<string>,
   ): void {
+    if (!session.config.viewActions) return;
     register(server, name, {
       description, annotations: CONSEQUENTIAL,
       inputSchema: { agreementId: id, ticket: z.string(), entityId, ...shape },
@@ -122,8 +123,9 @@ export function registerViewTools(server: McpServer, session: Session, register:
   action('accept_party_details', 'Accept company details the counterparty proposed.', { partyId: id },
     async (args, _agreement, base, client) => { await client.post(`${base}/parties/${segment(args.partyId)}/accept-entity`); return 'Company details updated.'; });
 
-  action('sign_agreement', 'Sign as your company\'s signatory.', { typedName: z.string().min(2).max(160), intentConfirmed: z.literal(true) },
+  action('sign_agreement', 'Sign as your company\'s signatory.', { typedName: z.string().min(2).max(160), intentConfirmed: z.boolean() },
     async (args, agreement, base, client) => {
+      if (args.intentConfirmed !== true) throw new Error('Confirm that you intend to sign.');
       if (!agreement.createdByParticipantId) throw new Error('There is no signatory linked to your account on this agreement.');
       await client.post(`${base}/sign`, { participantId: agreement.createdByParticipantId, intentConfirmed: true, signature: { method: 'typed', typedName: args.typedName, imageDataUrl: null } });
       return 'Signed.';

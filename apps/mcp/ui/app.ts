@@ -41,7 +41,10 @@ function receive(result: CallToolResult): void {
   if (!next?.view) return;
   if (next.view !== data?.view || next.agreement?.id !== data?.agreement?.id) { tab = 'document'; selected = null; filter = next.status ?? null; }
   data = next;
-  ticket = (result._meta as Data | undefined)?.['openclm/ticket'];
+  // Standard MCP Apps hosts pass `_meta` to the view. ChatGPT also exposes it on window.openai.
+  const extra = (window as unknown as { openai?: { toolResponseMetadata?: Data } }).openai?.toolResponseMetadata;
+  ticket = [result._meta as Data | undefined, extra, extra?.mcp_tool_result?._meta, extra?.call_tool_result?._meta]
+    .map((meta) => meta?.['openclm/ticket']).find(Boolean);
   selection = null; failure = null;
   render();
 }
@@ -121,7 +124,10 @@ function agreementsView(): Child[] {
 
 // ---- Agreement ------------------------------------------------------------
 
-const yourTurn = (agreement: Data) => agreement.status === 'in_review' && (agreement.reviewAssignedTo === 'sender' || !data!.you.participantId);
+const isClient = () => data!.side === 'client';
+const yourTurn = (agreement: Data) => agreement.status === 'in_review' && (isClient()
+  ? agreement.reviewAssignedTo !== 'sender'
+  : agreement.reviewAssignedTo === 'sender' || !data!.you.participantId);
 
 function documentTab(agreement: Data): Child[] {
   const content: string = agreement.content;
@@ -205,7 +211,7 @@ function changesTab(agreement: Data): Child[] {
   const comments = (agreement.comments as Data[]).map((item) => h('div', { class: 'card' },
     h('div', { class: 'row spread' }, h('strong', {}, item.author), pill(item.status)),
     h('p', {}, item.body), ...replies(item.replies),
-    item.status === 'open' && turn && confirmButton('Resolve', 'Confirm: resolve', () => act('resolve_comment', { commentId: item.id }), false, '')));
+    item.status === 'open' && turn && !isClient() && confirmButton('Resolve', 'Confirm: resolve', () => act('resolve_comment', { commentId: item.id }), false, '')));
   return [
     h('h2', {}, 'Redlines'), ...(redlines.length ? redlines : [h('p', { class: 'muted' }, 'No redlines.')]),
     h('h2', {}, 'Comments'), ...(comments.length ? comments : [h('p', { class: 'muted' }, 'No comments.')]),
@@ -264,7 +270,79 @@ function peopleTab(agreement: Data): Child[] {
     out.push(h('div', { class: 'row' }, confirmButton('Request signatures', 'Confirm: notify the other signatories', () => act('request_signatures'))));
   }
   if (agreement.status === 'executed') out.push(h('p', { class: 'notice' }, `Fully signed ${agreement.executedAt ? when(agreement.executedAt) : ''}. ${agreement.verificationCode ? `Verification code: ${agreement.verificationCode}` : ''}`));
-  if (!ticket) out.push(h('p', { class: 'notice' }, 'This app did not pass the view its confirmation key, so sending and signing are off here. Use the web app.'));
+  return out;
+}
+
+/** The counterparty's side: confirm who they are, answer, then sign. */
+function clientPeopleTab(agreement: Data): Child[] {
+  const you = data!.you as Data;
+  const party = (data!.party ?? {}) as Data;
+  const self = (agreement.participants as Data[]).find((item) => item.isYou)!;
+  const signatory = self.role === 'signatory';
+  const openForSignature = ['out_for_signature', 'partially_signed'].includes(agreement.status);
+  const out: Child[] = [h('h2', {}, 'People'), h('table', {}, ...(agreement.participants as Data[]).map((item) => {
+    const theirs = (agreement.parties as Data[]).find((entry) => entry.id === item.partyId);
+    return h('tr', {},
+      h('td', {}, h('strong', {}, item.name), item.isYou && ' (you)', h('div', { class: 'muted' }, [item.email, theirs?.legalName].filter(Boolean).join(' · '))),
+      h('td', {}, item.role, h('div', { class: 'muted' }, item.signedAt ? `signed ${when(item.signedAt)}` : label(item.status))));
+  }))];
+  const field = (text: string, value: string | null | undefined, type = 'text') => {
+    const input = h('input', { type }) as HTMLInputElement;
+    input.value = value ?? '';
+    return { input, element: h('label', {}, text, input) };
+  };
+  if (signatory && !you.onboarded && self.status !== 'signed' && agreement.status !== 'executed') {
+    const name = field('Your full name', you.name);
+    const title = field('Your job title', you.title);
+    const legalName = field('Company legal name', party.legalName);
+    const address = field(`Business address${(agreement.requiredCompanyFields as string[]).includes('businessAddress') ? '' : ' (optional)'}`, party.businessAddress);
+    const registration = field('Registration number (optional)', party.registrationNumber);
+    const jurisdiction = field('Jurisdiction (optional)', party.jurisdiction);
+    const capacity = h('select', {}, ...['authorized_representative', 'director', 'officer', 'personally', 'other'].map((value) => h('option', { value }, label(value)))) as HTMLSelectElement;
+    const authority = h('input', { type: 'checkbox' }) as HTMLInputElement;
+    const save = confirmButton('Confirm details', 'Confirm: these details are correct', () => act('confirm_details', {
+      name: name.input.value.trim(), title: title.input.value.trim(), capacity: capacity.value, authorityConfirmed: true, legalName: legalName.input.value.trim(),
+      ...(address.input.value.trim() ? { businessAddress: address.input.value.trim() } : {}),
+      ...(registration.input.value.trim() ? { registrationNumber: registration.input.value.trim() } : {}),
+      ...(jurisdiction.input.value.trim() ? { jurisdiction: jurisdiction.input.value.trim() } : {}),
+    }), true) as HTMLButtonElement;
+    authority.addEventListener('change', () => { save.disabled = !ticket || !authority.checked; });
+    out.push(h('h2', {}, 'Your details'), h('div', { class: 'card' }, name.element, title.element, h('label', {}, 'Signing as', capacity),
+      legalName.element, address.element, registration.element, jurisdiction.element,
+      h('label', { class: 'check' }, authority, h('span', {}, 'I am authorised to agree to this for the company named above.')), save));
+  }
+  if (party.verificationStatus === 'change_pending') out.push(h('p', { class: 'notice' }, 'The sender has to accept your new company details before signing can open.'));
+  if (yourTurn(agreement)) {
+    const undecided = (agreement.redlines as Data[]).some((item) => item.status === 'open' && item.reviewRound < agreement.reviewRound);
+    const open = agreement.openRedlines + agreement.openComments;
+    const message = h('textarea', { placeholder: 'Message to the sender (optional)', 'aria-label': 'Message to the sender' }) as HTMLTextAreaElement;
+    out.push(h('h2', {}, 'Answer'), message, h('div', { class: 'row' },
+      confirmButton('Send back', 'Confirm: send redlines and comments', () => act('send_back', { message: message.value }), undecided),
+      signatory && confirmButton('Accept and open for signature', 'Confirm: accept this text', () => act('approve_for_signature'), open > 0 || !you.onboarded || party.verificationStatus !== 'confirmed', '')),
+    undecided && h('p', { class: 'muted' }, 'Accept or reject each of their redlines first.'));
+  }
+  if (openForSignature) {
+    out.push(h('h2', {}, 'Signing'));
+    if (signatory && self.status !== 'signed' && you.onboarded) {
+      const name = field('Type your full name', you.name);
+      const consent = h('input', { type: 'checkbox' }) as HTMLInputElement;
+      const sign = confirmButton('Sign', 'Confirm: sign this agreement', () => act('sign_agreement', { typedName: name.input.value.trim(), intentConfirmed: true }), true) as HTMLButtonElement;
+      const update = () => { sign.disabled = !ticket || !consent.checked || name.input.value.trim().length < 2; };
+      name.input.addEventListener('input', update); consent.addEventListener('change', update);
+      out.push(h('div', { class: 'card' }, name.element,
+        h('label', { class: 'check' }, consent, h('span', {}, 'I have read this agreement and intend to sign it electronically.')), sign));
+    }
+    if ((you.permissions as string[]).includes('suggest') && self.status !== 'signed') {
+      out.push(h('div', { class: 'row' }, confirmButton('Ask for changes', 'Confirm: reopen and void signatures', () => act('reopen_review'), false, '')));
+    }
+  }
+  if ((you.permissions as string[]).includes('nominate_signatory') && !['executed', 'voided', 'declined', 'expired'].includes(agreement.status)) {
+    const name = field('Colleague’s name', '');
+    const email = field('Their email', '', 'email');
+    out.push(h('h2', {}, 'Add a signatory'), h('div', { class: 'card' }, name.element, email.element,
+      confirmButton('Invite to sign', 'Confirm: email them', () => { if (name.input.value.trim() && email.input.value.trim()) act('nominate_signatory', { name: name.input.value.trim(), email: email.input.value.trim() }); }, false, '')));
+  }
+  if (agreement.status === 'executed') out.push(h('p', { class: 'notice' }, `Fully signed ${agreement.executedAt ? when(agreement.executedAt) : ''}. ${agreement.verificationCode ? `Verification code: ${agreement.verificationCode}` : ''}`));
   return out;
 }
 
@@ -278,8 +356,9 @@ function historyTab(): Child[] {
 function agreementView(): Child[] {
   const agreement = data!.agreement;
   const counts = agreement.openRedlines + agreement.openComments;
-  const tabs: Array<[string, string]> = [['document', 'Document'], ['changes', counts ? `Changes ${counts}` : 'Changes'], ['people', 'People & signing'], ['history', 'History']];
-  const turn = agreement.status !== 'in_review' ? '' : agreement.reviewAssignedTo === 'sender' ? 'Your turn to review' : 'Waiting on the counterparty';
+  const tabs: Array<[string, string]> = [['document', 'Document'], ['changes', counts ? `Changes ${counts}` : 'Changes'], ['people', 'People & signing']];
+  if (!isClient()) tabs.push(['history', 'History']);
+  const turn = agreement.status !== 'in_review' ? '' : yourTurn(agreement) ? 'Your turn to review' : `Waiting on the ${isClient() ? 'sender' : 'counterparty'}`;
   return [
     h('div', { class: 'row spread' }, h('h1', {}, agreement.title), pill(agreement.status)),
     h('p', { class: 'muted' }, [agreement.counterparty, turn, `revision ${agreement.revision}`].filter(Boolean).join(' · ')),
@@ -288,8 +367,9 @@ function agreementView(): Child[] {
       h('button', { onclick: reload }, 'Reload'),
       h('button', { onclick: () => void app.openLink({ url: agreement.webUrl }) }, 'Open in web app')),
     data!.notice && h('p', { class: 'notice' }, data!.notice),
+    !ticket && h('p', { class: 'notice' }, 'Sending and signing are off in this assistant. Use “Open in web app” to finish.'),
     h('div', { class: 'row tabs' }, ...tabs.map(([key, text]) => h('button', { 'aria-pressed': String(tab === key), onclick: () => { tab = key; render(); } }, text))),
-    ...(tab === 'document' ? documentTab(agreement) : tab === 'changes' ? changesTab(agreement) : tab === 'people' ? peopleTab(agreement) : historyTab()),
+    ...(tab === 'document' ? documentTab(agreement) : tab === 'changes' ? changesTab(agreement) : tab === 'people' ? (isClient() ? clientPeopleTab(agreement) : peopleTab(agreement)) : historyTab()),
   ];
 }
 
