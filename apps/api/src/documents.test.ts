@@ -61,7 +61,7 @@ describe('Word agreements', () => {
     const realFetch = globalThis.fetch;
     // Stands in for LibreOffice: one page, with the marker links it would keep.
     vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
-      if (!String(input).startsWith(converter)) return realFetch(input, init);
+      if (new URL(input instanceof Request ? input.url : input).origin !== converter) return realFetch(input, init);
       if (!available) throw new Error('connection refused');
       const source = xml(new Uint8Array(await ((init!.body as FormData).get('files') as Blob).arrayBuffer())); converted.push(texts(source));
       const pdf = await PDFDocument.create(); const page = pdf.addPage([600, 800]);
