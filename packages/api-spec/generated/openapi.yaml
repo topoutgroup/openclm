@@ -1757,6 +1757,76 @@ paths:
             - templates:read
             - templates:write
             - webhooks:manage
+  /v1/installation/email:
+    put:
+      operationId: InstallationOperations_updateEmail
+      parameters: []
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/Installation'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateEmailSettings'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+    delete:
+      operationId: InstallationOperations_removeEmail
+      parameters: []
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/Installation'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+  /v1/installation/email/test:
+    post:
+      operationId: InstallationOperations_testEmail
+      parameters: []
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - type: object
+                    properties:
+                      sentTo:
+                        type: string
+                    required:
+                      - sentTo
+                  - $ref: '#/components/schemas/ErrorResponse'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
   /v1/installation/owners:
     post:
       operationId: InstallationOperations_addOwner
@@ -1830,7 +1900,27 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/InstallationSettings'
+              $ref: '#/components/schemas/UpdateInstallationSettings'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+  /v1/installation/setup/complete:
+    post:
+      operationId: InstallationOperations_completeSetup
+      parameters: []
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/Installation'
+                  - $ref: '#/components/schemas/ErrorResponse'
       security:
         - ContractsOAuth2:
             - agreements:read
@@ -2951,6 +3041,7 @@ components:
         - entities
         - scopes
         - installationOwner
+        - setupRequired
       properties:
         id:
           type: string
@@ -2973,6 +3064,9 @@ components:
         installationOwner:
           type: boolean
           description: Whether this account may manage installation settings.
+        setupRequired:
+          type: boolean
+          description: True for an installation owner until first-run setup is finished.
     CustomerEntity:
       type: object
       required:
@@ -3054,6 +3148,57 @@ components:
             - type: string
               format: date-time
             - type: 'null'
+    EmailSettings:
+      type: object
+      required:
+        - host
+        - port
+        - security
+        - username
+        - from
+      properties:
+        host:
+          type: string
+        port:
+          type: integer
+          format: int32
+        security:
+          type: string
+          enum:
+            - starttls
+            - tls
+            - none
+        username:
+          type: string
+        from:
+          type: string
+    EmailSettingsView:
+      type: object
+      required:
+        - host
+        - port
+        - security
+        - username
+        - from
+        - passwordSet
+      properties:
+        host:
+          type: string
+        port:
+          type: integer
+          format: int32
+        security:
+          type: string
+          enum:
+            - starttls
+            - tls
+            - none
+        username:
+          type: string
+        from:
+          type: string
+        passwordSet:
+          type: boolean
     EntityBranding:
       type: object
       required:
@@ -3427,6 +3572,9 @@ components:
         - settings
         - owners
         - history
+        - email
+        - emailFromServer
+        - setupCompletedAt
       properties:
         settings:
           $ref: '#/components/schemas/InstallationSettings'
@@ -3438,6 +3586,17 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/InstallationAuditEvent'
+        email:
+          anyOf:
+            - $ref: '#/components/schemas/EmailSettingsView'
+            - type: 'null'
+        emailFromServer:
+          type: boolean
+        setupCompletedAt:
+          anyOf:
+            - type: string
+              format: date-time
+            - type: 'null'
     InstallationAuditEvent:
       type: object
       required:
@@ -3456,6 +3615,8 @@ components:
             - settings.updated
             - owner.added
             - owner.removed
+            - email.updated
+            - setup.completed
         actorAccountId:
           type: string
         actorEmail:
@@ -3513,12 +3674,20 @@ components:
       type: object
       required:
         - productName
+        - logoDataUrl
+        - accentColor
       properties:
         productName:
           type: string
           minLength: 1
           maxLength: 60
           description: Shown wherever a company has not set its own name.
+        logoDataUrl:
+          anyOf:
+            - type: string
+            - type: 'null'
+        accentColor:
+          type: string
     Integration:
       type: object
       required:
@@ -4856,6 +5025,33 @@ components:
       properties:
         body:
           type: string
+    UpdateEmailSettings:
+      type: object
+      required:
+        - host
+        - port
+        - security
+        - username
+        - from
+      properties:
+        host:
+          type: string
+        port:
+          type: integer
+          format: int32
+        security:
+          type: string
+          enum:
+            - starttls
+            - tls
+            - none
+        username:
+          type: string
+        from:
+          type: string
+        password:
+          type: string
+          description: Omit to keep the saved password for the same server and user.
     UpdateEntityMember:
       type: object
       required:
@@ -4865,6 +5061,43 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/EntityRole'
+    UpdateEntityProfile:
+      type: object
+      required:
+        - legalName
+        - businessAddress
+        - registrationNumber
+        - jurisdiction
+      properties:
+        legalName:
+          type: string
+        businessAddress:
+          anyOf:
+            - type: string
+            - type: 'null'
+        registrationNumber:
+          anyOf:
+            - type: string
+            - type: 'null'
+        jurisdiction:
+          anyOf:
+            - type: string
+            - type: 'null'
+    UpdateInstallationSettings:
+      type: object
+      required:
+        - productName
+      properties:
+        productName:
+          type: string
+          minLength: 1
+          maxLength: 60
+        logoDataUrl:
+          anyOf:
+            - type: string
+            - type: 'null'
+        accentColor:
+          type: string
     UpdateReviewDraft:
       type: object
       required:

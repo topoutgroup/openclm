@@ -6,6 +6,7 @@ import {
   InviteEntityMemberSchema,
   UpdateEntityMemberSchema,
   UpdateEntityBrandingSchema,
+  UpdateEntityProfileSchema,
   permissionsForEntityRoles,
   type EntityMemberInvitation,
   type EntityMembership,
@@ -55,6 +56,7 @@ export function registerEntityRoutes(
           }),
       )
     ).filter((item) => item !== undefined);
+    const installation = await repository.getInstallation();
     return context.json({
       id: user.id,
       email: user.email,
@@ -64,10 +66,8 @@ export function registerEntityRoutes(
         : (entities[0]?.entityId ?? null),
       entities,
       scopes: user.scopes,
-      installationOwner: isInstallationOwner(
-        user,
-        await repository.getInstallation(),
-      ),
+      installationOwner: isInstallationOwner(user, installation),
+      setupRequired: isInstallationOwner(user, installation) && !installation.setupCompletedAt,
     });
   });
   app.get("/v1/my-work", async (context) => {
@@ -101,6 +101,16 @@ export function registerEntityRoutes(
         content: sourceTemplate.content,
       });
     return context.json(entity, 201);
+  });
+
+  app.put("/v1/entity/profile", async (context) => {
+    const user = currentUser(context);
+    const profile = UpdateEntityProfileSchema.parse(await context.req.json());
+    const entity = await repository.getCustomerEntity(user.tenantId);
+    if (!entity) throw new Error("The active customer entity could not be found.");
+    const updated = { ...entity, ...profile };
+    await repository.saveCustomerEntity(updated);
+    return context.json(updated);
   });
 
   app.put("/v1/entity/branding", async (context) => {
@@ -176,7 +186,7 @@ export function registerEntityRoutes(
     });
     await repository.createEntityMemberInvitation(invitation);
     const invitationUrl = `${config.WEB_URL}/membership?token=${encodeURIComponent(token)}`;
-    await sendMemberInvitationEmail({
+    await sendMemberInvitationEmail(repository, {
       email,
       inviterName: user.name,
       entityName: entity.legalName,

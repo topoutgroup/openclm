@@ -18,11 +18,11 @@ async function session(claims: Record<string, unknown>) {
 describe('installation settings', () => {
   it('serves the product name publicly and records who changed it', async () => {
     const { app } = await setup();
-    expect(await (await app.request('/public/installation')).json()).toEqual({ productName: 'ByteCrunch Contracts' });
+    expect(await (await app.request('/public/installation')).json()).toMatchObject({ productName: 'ByteCrunch Contracts' });
     const updated = await app.request('/v1/installation/settings', json('PUT', { productName: '  Acme Agreements ' }));
     expect(updated.status).toBe(200);
     expect(await updated.json()).toMatchObject({ settings: { productName: 'Acme Agreements' }, history: [{ type: 'settings.updated', actorEmail: config.DEV_USER_EMAIL, changes: [{ field: 'productName', before: 'ByteCrunch Contracts', after: 'Acme Agreements' }] }] });
-    expect(await (await app.request('/public/installation')).json()).toEqual({ productName: 'Acme Agreements' });
+    expect(await (await app.request('/public/installation')).json()).toMatchObject({ productName: 'Acme Agreements' });
     const unchanged = await app.request('/v1/installation/settings', json('PUT', { productName: 'Acme Agreements' }));
     expect((await unchanged.json() as { history: unknown[] }).history).toHaveLength(1);
     expect((await app.request('/v1/installation/settings', json('PUT', { productName: ' ' }))).status).toBe(400);

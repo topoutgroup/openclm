@@ -4,12 +4,16 @@ import {
   AddInstallationOwnerSchema,
   InstallationViewSchema,
   PublicInstallationSchema,
+  UpdateEmailSettingsSchema,
   UpdateInstallationSettingsSchema,
   type InstallationAuditEvent,
   type InstallationSettings,
   type InstallationView,
 } from '@bytecrunch/contracts-domain';
 import { currentUser, type AuthUser } from '../auth.js';
+import { config } from '../config.js';
+import { sendTestEmail } from '../email.js';
+import { encryptSecrets } from '../integration-plugins.js';
 import { isInstallationOwner, serverOwnerEmails } from '../installation.js';
 import type { Repository } from '../repository.js';
 
@@ -29,6 +33,9 @@ async function installationView(repository: Repository): Promise<InstallationVie
       ...record.owners.filter((owner) => !serverOwners.includes(owner.email)).map((owner) => ({ ...owner, source: 'app' })),
     ],
     history,
+    email: record.email ? { host: record.email.host, port: record.email.port, security: record.email.security, username: record.email.username, from: record.email.from, passwordSet: Boolean(record.email.passwordCiphertext) } : null,
+    emailFromServer: !record.email && Boolean(config.SMTP_HOST),
+    setupCompletedAt: record.setupCompletedAt,
   });
 }
 
@@ -48,12 +55,59 @@ export function registerInstallationRoutes(app: Hono, repository: Repository): v
   app.get('/v1/installation', async (context) => context.json(await installationView(repository)));
 
   app.put('/v1/installation/settings', async (context) => {
-    const settings = UpdateInstallationSettingsSchema.parse(await context.req.json()); const user = currentUser(context);
+    const input = UpdateInstallationSettingsSchema.parse(await context.req.json()); const user = currentUser(context);
     await repository.changeInstallation((current) => {
+      const settings: InstallationSettings = {
+        productName: input.productName,
+        logoDataUrl: input.logoDataUrl === undefined ? current.settings.logoDataUrl : input.logoDataUrl,
+        accentColor: input.accentColor ?? current.settings.accentColor,
+      };
+      // Images are noted, not copied, into the history.
+      const shown = (field: keyof InstallationSettings, value: string | null) => (field === 'logoDataUrl' && value ? 'an image' : value);
       const changes = (Object.keys(settings) as Array<keyof InstallationSettings>).filter((field) => current.settings[field] !== settings[field])
-        .map((field) => ({ field, before: current.settings[field], after: settings[field] }));
+        .map((field) => ({ field, before: shown(field, current.settings[field]), after: shown(field, settings[field]) }));
       return changes.length ? { record: { ...current, settings }, event: auditEvent(user, 'settings.updated', changes) } : undefined;
     });
+    return context.json(await installationView(repository));
+  });
+
+  app.put('/v1/installation/email', async (context) => {
+    const { password, ...input } = UpdateEmailSettingsSchema.parse(await context.req.json()); const user = currentUser(context);
+    await repository.changeInstallation((current) => {
+      // A saved password is only reused for the same server and account, so it cannot be redirected elsewhere.
+      const keep = current.email && current.email.host === input.host && current.email.username === input.username ? current.email.passwordCiphertext : null;
+      const passwordCiphertext = password ? encryptSecrets({ password }) : keep;
+      if (input.username && !passwordCiphertext) throw new Error('Enter the password for this email account.');
+      const before = current.email ? `${current.email.username}@${current.email.host}:${current.email.port}` : null;
+      return {
+        record: { ...current, email: { ...input, passwordCiphertext } },
+        event: auditEvent(user, 'email.updated', [{ field: 'email', before, after: `${input.username}@${input.host}:${input.port}` }]),
+      };
+    });
+    return context.json(await installationView(repository));
+  });
+
+  app.delete('/v1/installation/email', async (context) => {
+    const user = currentUser(context);
+    await repository.changeInstallation((current) => current.email
+      ? { record: { ...current, email: null }, event: auditEvent(user, 'email.updated', [{ field: 'email', before: current.email.host, after: null }]) }
+      : undefined);
+    return context.json(await installationView(repository));
+  });
+
+  // Only ever to the person asking, so this cannot be used to mail anyone else.
+  app.post('/v1/installation/email/test', async (context) => {
+    const { email } = currentUser(context);
+    try { await sendTestEmail(repository, email); } catch (error) {
+      return context.json({ error: 'email_failed', message: `Could not send: ${error instanceof Error ? error.message : 'unknown error'}` }, 409);
+    }
+    return context.json({ sentTo: email });
+  });
+
+  app.post('/v1/installation/setup/complete', async (context) => {
+    const user = currentUser(context);
+    await repository.changeInstallation((current) => current.setupCompletedAt ? undefined
+      : { record: { ...current, setupCompletedAt: new Date().toISOString() }, event: auditEvent(user, 'setup.completed', []) });
     return context.json(await installationView(repository));
   });
 

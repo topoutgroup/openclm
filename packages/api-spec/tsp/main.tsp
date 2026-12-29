@@ -422,12 +422,17 @@ model PluginInstallation { id: string; entityId: string; pluginKey: PluginKey; s
 model ConfigurePluginInstallation { configuration: Record<unknown>; enabled?: boolean; }
 model EntityMembershipRecord { id: string; accountId: string; entityId: string; roles: EntityRole[]; permissions: EntityPermission[]; status: "invited" | "active" | "suspended"; createdAt: utcDateTime; }
 model EntityMembership is EntityMembershipRecord { entity: CustomerEntity; }
-model CurrentAccount { id: string; email: string; name: string; activeEntityId: string | null; entities: EntityMembership[]; scopes: string[]; @doc("Whether this account may manage installation settings.") installationOwner: boolean; }
-model InstallationSettings { @doc("Shown wherever a company has not set its own name.") @minLength(1) @maxLength(60) productName: string; }
+model CurrentAccount { id: string; email: string; name: string; activeEntityId: string | null; entities: EntityMembership[]; scopes: string[]; @doc("Whether this account may manage installation settings.") installationOwner: boolean; @doc("True for an installation owner until first-run setup is finished.") setupRequired: boolean; }
+model InstallationSettings { @doc("Shown wherever a company has not set its own name.") @minLength(1) @maxLength(60) productName: string; logoDataUrl: string | null; accentColor: string; }
+model UpdateInstallationSettings { @minLength(1) @maxLength(60) productName: string; logoDataUrl?: string | null; accentColor?: string; }
+model EmailSettings { host: string; port: int32; security: "starttls" | "tls" | "none"; username: string; from: string; }
+model EmailSettingsView { ...EmailSettings; passwordSet: boolean; }
+model UpdateEmailSettings { ...EmailSettings; @doc("Omit to keep the saved password for the same server and user.") password?: string; }
+model UpdateEntityProfile { legalName: string; businessAddress: string | null; registrationNumber: string | null; jurisdiction: string | null; }
 model InstallationOwner { email: string; @doc("Owners set on the server cannot be removed through the API.") source: "server" | "app"; addedBy: string | null; addedAt: utcDateTime | null; }
 model InstallationChange { field: string; before: string | null; after: string | null; }
-model InstallationAuditEvent { id: string; type: "settings.updated" | "owner.added" | "owner.removed"; actorAccountId: string; actorEmail: string; changes: InstallationChange[]; createdAt: utcDateTime; }
-model Installation { settings: InstallationSettings; owners: InstallationOwner[]; history: InstallationAuditEvent[]; }
+model InstallationAuditEvent { id: string; type: "settings.updated" | "owner.added" | "owner.removed" | "email.updated" | "setup.completed"; actorAccountId: string; actorEmail: string; changes: InstallationChange[]; createdAt: utcDateTime; }
+model Installation { settings: InstallationSettings; owners: InstallationOwner[]; history: InstallationAuditEvent[]; email: EmailSettingsView | null; emailFromServer: boolean; setupCompletedAt: utcDateTime | null; }
 model AddInstallationOwner { email: string; }
 model EntityContext { @header("x-bytecrunch-entity-id") entityId?: string; }
 model AccountSummary { id: string; email: string; displayName: string; createdAt: utcDateTime; @doc("Set when only this company's SSO vouches for the email.") companySsoEntityId?: string; }
@@ -526,7 +531,11 @@ interface EntityBrandingOperations { @put update(...EntityContext, @body body: E
 @useAuth(ContractsOAuth2)
 interface InstallationOperations {
   @get get(): Installation | ErrorResponse;
-  @put @route("/settings") updateSettings(@body body: InstallationSettings): Installation | ErrorResponse;
+  @put @route("/settings") updateSettings(@body body: UpdateInstallationSettings): Installation | ErrorResponse;
+  @put @route("/email") updateEmail(@body body: UpdateEmailSettings): Installation | ErrorResponse;
+  @delete @route("/email") removeEmail(): Installation | ErrorResponse;
+  @post @route("/email/test") testEmail(): { sentTo: string; } | ErrorResponse;
+  @post @route("/setup/complete") completeSetup(): Installation | ErrorResponse;
   @post @route("/owners") addOwner(@body body: AddInstallationOwner): { @statusCode statusCode: 201; @body installation: Installation; } | ErrorResponse;
   @delete @route("/owners/{email}") removeOwner(@path email: string): Installation | ErrorResponse;
 }

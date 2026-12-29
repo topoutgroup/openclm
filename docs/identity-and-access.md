@@ -56,7 +56,7 @@ An entity invitation grants application access only. It does not prove that the 
 
 ## Recipient flow
 
-1. The sender creates an agreement participant and sends an invitation. The link goes only to the participant's email address. The API never returns it to the sender or to a participant who nominates a signatory. Without `SMTP_HOST`, which only local development allows, the link is written to the server log.
+1. The sender creates an agreement participant and sends an invitation. The link goes only to the participant's email address. The API never returns it to the sender or to a participant who nominates a signatory. In local development with no email server, the link is written to the server log; a deployed server never logs it.
 2. A GET displays the invitation landing experience but does not consume the token.
 3. Explicit exchange creates or resolves an account, grants `AgreementAccess`, links the participant, and consumes the invitation. It opens that one agreement only, because a link can be forwarded. The inbox and passkeys need an emailed code, an emailed return link or an existing passkey.
 4. The recipient reviews and signs in an agreement-scoped session.
@@ -94,6 +94,14 @@ Installation owners manage settings that apply to every company on the deploymen
 Name the first owners in `INSTALLATION_OWNER_EMAILS` (comma-separated). They can add more owners under **Installation** in the app. Owners named on the server cannot be removed in the app, so the variable is also the recovery path if every other owner has left. Every change is stored with the person who made it.
 
 Owner access requires a verified email from the deployment's own identity provider. Company SSO sessions never receive it, because company administrators control that provider's issuer and keys. Sessions created before this feature was deployed must sign in again.
+
+## First-run setup
+
+An installation owner sees a setup screen until it is finished: company details, brand, email server and invitations. Set `INSTALLATION_OWNER_EMAILS` before the first start so that only you can complete it. It can be run again from **Installation**.
+
+Email settings saved there take priority over `SMTP_HOST` and its companions. The password is encrypted with `PLUGIN_ENCRYPTION_KEY` and is never returned by the API. A deployed server now starts without `SMTP_HOST`; until email is set up, anything that needs to send fails with a message saying so.
+
+The sign-in accounts live in the identity provider. The bundled Keycloak realm contains demo users with public passwords: remove them before real use.
 
 ## Signing assurance
 

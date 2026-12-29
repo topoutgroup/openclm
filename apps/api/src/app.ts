@@ -315,7 +315,7 @@ export function createApp(repository: Repository): Hono {
     if (previous.filter((item) => Date.now() - new Date(item.createdAt).getTime() < 15 * 60_000).length >= 5) return context.json({ accepted: true, requestId: `recipient_request_${randomUUID()}`, expiresAt: new Date(Date.now() + 10 * 60_000).toISOString() }, 202);
     await Promise.all(previous.filter((item) => item.status === 'pending').map(async (item) => { item.status = 'expired'; await repository.saveRecipientLoginChallenge(item); }));
     const account = await repository.findAccountByEmail(email); const id = `recipient_login_${randomUUID()}`; const { code, codeHash } = createRecipientLoginCode(id); const challenge = RecipientLoginChallengeSchema.parse({ id, accountId: account?.id ?? null, email, codeHash, status: 'pending', attempts: 0, expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(), createdAt: isoNow(), acceptedAt: null }); await repository.createRecipientLoginChallenge(challenge);
-    if (account && (await repository.listAgreementAccesses(account.id)).length > 0) await sendRecipientLoginCode({ email, name: account.displayName, code });
+    if (account && (await repository.listAgreementAccesses(account.id)).length > 0) await sendRecipientLoginCode(repository, { email, name: account.displayName, code }).catch((error: unknown) => console.error('Could not send a sign-in code:', error instanceof Error ? error.message : error));
     return context.json({ accepted: true, requestId: id, expiresAt: challenge.expiresAt, ...(config.AUTH_MODE === 'dev' && account ? { developmentCode: code } : {}) }, 202);
   });
   app.post('/public/recipient-auth/verify', async (context) => {
@@ -437,6 +437,7 @@ export function createApp(repository: Repository): Hono {
     const requiredPermission = path.startsWith('/v1/templates') ? (method === 'GET' ? 'templates.read' : 'templates.write')
       : path.startsWith('/v1/agreements') ? (method === 'GET' ? 'agreements.read' : path.endsWith('/sign') ? 'agreements.sign' : 'agreements.write')
       : path.startsWith('/v1/notifications') ? 'agreements.read'
+      : path === '/v1/entity/profile' ? 'entity.manage'
       : path.startsWith('/v1/integrations') || path.startsWith('/v1/webhooks') || path.startsWith('/v1/webhook-deliveries') || path.startsWith('/v1/notification-deliveries') ? 'entity.manage'
       : path.startsWith('/v1/entity-members') ? 'members.manage'
       : path.startsWith('/v1/entity/branding') ? 'entity.manage'
@@ -928,7 +929,7 @@ async function createAndSendInvitation(repository: Repository, agreement: Agreem
   await repository.createInvitation(invitation);
   if (participant.status === 'not_invited' || participant.status === 'invited') participant.status = 'invited'; agreement.updatedAt = isoNow(); await emitAgreementEvent(repository, 'agreement.sent_for_review', agreement);
   const invitationUrl = `${config.WEB_URL}/invite?token=${encodeURIComponent(token)}`;
-  await sendInvitationEmail({ email: participant.email, name: participant.name, agreementTitle: agreement.title, inviterName, invitationUrl });
+  await sendInvitationEmail(repository, { email: participant.email, name: participant.name, agreementTitle: agreement.title, inviterName, invitationUrl });
   // The link is a signing credential for this participant, so only the email carries it.
   return publicInvitation(invitation);
 }
@@ -938,7 +939,7 @@ async function issueAccessChallenge(repository: Repository, access: import('@byt
   const challenge = AccessChallengeSchema.parse({ id: `challenge_${randomUUID()}`, accountId: access.accountId, agreementAccessId: access.id, tokenHash, status: 'pending', expiresAt: new Date(Date.now() + 15 * 60 * 1000).toISOString(), createdAt: isoNow(), acceptedAt: null });
   await repository.createAccessChallenge(challenge);
   const accessUrl = `${config.WEB_URL}/invite?accessToken=${encodeURIComponent(token)}`;
-  await sendAccessEmail({ email, name, agreementTitle, accessUrl });
+  await sendAccessEmail(repository, { email, name, agreementTitle, accessUrl });
   return accessUrl;
 }
 

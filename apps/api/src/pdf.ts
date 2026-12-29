@@ -59,7 +59,7 @@ function contractPage(document: PDFDocument, pageNumber: number): Cursor {
 
 function appendixPage(document: PDFDocument, fonts: Fonts, pageNumber: number, agreement: Agreement): Cursor {
   const page = document.addPage([PAGE.width, PAGE.height]);
-  page.drawText('BYTECRUNCH / CONTRACTS', { x: PAGE.left, y: PAGE.height - 35, size: 8, font: fonts.semibold, color: COLORS.accent });
+  page.drawText((brands.get(document) ?? DEFAULT_BRAND).toUpperCase(), { x: PAGE.left, y: PAGE.height - 35, size: 8, font: fonts.semibold, color: COLORS.accent });
   page.drawText(`Agreement ${agreement.id} · revision ${agreement.revision}`, { x: PAGE.left, y: 28, size: 7, font: fonts.regular, color: COLORS.muted });
   page.drawText(String(pageNumber), { x: PAGE.width - PAGE.right - 8, y: 28, size: 7, font: fonts.regular, color: COLORS.muted });
   return { page, y: PAGE.height - PAGE.top, pageNumber, kind: 'appendix' };
@@ -135,9 +135,18 @@ async function drawSignatureBlocks(document: PDFDocument, fonts: Fonts, cursor: 
   return cursor;
 }
 
+/** A name the embedded fonts cannot draw must not stop a signature from being recorded. */
+function pdfSafe(name: string): string {
+  try { assertSupportedText(name); return name; } catch { return DEFAULT_BRAND; }
+}
+
+const brands = new WeakMap<PDFDocument, string>();
+const DEFAULT_BRAND = 'ByteCrunch Contracts';
+
 function deterministicMetadata(document: PDFDocument, agreement: Agreement, executed: boolean): void {
   const timestamp = new Date(executed ? agreement.executedAt ?? agreement.updatedAt : agreement.updatedAt);
-  document.setTitle(agreement.title); document.setAuthor('ByteCrunch Contracts'); document.setCreator('ByteCrunch Contracts'); document.setProducer('ByteCrunch Contracts');
+  const brand = brands.get(document) ?? DEFAULT_BRAND;
+  document.setTitle(agreement.title); document.setAuthor(brand); document.setCreator(brand); document.setProducer(brand);
   document.setCreationDate(new Date(agreement.createdAt)); document.setModificationDate(timestamp); document.setSubject(`Agreement ${agreement.id}, revision ${agreement.revision}`);
 }
 
@@ -149,10 +158,10 @@ async function embedFonts(document: PDFDocument): Promise<Fonts> {
   };
 }
 
-export async function renderAgreementPdf(agreement: Agreement, executed = false): Promise<Uint8Array> {
+export async function renderAgreementPdf(agreement: Agreement, executed = false, productName = DEFAULT_BRAND): Promise<Uint8Array> {
   const content = cleanContent(agreement.content);
   assertSupportedText(content + agreement.participants.map((participant) => `${participant.name}${participant.title ?? ''}${participant.signature?.typedName ?? ''}`).join(''));
-  const document = await PDFDocument.create(); const fonts = await embedFonts(document); deterministicMetadata(document, agreement, executed);
+  const document = await PDFDocument.create(); brands.set(document, pdfSafe(productName)); const fonts = await embedFonts(document); deterministicMetadata(document, agreement, executed);
   let cursor = contractPage(document, 1);
   cursor = drawWrapped(document, fonts, cursor, agreement, content, { size: DOCUMENT_PRESENTATION.bodyFontSizePx * CSS_TO_POINTS, leading: DOCUMENT_PRESENTATION.bodyFontSizePx * DOCUMENT_PRESENTATION.lineHeight * CSS_TO_POINTS });
   cursor.y -= DOCUMENT_PRESENTATION.paddingPx * CSS_TO_POINTS;
@@ -175,11 +184,11 @@ export async function renderAgreementPdf(agreement: Agreement, executed = false)
   return document.save({ useObjectStreams: false, addDefaultPage: false, updateFieldAppearances: false });
 }
 
-export async function renderCompletionCertificatePdf(agreement: Agreement, executedPdfSha256: string, sealSummary: string): Promise<Uint8Array> {
-  const document = await PDFDocument.create(); const fonts = await embedFonts(document); deterministicMetadata(document, agreement, true);
+export async function renderCompletionCertificatePdf(agreement: Agreement, executedPdfSha256: string, sealSummary: string, productName = DEFAULT_BRAND): Promise<Uint8Array> {
+  const document = await PDFDocument.create(); brands.set(document, pdfSafe(productName)); const fonts = await embedFonts(document); deterministicMetadata(document, agreement, true);
   let cursor = appendixPage(document, fonts, 1, agreement);
   cursor = drawWrapped(document, fonts, cursor, agreement, 'COMPLETION CERTIFICATE', { size: 18, font: fonts.semibold, gap: 14 });
-  cursor = drawWrapped(document, fonts, cursor, agreement, 'This certificate is a human-readable summary of the electronic transaction evidence retained by ByteCrunch Contracts. It is not an X.509 certificate and does not by itself establish a qualified electronic signature.', { color: COLORS.muted, gap: 12 });
+  cursor = drawWrapped(document, fonts, cursor, agreement, `This certificate is a human-readable summary of the electronic transaction evidence retained by ${brands.get(document)}. It is not an X.509 certificate and does not by itself establish a qualified electronic signature.`, { color: COLORS.muted, gap: 12 });
   const rows = [['Agreement', agreement.title], ['Agreement ID', agreement.id], ['Revision', String(agreement.revision)], ['Executed at', agreement.executedAt ?? ''], ['Content SHA-256', agreement.contentSha256], ['Executed PDF SHA-256', executedPdfSha256], ['Platform seal', sealSummary]];
   for (const [label, value] of rows) { cursor = drawWrapped(document, fonts, cursor, agreement, label!, { size: 7, font: fonts.semibold }); cursor = drawWrapped(document, fonts, cursor, agreement, value!, { size: 9, gap: 7 }); }
   cursor = drawWrapped(document, fonts, cursor, agreement, 'SIGNING EVENTS', { size: 12, font: fonts.semibold, gap: 8 });

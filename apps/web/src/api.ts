@@ -30,7 +30,8 @@ import {
   type EntityBranding,
   InstallationViewSchema,
   PublicInstallationSchema,
-  type InstallationSettings,
+  UpdateInstallationSettingsSchema,
+  type UpdateEmailSettings,
 } from "@bytecrunch/contracts-domain";
 
 const API_URL = import.meta.env.VITE_API_URL ?? "http://localhost:3001";
@@ -42,6 +43,7 @@ const UserSchema = z.object({
   entities: z.array(EntityMembershipViewSchema),
   scopes: z.array(z.string()),
   installationOwner: z.boolean(),
+  setupRequired: z.boolean(),
 });
 const ExternalViewSchema = z.object({
   agreement: AgreementSchema,
@@ -183,7 +185,7 @@ export const api = {
   me: () => request("/v1/me", UserSchema),
   publicInstallation: () => request("/public/installation", PublicInstallationSchema),
   installation: () => request("/v1/installation", InstallationViewSchema),
-  updateInstallationSettings: (settings: InstallationSettings) => request("/v1/installation/settings", InstallationViewSchema, { method: "PUT", body: JSON.stringify(settings) }),
+  updateInstallationSettings: (settings: z.input<typeof UpdateInstallationSettingsSchema>) => request("/v1/installation/settings", InstallationViewSchema, { method: "PUT", body: JSON.stringify(settings) }),
   addInstallationOwner: (email: string) => request("/v1/installation/owners", InstallationViewSchema, { method: "POST", body: JSON.stringify({ email }) }),
   removeInstallationOwner: (email: string) => request(`/v1/installation/owners/${encodeURIComponent(email)}`, InstallationViewSchema, { method: "DELETE" }),
   myWork: () => request("/v1/my-work", z.array(RecipientInboxItemSchema)),
@@ -201,6 +203,11 @@ export const api = {
       method: "POST",
       body: JSON.stringify(input),
     }),
+  updateEntityProfile: (profile: { legalName: string; businessAddress: string | null; registrationNumber: string | null; jurisdiction: string | null }) =>
+    request("/v1/entity/profile", CustomerEntitySchema, { method: "PUT", body: JSON.stringify(profile) }),
+  updateEmailSettings: (settings: UpdateEmailSettings) => request("/v1/installation/email", InstallationViewSchema, { method: "PUT", body: JSON.stringify(settings) }),
+  testEmail: () => request("/v1/installation/email/test", z.object({ sentTo: z.string() }), { method: "POST" }),
+  completeSetup: () => request("/v1/installation/setup/complete", InstallationViewSchema, { method: "POST" }),
   updateEntityBranding: (branding: EntityBranding) =>
     request("/v1/entity/branding", CustomerEntitySchema, {
       method: "PUT",

@@ -5,11 +5,12 @@ import { api } from './api';
 import { BusyMark, IconButton } from './components';
 import { useInstallation } from './installation';
 
-const fieldLabels: Record<string, string> = { productName: 'Product name' };
+const fieldLabels: Record<string, string> = { productName: 'Product name', logoDataUrl: 'Logo', accentColor: 'Accent colour', email: 'Email server' };
 
 function describe(event: InstallationAuditEvent): string {
   return event.changes.map((change) => event.type === 'owner.added' ? `Added ${change.after} as an owner`
     : event.type === 'owner.removed' ? `Removed ${change.before} as an owner`
+    : event.type === 'setup.completed' ? 'Finished first-run setup'
     : `${fieldLabels[change.field] ?? change.field} changed from “${change.before ?? 'empty'}” to “${change.after ?? 'empty'}”`).join('. ');
 }
 
@@ -48,6 +49,7 @@ export function InstallationSettings({ currentEmail, onOwnershipLost, onError }:
         <span className="bc-eyebrow bc-text-blue">// INSTALLATION</span>
         <h1>Installation settings</h1>
         <p>These settings apply to every company on this installation. Each company keeps its own logo and colours under Settings.</p>
+        <p><a href="/?setup=1">Run the setup steps again</a> to change company details, brand, email or invitations.</p>
       </div></div>
       {!installation ? busy && <div className="member-loading"><BusyMark /> Loading installation settings…</div> : <>
         <section className="member-admin-grid installation-grid">

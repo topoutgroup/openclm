@@ -184,9 +184,27 @@ export type CustomerEntity = z.infer<typeof CustomerEntitySchema>;
 export const DEFAULT_PRODUCT_NAME = 'ByteCrunch Contracts';
 export const InstallationSettingsSchema = z.object({
   productName: z.string().trim().min(1).max(60).default(DEFAULT_PRODUCT_NAME),
+  logoDataUrl: BrandImageDataUrlSchema.default(null),
+  accentColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).default('#ed650f'),
 });
 export type InstallationSettings = z.infer<typeof InstallationSettingsSchema>;
-export const UpdateInstallationSettingsSchema = z.strictObject({ productName: z.string().trim().min(1).max(60) });
+export const UpdateInstallationSettingsSchema = z.strictObject({
+  productName: z.string().trim().min(1).max(60),
+  logoDataUrl: BrandImageDataUrlSchema.optional(),
+  accentColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+});
+const emailFields = {
+  host: z.string().trim().min(1).max(255),
+  port: z.number().int().min(1).max(65535),
+  security: z.enum(['starttls', 'tls', 'none']),
+  username: z.string().trim().max(320),
+  from: z.string().trim().min(3).max(320).regex(/^[^\r\n]+$/),
+};
+export const UpdateEmailSettingsSchema = z.strictObject({ ...emailFields, password: z.string().max(500).optional() });
+export type UpdateEmailSettings = z.infer<typeof UpdateEmailSettingsSchema>;
+export const StoredEmailSettingsSchema = z.object({ ...emailFields, passwordCiphertext: z.string().nullable() });
+export type StoredEmailSettings = z.infer<typeof StoredEmailSettingsSchema>;
+export const EmailSettingsViewSchema = z.object({ ...emailFields, passwordSet: z.boolean() });
 export const PublicInstallationSchema = InstallationSettingsSchema;
 export const InstallationOwnerSchema = z.object({
   email: z.string().email(),
@@ -195,13 +213,15 @@ export const InstallationOwnerSchema = z.object({
 });
 export const AddInstallationOwnerSchema = z.strictObject({ email: z.string().trim().toLowerCase().pipe(z.string().email()) });
 export const InstallationRecordSchema = z.object({
-  settings: InstallationSettingsSchema.default({ productName: DEFAULT_PRODUCT_NAME }),
+  settings: InstallationSettingsSchema.prefault({}),
   owners: z.array(InstallationOwnerSchema).default([]),
+  email: StoredEmailSettingsSchema.nullable().default(null),
+  setupCompletedAt: z.string().datetime().nullable().default(null),
 });
 export type InstallationRecord = z.infer<typeof InstallationRecordSchema>;
 export const InstallationAuditEventSchema = z.object({
   id: z.string().min(1),
-  type: z.enum(['settings.updated', 'owner.added', 'owner.removed']),
+  type: z.enum(['settings.updated', 'owner.added', 'owner.removed', 'email.updated', 'setup.completed']),
   actorAccountId: z.string().min(1),
   actorEmail: z.string().email(),
   changes: z.array(z.object({ field: z.string().min(1), before: z.string().nullable(), after: z.string().nullable() })),
@@ -219,11 +239,23 @@ export const InstallationViewSchema = z.object({
     addedAt: z.string().datetime().nullable(),
   })),
   history: z.array(InstallationAuditEventSchema),
+  email: EmailSettingsViewSchema.nullable(),
+  /** True when the server's own SMTP variables are used because nothing is saved in the app. */
+  emailFromServer: z.boolean(),
+  setupCompletedAt: z.string().datetime().nullable(),
 });
 export type InstallationView = z.infer<typeof InstallationViewSchema>;
 export const CreateCustomerEntitySchema = CustomerEntitySchema.pick({
   slug: true, legalName: true, businessAddress: true, registrationNumber: true, jurisdiction: true,
 }).partial({ businessAddress: true, registrationNumber: true, jurisdiction: true });
+
+export const UpdateEntityProfileSchema = z.strictObject({
+  legalName: CustomerEntitySchema.shape.legalName,
+  businessAddress: CustomerEntitySchema.shape.businessAddress,
+  registrationNumber: CustomerEntitySchema.shape.registrationNumber,
+  jurisdiction: CustomerEntitySchema.shape.jurisdiction,
+});
+export type UpdateEntityProfile = z.infer<typeof UpdateEntityProfileSchema>;
 
 export const AccountSchema = z.object({
   id: z.string().min(1), email: z.string().email(), displayName: z.string().min(1).max(160), createdAt: z.string().datetime(),

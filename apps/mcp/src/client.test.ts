@@ -2,7 +2,7 @@ import { auth, type OAuthClientProvider } from '@modelcontextprotocol/sdk/client
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import type { Server } from 'node:http';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../api/src/app.js';
 import { MemoryRepository } from '../../api/src/repository.js';
 import type { Fetch } from './api.js';
@@ -53,8 +53,12 @@ async function sent() {
   const agreement = await staff('POST', '/v1/agreements', { title: 'Acme services', templateKey: 'services', parties: [{ role: 'counterparty', entity: { legalName: 'Acme Ltd' }, minimumSignatures: 1, participants: [{ email: 'sam@acme.test', name: 'Sam Lee', role: 'signatory', required: true }] }] });
   await staff('POST', `/v1/agreements/${agreement.id}/review`);
   const recipient = agreement.participants.find((item: any) => item.email === 'sam@acme.test');
-  const invite = await staff('POST', `/v1/agreements/${agreement.id}/participants/${recipient.id}/invite`);
-  return { id: agreement.id as string, link: invite.invitationUrl as string };
+  // The link only ever goes by email, which is logged when no mail server is configured.
+  const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+  await staff('POST', `/v1/agreements/${agreement.id}/participants/${recipient.id}/invite`);
+  const link = log.mock.calls.map(([line]) => /^Invitation for \S+: (\S+)$/.exec(String(line))).find(Boolean)![1]!;
+  log.mockRestore();
+  return { id: agreement.id as string, link };
 }
 
 function assistant(metadataDocument?: string) {

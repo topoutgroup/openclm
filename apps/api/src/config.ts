@@ -99,8 +99,6 @@ const ConfigSchema = z
       "https://"), "OIDC_ISSUER_URL", "The public OIDC issuer must use HTTPS in deployed environments.");
     require(value.OIDC_REDIRECT_URI.startsWith(
       "https://"), "OIDC_REDIRECT_URI", "The OIDC redirect URI must use HTTPS in deployed environments.");
-    require(Boolean(
-      value.SMTP_HOST), "SMTP_HOST", "An SMTP transport is required in deployed environments.");
     require(value.SESSION_SECRET.length >= 32 &&
       !value.SESSION_SECRET.includes("local-") &&
       !value.SESSION_SECRET.includes(

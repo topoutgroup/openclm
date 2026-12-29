@@ -68,6 +68,7 @@ import {
 } from "./api";
 import ExternalPortal from "./ExternalPortal";
 import { useInstallation } from "./installation";
+import { SetupWizard } from "./SetupWizard";
 import { InstallationSettings } from "./InstallationSettings";
 import {
   DirectContractEditor,
@@ -133,6 +134,7 @@ function AdminApp() {
   const [selected, setSelected] = useState<Agreement>();
   const [creating, setCreating] = useState(false);
   const [creatingEntity, setCreatingEntity] = useState(false);
+  const [setupSkipped, setSetupSkipped] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string>();
 
@@ -254,6 +256,20 @@ function AdminApp() {
   }, [activeMembership?.entity.branding]);
 
   if (!user && !loading) return <SignIn {...(error ? { error } : {})} />;
+  // Offered to installation owners until it is finished, and again from the Installation page.
+  const rerun = new URLSearchParams(window.location.search).get("setup") === "1";
+  if (user && !setupSkipped && (user.setupRequired || (rerun && user.installationOwner)))
+    return (
+      <SetupWizard
+        user={user}
+        onSkip={() => { window.history.replaceState({}, "", "/"); setSetupSkipped(true); }}
+        onDone={(entityId) => {
+          window.history.replaceState({}, "", "/");
+          api.selectEntity(entityId);
+          void refresh();
+        }}
+      />
+    );
   if (user && user.entities.length === 0)
     return (
       <CustomerEntityOnboarding
@@ -646,13 +662,13 @@ function NavButton({
 }
 
 function SignIn({ error }: { error?: string }) {
-  const { productName } = useInstallation();
+  const { productName, logoDataUrl } = useInstallation();
   const [companySlug, setCompanySlug] = useState('');
   return (
     <main className="signin">
       <div className="bc-bytewave" />
       <section>
-        <img src={logo} alt={productName} />
+        <img src={logoDataUrl ?? logo} alt={productName} />
         <span className="bc-eyebrow">// AGREEMENT INFRASTRUCTURE</span>
         <h1>Contracts move faster when the workflow is clear.</h1>
         <p>
