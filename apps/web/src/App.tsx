@@ -58,7 +58,6 @@ import {
   type EntityBranding,
   type Template,
 } from "@bytecrunch/contracts-domain";
-import logo from "./assets/logo.svg";
 import {
   api,
   statusLabel,
@@ -3780,7 +3779,7 @@ function IntegrationSettings({ entity, canManage, onSaved, onError }: { entity: 
       </div>
       <form className="branding-settings" onSubmit={(event) => void save(event)}>
         <div className="branding-preview" style={{ '--preview-primary': branding.primaryColor, '--preview-secondary': branding.secondaryColor } as CSSProperties}>
-          <div className="branding-preview-logo"><img src={branding.logoDataUrl ?? logo} alt="Square logo preview" /></div>
+          <div className="branding-preview-logo">{branding.logoDataUrl ? <img src={branding.logoDataUrl} alt="Square logo preview" /> : <ProductLogo compact />}</div>
           {branding.markDataUrl ? <img className="branding-preview-lockup" src={branding.markDataUrl} alt={`${branding.displayName ?? entity.legalName} logomark preview`} /> : <strong>{branding.displayName ?? entity.legalName}</strong>}
           <span>CONTRACTS</span>
         </div>

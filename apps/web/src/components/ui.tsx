@@ -1,9 +1,8 @@
 import { Monitor, Moon, Sun, X } from 'lucide-react';
 import { useEffect, useId, useRef, type ButtonHTMLAttributes, type HTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react';
-import { DEFAULT_PRODUCT_NAME, type EntityBranding } from '@bytecrunch/contracts-domain';
+import type { EntityBranding } from '@bytecrunch/contracts-domain';
 import loader from '../assets/loader.svg';
-import defaultLogo from '../assets/logo.svg';
-import { useInstallation } from '../installation';
+import { stockLogo, useInstallation } from '../installation';
 import { useTheme, type ThemePreference } from '../theme';
 
 export function cx(...classes: Array<string | false | null | undefined>): string {
@@ -12,28 +11,29 @@ export function cx(...classes: Array<string | false | null | undefined>): string
 
 /** The animated ByteCrunch mark, or a plain spinner once the installation has a brand of its own. */
 export function BusyMark() {
-  const { ready, productName, logoDataUrl, iconDataUrl } = useInstallation();
-  const stock = ready && productName === DEFAULT_PRODUCT_NAME && !logoDataUrl && !iconDataUrl;
+  const installation = useInstallation();
+  const stock = installation.ready && stockLogo(installation);
   return stock ? <img className="busy-mark" src={loader} alt="" aria-hidden="true" /> : <span className="busy-mark busy-ring" aria-hidden="true" />;
 }
 
 export function BrandIdentity({ branding, className }: { branding?: EntityBranding | null | undefined; className?: string }) {
-  const { ready, productName, logoDataUrl, iconDataUrl } = useInstallation();
+  const installation = useInstallation();
+  const { ready, productName, logoDataUrl, iconDataUrl } = installation;
   const ownBrand = Boolean(branding?.displayName || branding?.markDataUrl || branding?.logoDataUrl);
   const name = branding?.displayName ?? productName;
   const lockup = branding?.markDataUrl ?? (ownBrand ? null : logoDataUrl);
-  const symbol = branding?.logoDataUrl ?? iconDataUrl ?? logoDataUrl ?? defaultLogo;
+  const symbol = branding?.logoDataUrl ?? iconDataUrl ?? logoDataUrl ?? stockLogo(installation);
   if (!ready && !ownBrand) return <span className={cx('brand-identity', className)} />;
   return (
     <span className={cx('brand-identity', className)}>
       {lockup ? (
         <>
           <img className="brand-lockup-image" src={lockup} alt={name} />
-          <img className="brand-logo-image brand-compact-image" src={symbol} alt="" aria-hidden="true" />
+          <img className="brand-logo-image brand-compact-image" src={symbol ?? lockup} alt="" aria-hidden="true" />
         </>
       ) : (
         <>
-          <img className="brand-logo-image" src={symbol} alt="" aria-hidden="true" />
+          {symbol && <img className="brand-logo-image" src={symbol} alt="" aria-hidden="true" />}
           <strong className="brand-display-name">{name}</strong>
         </>
       )}

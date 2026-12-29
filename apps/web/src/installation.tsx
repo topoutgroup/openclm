@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useState, type ReactNode } from 'react';
-import { InstallationSettingsSchema, effectiveBrand, type EntityBranding, type InstallationSettings } from '@bytecrunch/contracts-domain';
+import { DEFAULT_PRODUCT_NAME, InstallationSettingsSchema, effectiveBrand, type EntityBranding, type InstallationSettings } from '@bytecrunch/contracts-domain';
 import defaultLogo from './assets/logo.svg';
 import { api } from './api';
 
@@ -11,6 +11,9 @@ type Installation = InstallationSettings & {
   update: (settings: InstallationSettings) => void;
 };
 const InstallationContext = createContext<Installation>({ ...defaults, productName: '', ready: false, environment: null, update: () => undefined });
+
+/** The ByteCrunch mark belongs to the stock product only; a renamed one without a logo shows its name instead. */
+export const stockLogo = (settings: InstallationSettings) => settings.productName === DEFAULT_PRODUCT_NAME && !settings.logoDataUrl && !settings.iconDataUrl ? defaultLogo : null;
 
 function applyColors(colors: { accentColor: string; secondaryColor: string }) {
   document.documentElement.style.setProperty('--bc-orange', colors.accentColor);
@@ -26,7 +29,7 @@ export function InstallationProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!settings) return;
     document.title = settings.productName;
-    document.querySelector<HTMLLinkElement>('link[rel="icon"]')!.href = settings.iconDataUrl ?? settings.logoDataUrl ?? defaultLogo;
+    document.querySelector<HTMLLinkElement>('link[rel="icon"]')!.href = settings.iconDataUrl ?? settings.logoDataUrl ?? stockLogo(settings) ?? 'data:,';
   }, [settings]);
   return <InstallationContext.Provider value={{ ...(settings ?? { ...defaults, productName: '' }), ready: Boolean(settings), environment, update: setSettings }}>{children}</InstallationContext.Provider>;
 }
@@ -42,7 +45,9 @@ export function useBrandColors(branding?: EntityBranding | null) {
 
 /** The product's own logo, for pages that belong to no company. `compact` prefers the square symbol. */
 export function ProductLogo({ compact = false }: { compact?: boolean }) {
-  const { ready, productName, logoDataUrl, iconDataUrl } = useInstallation();
-  const source = (compact ? iconDataUrl ?? logoDataUrl : logoDataUrl ?? iconDataUrl) ?? defaultLogo;
-  return <img className={compact ? undefined : 'product-logo'} src={ready ? source : 'data:,'} alt={compact ? '' : productName} style={ready ? undefined : { visibility: 'hidden' }} />;
+  const installation = useInstallation();
+  const { ready, productName, logoDataUrl, iconDataUrl } = installation;
+  const source = (compact ? iconDataUrl ?? logoDataUrl : logoDataUrl ?? iconDataUrl) ?? stockLogo(installation);
+  if (ready && !source) return compact ? null : <strong className="product-name">{productName}</strong>;
+  return <img className={compact ? undefined : 'product-logo'} src={ready && source ? source : 'data:,'} alt={compact ? '' : productName} style={ready ? undefined : { visibility: 'hidden' }} />;
 }
