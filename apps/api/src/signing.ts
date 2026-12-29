@@ -48,7 +48,7 @@ class PlatformSigningProvider implements SigningProvider {
       signingEnvelopeId: envelope.id,
       signedAt: input.signedAt,
       provider: this.kind,
-      providerSignatureId: `devsig_${randomUUID()}`,
+      providerSignatureId: `${this.kind === 'development_witness' ? 'devsig' : 'sig'}_${randomUUID()}`,
       authenticationMethod: input.authenticationMethod,
       consentText:
         "I intend to sign this agreement electronically and adopt this mark as my signature.",

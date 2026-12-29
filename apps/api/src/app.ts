@@ -414,7 +414,7 @@ export function createApp(repository: Repository): Hono {
         memberships = await reachableMemberships();
       }
     }
-    if (memberships.length === 0 && authenticated.platformIdentity && (config.AUTH_MODE === 'dev' || authenticated.emailVerified && authenticated.email.toLowerCase() === config.DEV_USER_EMAIL.toLowerCase())) {
+    if (memberships.length === 0 && authenticated.platformIdentity && (config.AUTH_MODE === 'dev' || (config.NODE_ENV === 'development' || config.NODE_ENV === 'test') && authenticated.emailVerified && authenticated.email.toLowerCase() === config.DEV_USER_EMAIL.toLowerCase())) {
       let defaultEntity = await repository.getCustomerEntity(authenticated.tenantId);
       defaultEntity ??= await repository.createCustomerEntity({ id: authenticated.tenantId, slug: authenticated.tenantId, legalName: config.TENANT_LEGAL_NAME, businessAddress: config.TENANT_BUSINESS_ADDRESS || null, registrationNumber: null, jurisdiction: null });
       await repository.grantEntityMembership(account.id, defaultEntity.id, ['administrator'], permissionsForEntityRoles(['administrator']));
