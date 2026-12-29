@@ -424,6 +424,7 @@ model EntityMembershipRecord { id: string; accountId: string; entityId: string; 
 model EntityMembership is EntityMembershipRecord { entity: CustomerEntity; }
 model CurrentAccount { id: string; email: string; name: string; activeEntityId: string | null; entities: EntityMembership[]; scopes: string[]; @doc("Whether this account may manage installation settings.") installationOwner: boolean; @doc("True for an installation owner until first-run setup is finished.") setupRequired: boolean; }
 model InstallationSettings { @doc("Shown wherever a company has not set its own name.") @minLength(1) @maxLength(60) productName: string; logoDataUrl: string | null; accentColor: string; }
+model PublicInstallation { ...InstallationSettings; environment: "development" | "test" | "staging" | "production"; }
 model UpdateInstallationSettings { @minLength(1) @maxLength(60) productName: string; logoDataUrl?: string | null; accentColor?: string; }
 model EmailSettings { host: string; port: int32; security: "starttls" | "tls" | "none"; username: string; from: string; }
 model EmailSettingsView { ...EmailSettings; passwordSet: boolean; }
@@ -742,7 +743,7 @@ interface ExternalParticipantOperations {
   logoutRecipient(): { ok: true; } | ErrorResponse;
 
   @get @route("/installation")
-  installation(): InstallationSettings;
+  installation(): PublicInstallation;
 
   @get @route("/entity-member-invitations/preview")
   previewEntityMemberInvitation(@query token: string): EntityMemberInvitationPreview | ErrorResponse;

@@ -205,7 +205,10 @@ export type UpdateEmailSettings = z.infer<typeof UpdateEmailSettingsSchema>;
 export const StoredEmailSettingsSchema = z.object({ ...emailFields, passwordCiphertext: z.string().nullable() });
 export type StoredEmailSettings = z.infer<typeof StoredEmailSettingsSchema>;
 export const EmailSettingsViewSchema = z.object({ ...emailFields, passwordSet: z.boolean() });
-export const PublicInstallationSchema = InstallationSettingsSchema;
+export const PublicInstallationSchema = InstallationSettingsSchema.extend({
+  /** What the server is running as, so the app can mark anything that is not the live one. */
+  environment: z.enum(['development', 'test', 'staging', 'production']),
+});
 export const InstallationOwnerSchema = z.object({
   email: z.string().email(),
   addedBy: z.string().email(),

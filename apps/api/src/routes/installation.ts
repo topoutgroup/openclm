@@ -41,7 +41,7 @@ async function installationView(repository: Repository): Promise<InstallationVie
 
 // The sign-in page needs the product name before anyone has a session.
 export function registerPublicInstallationRoute(app: Hono, repository: Repository): void {
-  app.get('/public/installation', async (context) => context.json(PublicInstallationSchema.parse((await repository.getInstallation()).settings)));
+  app.get('/public/installation', async (context) => context.json(PublicInstallationSchema.parse({ ...(await repository.getInstallation()).settings, environment: config.NODE_ENV })));
 }
 
 export function registerInstallationRoutes(app: Hono, repository: Repository): void {

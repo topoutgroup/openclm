@@ -369,9 +369,7 @@ function AdminApp() {
           )}
         </nav>
         <div className="sidebar-foot">
-          <div className="environment">
-            <span className="status-dot" /> Local environment
-          </div>
+          <EnvironmentLabel />
           <div className="user-block">
             <CircleUserRound />
             <div>
@@ -658,6 +656,19 @@ function NavButton({
       {icon}
       <span>{children}</span>
     </button>
+  );
+}
+
+/** Marks anything that is not the live install; the live one shows nothing. */
+function EnvironmentLabel() {
+  const { environment } = useInstallation();
+  if (!environment || environment === "production") return null;
+  const onThisComputer = ["localhost", "127.0.0.1"].includes(window.location.hostname);
+  const name = environment === "staging" ? "Staging" : environment === "test" ? "Test" : onThisComputer ? "Local" : "Development";
+  return (
+    <div className="environment">
+      <span className="status-dot not-live" /> {name} environment
+    </div>
   );
 }
 

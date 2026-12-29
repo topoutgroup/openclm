@@ -139,7 +139,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/InstallationSettings'
+                $ref: '#/components/schemas/PublicInstallation'
   /public/integration-sessions/exchange:
     post:
       operationId: ExternalParticipantOperations_exchangeIntegration
@@ -4415,6 +4415,32 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/PluginField'
+    PublicInstallation:
+      type: object
+      required:
+        - productName
+        - logoDataUrl
+        - accentColor
+        - environment
+      properties:
+        productName:
+          type: string
+          minLength: 1
+          maxLength: 60
+          description: Shown wherever a company has not set its own name.
+        logoDataUrl:
+          anyOf:
+            - type: string
+            - type: 'null'
+        accentColor:
+          type: string
+        environment:
+          type: string
+          enum:
+            - development
+            - test
+            - staging
+            - production
     PublicVerification:
       type: object
       required:
