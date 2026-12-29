@@ -2551,7 +2551,7 @@ components:
             - type: 'null'
         metadata:
           type: object
-          unevaluatedProperties:
+          additionalProperties:
             type: string
         createdAt:
           type: string
@@ -2806,7 +2806,7 @@ components:
       properties:
         configuration:
           type: object
-          unevaluatedProperties: {}
+          additionalProperties: {}
         enabled:
           type: boolean
     CreateAgreement:
@@ -2831,7 +2831,7 @@ components:
             $ref: '#/components/schemas/CreateAgreementParty'
         metadata:
           type: object
-          unevaluatedProperties:
+          additionalProperties:
             type: string
     CreateAgreementParty:
       type: object
@@ -2932,7 +2932,7 @@ components:
           format: uri
         metadata:
           type: object
-          unevaluatedProperties:
+          additionalProperties:
             type: string
     CreateLegalEntity:
       type: object
@@ -4121,7 +4121,7 @@ components:
           type: string
         options:
           type: object
-          unevaluatedProperties: {}
+          additionalProperties: {}
     PluginField:
       type: object
       required:
@@ -4180,7 +4180,7 @@ components:
             - error
         configuration:
           type: object
-          unevaluatedProperties: {}
+          additionalProperties: {}
         configuredSecretFields:
           type: array
           items:
@@ -4312,7 +4312,7 @@ components:
         validation:
           anyOf:
             - type: object
-              unevaluatedProperties: {}
+              additionalProperties: {}
             - type: 'null'
     ReadinessResponse:
       type: object
@@ -4893,7 +4893,7 @@ components:
           type: string
         response:
           type: object
-          unevaluatedProperties: {}
+          additionalProperties: {}
     VerifyRecipientCode:
       type: object
       required:
