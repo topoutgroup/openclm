@@ -1,12 +1,12 @@
 import { DOMParser, XMLSerializer, type Document as XmlDocument, type Element as XmlElement, type Node as XmlNode } from '@xmldom/xmldom';
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
-import { TEMPLATE_VARIABLES, WORD_SIGNATURE_VARIABLES } from '@bytecrunch/contracts-domain';
+import { CUSTOM_FIELD, TEMPLATE_VARIABLES, WORD_SIGNATURE_VARIABLES } from '@bytecrunch/contracts-domain';
 
 const WORD = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const PLACEHOLDER = /\{\{[a-z0-9_.]+\}\}/gi;
 const SIGNATURES = '{{signature_blocks}}';
 const SIGNING_FIELD = /\{\{(sender|counterparty)\.(signature|signature_date)\}\}/;
-const BLANK = '_'.repeat(30);
+export const BLANK = '_'.repeat(30);
 const KNOWN = new Set<string>([...TEMPLATE_VARIABLES, ...WORD_SIGNATURE_VARIABLES, '{{party_one}}', '{{party_two}}']);
 const MAX_ENTRIES = 2_000;
 const MAX_UNPACKED_BYTES = 100 * 1024 * 1024;
@@ -96,8 +96,8 @@ export function readDocx(bytes: Uint8Array): string {
   }
   const text = stories.join('\n\n');
   if (!text) throw new InvalidDocxError('This Word document contains no text.');
-  const unknown = [...new Set(text.match(PLACEHOLDER) ?? [])].filter((item) => !KNOWN.has(item));
-  if (unknown.length) throw new InvalidDocxError(`Unknown field${unknown.length === 1 ? '' : 's'} in the document: ${unknown.join(', ')}.`);
+  const unknown = [...new Set(text.match(PLACEHOLDER) ?? [])].filter((item) => !KNOWN.has(item) && item.replace(CUSTOM_FIELD, '') !== '');
+  if (unknown.length) throw new InvalidDocxError(`Unknown field${unknown.length === 1 ? '' : 's'} in the document: ${unknown.join(', ')}. Name your own fields like {{custom.project_name}}, with lowercase letters, numbers and underscores.`);
   return text;
 }
 
@@ -114,7 +114,14 @@ function replaceInParagraph(paragraph: XmlElement, values: Record<string, string
     const start = match.index; const end = start + match[0].length; let offset = 0; let placed = false;
     for (const node of nodes) {
       const text = node.textContent ?? ''; const from = Math.max(start - offset, 0); const to = Math.min(end - offset, text.length);
-      if (from < to) { setText(node, text.slice(0, from) + (placed ? '' : value) + text.slice(to)); placed = true; }
+      if (from < to) {
+        const lines = placed ? [''] : value.split('\n'); const next = node.nextSibling; let last = node; let line = text.slice(0, from) + lines[0]!;
+        for (const more of lines.slice(1)) {
+          setText(last, line); line = more; last = node.ownerDocument!.createElementNS(WORD, 'w:t');
+          node.parentNode!.insertBefore(node.ownerDocument!.createElementNS(WORD, 'w:br'), next); node.parentNode!.insertBefore(last, next);
+        }
+        setText(last, line + text.slice(to)); placed = true;
+      }
       offset += text.length;
       if (offset >= end) break;
     }

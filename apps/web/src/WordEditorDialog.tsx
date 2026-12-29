@@ -1,8 +1,8 @@
 import { lazy, Suspense, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Braces, FileUp, Save, X } from "lucide-react";
-import { TEMPLATE_VARIABLES, WORD_SIGNATURE_VARIABLES } from "@bytecrunch/contracts-domain";
+import { TEMPLATE_VARIABLES, customFieldFor, customFieldsIn, WORD_SIGNATURE_VARIABLES } from "@bytecrunch/contracts-domain";
 import { BusyMark, Dialog, IconButton, InlineAlert } from "./components";
-import type { WordDocumentHandle } from "./WordDocument";
+import type { Place, WordDocumentHandle } from "./WordDocument";
 
 const WordDocument = lazy(() => import("./WordDocument"));
 
@@ -11,6 +11,7 @@ export function WordEditorDialog({
   eyebrow,
   title,
   source,
+  text,
   fileName,
   userName,
   unsaved = false,
@@ -24,6 +25,8 @@ export function WordEditorDialog({
   eyebrow: string;
   title: string;
   source: Blob;
+  /** The document's text when it was opened, if known. Its own fields are offered again. */
+  text?: string | undefined;
   fileName: string;
   userName: string;
   /** The file differs from what is stored even before the first edit. */
@@ -41,6 +44,26 @@ export function WordEditorDialog({
   const [changed, setChanged] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
+  const [added, setAdded] = useState<string[]>([]);
+  const [naming, setNaming] = useState<{ place: Place; name: string }>();
+  const custom = [...new Set([...customFieldsIn(text ?? "").map(({ key }) => `{{custom.${key}}}`), ...added])];
+  async function insert(action: () => Promise<void>) {
+    try {
+      setError(undefined);
+      await action();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "The field could not be inserted.");
+    }
+  }
+  function addCustom() {
+    const field = naming && customFieldFor(naming.name);
+    if (!field) return;
+    void insert(async () => {
+      await editor.current?.insertText(field, naming.place);
+      setAdded((fields) => [...fields, field]);
+      setNaming(undefined);
+    });
+  }
   function close() {
     if ((changed || unsaved) && !window.confirm("Close without saving? Your changes to this document will be lost.")) return;
     onClose();
@@ -89,26 +112,52 @@ export function WordEditorDialog({
         {note && <p className="word-editor-note">{note}</p>}
         <div className="template-editor-toolbar word-fields">
           <span><Braces /> Insert field</span>
-          {[...TEMPLATE_VARIABLES, ...WORD_SIGNATURE_VARIABLES].map((variable) => (
+          {[...TEMPLATE_VARIABLES, ...WORD_SIGNATURE_VARIABLES, ...custom].map((variable) => (
             <button
               type="button"
               key={variable}
               disabled={!ready || busy}
               // Keeps the caret in the document.
               onMouseDown={(event) => event.preventDefault()}
-              onClick={() => {
-                setError(undefined);
-                editor.current?.insertText(variable).catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "The field could not be inserted."));
-              }}
+              onClick={() => void insert(async () => { setNaming(undefined); await editor.current?.insertText(variable); })}
             >
               {variable.replace(/[{}]/g, "")}
             </button>
           ))}
+          {naming ? (
+            <span className="custom-field-form">
+              <input
+                autoFocus
+                aria-label="Name of the new field"
+                placeholder="Field name, such as Proposal due date"
+                maxLength={80}
+                value={naming.name}
+                onChange={(event) => setNaming({ ...naming, name: event.target.value })}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") { event.preventDefault(); addCustom(); }
+                  if (event.key === "Escape") { event.stopPropagation(); setNaming(undefined); }
+                }}
+              />
+              <button type="button" disabled={!customFieldFor(naming.name)} onClick={addCustom}>Add field</button>
+              <button type="button" onClick={() => setNaming(undefined)}>Cancel</button>
+            </span>
+          ) : (
+            <button
+              type="button"
+              className="custom-field-new"
+              disabled={!ready || busy}
+              onMouseDown={(event) => event.preventDefault()}
+              // The caret's place is kept, because typing the name moves the focus.
+              onClick={() => void insert(async () => { const place = await editor.current?.place(); if (place) setNaming({ place, name: "" }); })}
+            >
+              + New field
+            </button>
+          )}
         </div>
         {error && <InlineAlert onDismiss={() => setError(undefined)}>{error}</InlineAlert>}
       </form>
       <Suspense fallback={<p className="pdf-preview-status" role="status"><BusyMark /> Loading the editor…</p>}>
-        <WordDocument ref={editor} source={source} fileName={fileName} userName={userName} onReady={() => setReady(true)} onChange={() => setChanged(true)} />
+        <WordDocument ref={editor} source={source} fileName={fileName} userName={userName} onReady={() => setReady(true)} onChange={() => { setChanged(true); setNaming(undefined); }} />
       </Suspense>
     </Dialog>
   );

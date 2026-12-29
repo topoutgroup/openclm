@@ -23,6 +23,7 @@ import {
   RecipientInboxItemSchema,
   RequiredEntityFieldSchema,
   type Agreement,
+  type AgreementFields,
   type CreateAgreement,
   type CreateTemplate,
   type UploadWordDocument,
@@ -335,6 +336,8 @@ export const api = {
   agreementPreview: async (agreementId: string) => (await fetchFile(`/v1/agreements/${agreementId}/preview`)).blob,
   saveAgreementDocument: (agreementId: string, document: UploadWordDocument) =>
     request(`/v1/agreements/${agreementId}/document`, AgreementSchema, { method: "PUT", body: JSON.stringify(document) }),
+  saveAgreementFields: (agreementId: string, fields: AgreementFields) =>
+    request(`/v1/agreements/${agreementId}/fields`, AgreementSchema, { method: "PUT", body: JSON.stringify({ fields }) }),
   discardAgreementDocumentDraft: (agreementId: string) =>
     request(`/v1/agreements/${agreementId}/document/draft`, AgreementSchema, { method: "DELETE" }),
   externalPreview: async () => (await fetchFile("/public/session/preview")).blob,

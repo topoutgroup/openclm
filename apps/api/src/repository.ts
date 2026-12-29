@@ -53,6 +53,8 @@ import {
   type AgreementAuditEvent,
   type AgreementArtifact,
   type SignatureEvidence,
+  customFieldsIn,
+  type AgreementFields,
 } from '@bytecrunch/contracts-domain';
 
 export interface WebhookEndpoint {
@@ -181,6 +183,12 @@ function now(): string { return new Date().toISOString(); }
 export function hashContent(content: string): string { return createHash('sha256').update(content).digest('hex'); }
 // Word agreements also bind the exact source file, so a formatting-only edit changes the digest.
 export function hashAgreementContent(value: { content: string; document?: { sha256: string } | null }): string { return hashContent(value.document ? `${value.document.sha256}\n${value.content}` : value.content); }
+/** Drops empty values, and refuses names the document does not have so that a typo is noticed. */
+export function knownFields(text: string, fields: AgreementFields): AgreementFields {
+  const known = new Set(customFieldsIn(text).map(({ key }) => key)); const unknown = Object.keys(fields).filter((key) => !known.has(key));
+  if (unknown.length) throw new Error(`This document has no field named ${unknown.join(', ')}.`);
+  return Object.fromEntries(Object.entries(fields).filter(([, value]) => value.trim()));
+}
 function assertSigningWriteIsCurrent(stored: Agreement, incoming: Agreement): void {
   if (stored.revision !== incoming.revision || stored.contentSha256 !== incoming.contentSha256 || stored.signingEnvelope?.id !== incoming.signingEnvelope?.id) throw new Error('The signing revision changed. Refresh the agreement before signing.');
   for (const storedParticipant of stored.participants.filter((item) => item.signature)) {
@@ -296,7 +304,7 @@ export class MemoryRepository implements Repository {
     const agreement = AgreementSchema.parse({
       id: `agr_${randomUUID()}`, tenantId, externalId: input.externalId ?? null, title: input.title,
       templateKey: template.key, templateVersion: template.version, status: 'draft', revision: 1,
-      content: template.content, contentSha256: hashAgreementContent(template), document: template.document ? { ...template.document, text: template.content } : null, metadata: input.metadata,
+      content: template.content, contentSha256: hashAgreementContent(template), document: template.document ? { ...template.document, text: template.content } : null, metadata: input.metadata, fields: knownFields(template.content, input.fields),
       participants: await Promise.all(allParticipants.map(async ({ participant, partyId }) => {
         const person = await this.findPersonByEmail(tenantId, participant.email) ?? await this.createPerson(tenantId, participant.email, participant.name ?? participant.email.split('@')[0]!);
         return {
@@ -672,7 +680,7 @@ export class PostgresRepository extends MemoryRepository {
     const agreement = AgreementSchema.parse({
       id: `agr_${randomUUID()}`, tenantId, externalId: input.externalId ?? null, title: input.title,
       templateKey: template.key, templateVersion: template.version, status: 'draft', revision: 1,
-      content: template.content, contentSha256: hashAgreementContent(template), document: template.document ? { ...template.document, text: template.content } : null, metadata: input.metadata,
+      content: template.content, contentSha256: hashAgreementContent(template), document: template.document ? { ...template.document, text: template.content } : null, metadata: input.metadata, fields: knownFields(template.content, input.fields),
       participants: await Promise.all(allParticipants.map(async ({ participant, partyId }) => { const person = await this.findPersonByEmail(tenantId, participant.email) ?? await this.createPerson(tenantId, participant.email, participant.name ?? participant.email.split('@')[0]!); return { ...participant, name: participant.name ?? person.displayName, personId: person.id, externalSubjectId: participant.externalSubjectId ?? null, partyId, id: `part_${randomUUID()}`, status: 'not_invited', signedAt: null, title: participant.title ?? null, permissions: participant.permissions ?? permissionsForRole(participant.role) }; })),
       parties: parties.map(({ sourceParticipants: _, ...party }) => party), suggestions: [], createdAt: timestamp, updatedAt: timestamp, executedAt: null,
     });

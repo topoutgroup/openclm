@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto';
-import { MAX_WORD_DOCUMENT_BYTES, type Agreement, type AgreementDocument, type CreateTemplateSchema, type Template, type UploadWordDocument, type WordDocument } from '@bytecrunch/contracts-domain';
+import { MAX_WORD_DOCUMENT_BYTES, customFieldsIn, type Agreement, type AgreementDocument, type CreateTemplateSchema, type Template, type UploadWordDocument, type WordDocument } from '@bytecrunch/contracts-domain';
 import type { z } from 'zod';
 import { artifactStorage } from './artifact-storage.js';
 import { readArtifactContent } from './artifacts.js';
 import { convertDocxToPdf } from './document-converter.js';
-import { fillDocx, readDocx } from './docx.js';
+import { BLANK, fillDocx, readDocx } from './docx.js';
 import { orderedSignatories, prepareDocumentPdf } from './pdf.js';
 import type { Repository } from './repository.js';
 
@@ -46,15 +46,18 @@ export async function copyTemplate(repository: Repository, sourceTenantId: strin
   return repository.createTemplate(tenantId, { key: source.key, name: source.name, description: source.description, content: source.content, document: source.document });
 }
 
-/** Values for every field that is known now. Unknown fields are left out. */
-export function partyVariables(agreement: Agreement): Record<string, string> {
+/** Values for every field that is known now. Unknown party details are left out; an empty custom field is a blank line. */
+export function documentVariables(agreement: Agreement): Record<string, string> {
   const sender = agreement.parties.find((party) => party.role === 'sender')?.entity; const counterparty = agreement.parties.find((party) => party.role === 'counterparty')?.entity;
   const values: Record<string, string> = {};
   if (sender?.legalName) values['{{sender.legal_name}}'] = values['{{party_one}}'] = sender.legalName;
   if (sender?.businessAddress) values['{{sender.business_address}}'] = sender.businessAddress;
   if (counterparty?.legalName) values['{{counterparty.legal_name}}'] = values['{{party_two}}'] = counterparty.legalName;
   if (counterparty?.businessAddress && counterparty.verificationStatus === 'confirmed') values['{{counterparty.business_address}}'] = counterparty.businessAddress;
-  for (const key of Object.keys(values)) values[key] = values[key]!.replace(/[\u0000-\u001f]+/g, ' ');
+  for (const key of Object.keys(values)) values[key] = values[key]!.replace(/\s+/g, ' ');
+  for (const { key } of customFieldsIn(agreement.document?.text ?? agreement.content)) values[`{{custom.${key}}}`] = agreement.fields[key]?.trim().replace(/\r\n?/g, '\n') || BLANK;
+  // A value is only ever text: it cannot add a field, such as a second signature line.
+  for (const key of Object.keys(values)) values[key] = values[key]!.replace(/[\u0000-\u0009\u000b-\u001f]+/g, ' ').replace(/\{(?=\{)|\}(?=\})/g, '');
   return values;
 }
 
@@ -65,9 +68,10 @@ const rendered = new Map<string, Promise<Uint8Array>>();
 const MAX_RENDERED = 40;
 
 /** Renders an agreement's Word document as the PDF that would be signed. */
-export function renderDocumentPdf(repository: Repository, agreement: Agreement, document = agreement.document): Promise<Uint8Array> {
+export function renderDocumentPdf(repository: Repository, agreement: Agreement): Promise<Uint8Array> {
+  const { document } = agreement;
   if (!document) throw new Error('This agreement has no Word document.');
-  const values = { ...FIELD_LABELS, '{{party_one}}': FIELD_LABELS['{{sender.legal_name}}']!, '{{party_two}}': FIELD_LABELS['{{counterparty.legal_name}}']!, ...partyVariables(agreement) };
+  const values = { ...FIELD_LABELS, '{{party_one}}': FIELD_LABELS['{{sender.legal_name}}']!, '{{party_two}}': FIELD_LABELS['{{counterparty.legal_name}}']!, ...documentVariables(agreement) };
   const blocks = orderedSignatories(agreement).map((participant) => ({
     id: participant.id, name: participant.name, email: participant.email, title: participant.title ?? participant.capacity?.replaceAll('_', ' ') ?? 'Authorized signatory',
     party: agreement.parties.find((party) => party.id === participant.partyId)?.entity.legalName ?? '[Legal entity pending]',
@@ -93,5 +97,5 @@ export async function agreementPdf(repository: Repository, agreement: Agreement,
     const frozen = artifacts.find((item) => agreement.status === 'executed' && item.kind === 'executed_pdf' && item.revision === agreement.revision) ?? artifacts.find((item) => item.id === agreement.signingEnvelope!.signingArtifactId);
     if (frozen) return readArtifactContent(frozen);
   }
-  return renderDocumentPdf(repository, agreement, viewerSide === 'sender' ? agreement.documentDraft ?? agreement.document : agreement.document);
+  return renderDocumentPdf(repository, viewerSide === 'sender' ? { ...agreement, document: agreement.documentDraft ?? agreement.document, fields: agreement.fieldsDraft ?? agreement.fields } : agreement);
 }

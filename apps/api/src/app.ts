@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { logger } from 'hono/logger';
@@ -26,6 +27,7 @@ import {
   OnboardParticipantSchema,
   ResolveSuggestionSchema,
   ReopenReviewSchema,
+  UpdateAgreementFieldsSchema,
   UpdateDocumentCommentSchema,
   UpdateSuggestionSchema,
   UpdateReviewDraftSchema,
@@ -47,7 +49,7 @@ import { authMiddleware, currentUser, registerAuthRoutes } from './auth.js';
 import { config } from './config.js';
 import { sendAccessEmail, sendInvitationEmail, sendRecipientLoginCode } from './email.js';
 import { createInvitationToken, currentExternalSession, externalSessionMiddleware, hashInvitationToken, setExternalSession } from './external-auth.js';
-import { hashAgreementContent, hashContent, type Repository } from './repository.js';
+import { hashAgreementContent, hashContent, knownFields, type Repository } from './repository.js';
 import { emitAgreementEvent } from './webhooks.js';
 import { notifyParticipants } from './notifications.js';
 import { registerPlatformRoutes } from './routes/platform.js';
@@ -56,7 +58,7 @@ import { registerPluginRoutes } from './routes/plugins.js';
 import { clearRecipientSession, createRecipientLoginCode, currentRecipientSession, recipientSessionMiddleware, setRecipientSession, verifyRecipientLoginCode } from './recipient-auth.js';
 import { ensureCompletionManifest, ensureSigningSnapshot, publicArtifact, readArtifactContent } from './artifacts.js';
 import { artifactStorage } from './artifact-storage.js';
-import { DOCX_MEDIA_TYPE, agreementPdf, copyTemplate, createTemplate, fillText, partyVariables, readWordDocument, renderDocumentPdf, storeWordDocument } from './documents.js';
+import { DOCX_MEDIA_TYPE, agreementPdf, copyTemplate, createTemplate, fillText, documentVariables, readWordDocument, renderDocumentPdf, storeWordDocument } from './documents.js';
 import { assertDocumentConverter } from './document-converter.js';
 import { rateLimit } from './rate-limit.js';
 import { metricsMiddleware, renderMetrics } from './metrics.js';
@@ -79,8 +81,8 @@ function assignReview(agreement: Agreement, assignedTo: 'sender' | 'counterparty
   if (agreement.status === 'draft') transition(agreement, 'in_review');
   if (agreement.status !== 'in_review') throw new Error('This agreement is not in review.');
   const current = agreement.reviewHistory.at(-1); if (current && !current.returnedAt) current.returnedAt = isoNow();
-  if (agreement.documentDraft && assignedTo === 'counterparty') {
-    agreement.document = agreement.documentDraft; agreement.documentDraft = null; agreement.revision += 1; materializePartyVariables(agreement);
+  if ((agreement.documentDraft || agreement.fieldsDraft) && assignedTo === 'counterparty') {
+    agreement.document = agreement.documentDraft ?? agreement.document; agreement.fields = agreement.fieldsDraft ?? agreement.fields; agreement.documentDraft = agreement.fieldsDraft = null; agreement.revision += 1; materializePartyVariables(agreement);
   }
   agreement.reviewRound += 1; agreement.reviewAssignedTo = assignedTo;
   agreement.reviewHistory.push({ round: agreement.reviewRound, assignedTo, sentBy, message, sentAt: isoNow(), returnedAt: null }); agreement.updatedAt = isoNow();
@@ -218,13 +220,15 @@ function materializePartyVariables(agreement: Agreement): boolean {
   if (agreement.document) {
     // Party details can still change during review, so fields are always filled from the original text. They are fixed once signing opens.
     if (!['draft', 'in_review', 'ready_for_signature'].includes(agreement.status)) return changed;
-    const content = fillText(agreement.document.text, partyVariables(agreement)); const contentSha256 = hashAgreementContent({ content, document: agreement.document });
+    const content = fillText(agreement.document.text, documentVariables(agreement)); const contentSha256 = hashAgreementContent({ content, document: agreement.document });
     if (contentSha256 !== agreement.contentSha256) { agreement.content = content; agreement.contentSha256 = contentSha256; agreement.updatedAt = isoNow(); changed = true; }
     return changed;
   }
   const sender = agreement.parties.find((party) => party.role === 'sender')?.entity.legalName ?? config.TENANT_LEGAL_NAME;
   const senderEntity = agreement.parties.find((party) => party.role === 'sender')?.entity; const counterpartyEntity = agreement.parties.find((party) => party.role === 'counterparty')?.entity; const counterparty = counterpartyEntity?.legalName;
-  const next = agreement.content
+  // A text agreement is edited directly, so its custom fields are filled once.
+  const custom = ['draft', 'in_review'].includes(agreement.status) ? Object.fromEntries(Object.entries(documentVariables(agreement)).filter(([field]) => field.startsWith('{{custom.'))) : {};
+  const next = fillText(agreement.content, custom)
     .replaceAll('{{party_one}}', sender).replaceAll('{{sender.legal_name}}', sender)
     .replaceAll('{{party_two}}', counterparty ?? '{{counterparty.legal_name}}')
     .replaceAll('Counterparty legal name pending', counterparty ?? '{{counterparty.legal_name}}');
@@ -756,7 +760,16 @@ export function createApp(repository: Repository): Hono {
   });
   app.delete('/v1/agreements/:agreementId/document/draft', async (context) => {
     const agreement = await requiredAgreement(repository, currentUser(context).tenantId, context.req.param('agreementId')); assertActiveReviewSide(agreement, 'sender');
-    agreement.documentDraft = null; agreement.updatedAt = isoNow(); await repository.saveAgreement(agreement); return context.json(agreement);
+    agreement.documentDraft = agreement.fieldsDraft = null; agreement.updatedAt = isoNow(); await repository.saveAgreement(agreement); return context.json(agreement);
+  });
+  app.put('/v1/agreements/:agreementId/fields', async (context) => {
+    const input = UpdateAgreementFieldsSchema.parse(await context.req.json()); const agreement = await requiredAgreement(repository, currentUser(context).tenantId, context.req.param('agreementId'));
+    if (!agreement.document) throw new Error('This agreement does not use a Word document. Edit its text instead.');
+    if (agreement.status !== 'draft') assertActiveReviewSide(agreement, 'sender');
+    const fields = knownFields((agreement.documentDraft ?? agreement.document).text, input.fields); const changed = !isDeepStrictEqual(fields, agreement.fields);
+    if (agreement.status !== 'draft') agreement.fieldsDraft = changed ? fields : null;
+    else if (changed) { agreement.fields = fields; agreement.revision += 1; materializePartyVariables(agreement); }
+    agreement.updatedAt = isoNow(); await repository.saveAgreement(agreement); return context.json(agreement);
   });
   app.get('/v1/agreements/:agreementId/preview', async (context) => {
     const agreement = await requiredAgreement(repository, currentUser(context).tenantId, context.req.param('agreementId'));
@@ -791,7 +804,7 @@ export function createApp(repository: Repository): Hono {
   app.post('/v1/agreements/:agreementId/send-review', async (context) => {
     const input = SendReviewSchema.parse(await context.req.json()); const user = currentUser(context); const agreement = await requiredAgreement(repository, user.tenantId, context.req.param('agreementId'));
     assertActiveReviewSide(agreement, 'sender'); assertIncomingSuggestionsResolved(agreement);
-    const documentChanged = agreement.documentDraft !== null; const redlineCount = agreement.suggestions.filter((item) => item.status === 'open').length; const commentCount = agreement.documentComments.filter((item) => item.status === 'open').length; assignReview(agreement, 'counterparty', user.name, input.message); await emitAgreementEvent(repository, 'agreement.sent_for_review', agreement); await notifyParticipants(repository, agreement, { type: 'review.assigned', actorName: user.name, actorParticipantId: agreement.createdByParticipantId ?? undefined, recipientParticipantIds: counterpartyRecipients(agreement), title: `Review ready: ${agreement.title}`, body: `${user.name} handed the agreement back for your next review. ${redlineCount} redline${redlineCount === 1 ? '' : 's'} and ${commentCount} general comment${commentCount === 1 ? '' : 's'} remain open.${documentChanged ? ' The Word document was updated.' : ''}${input.message ? ` ${input.message}` : ''}` }); return context.json(agreement);
+    const documentChanged = agreement.documentDraft !== null || agreement.fieldsDraft !== null; const redlineCount = agreement.suggestions.filter((item) => item.status === 'open').length; const commentCount = agreement.documentComments.filter((item) => item.status === 'open').length; assignReview(agreement, 'counterparty', user.name, input.message); await emitAgreementEvent(repository, 'agreement.sent_for_review', agreement); await notifyParticipants(repository, agreement, { type: 'review.assigned', actorName: user.name, actorParticipantId: agreement.createdByParticipantId ?? undefined, recipientParticipantIds: counterpartyRecipients(agreement), title: `Review ready: ${agreement.title}`, body: `${user.name} handed the agreement back for your next review. ${redlineCount} redline${redlineCount === 1 ? '' : 's'} and ${commentCount} general comment${commentCount === 1 ? '' : 's'} remain open.${documentChanged ? ' The Word document was updated.' : ''}${input.message ? ` ${input.message}` : ''}` }); return context.json(agreement);
   });
 
   app.get('/v1/agreements/:agreementId/invitations', async (context) => {
@@ -1052,7 +1065,7 @@ async function externalView(repository: Repository, session: { tenantId: string;
 }
 
 function agreementForReviewSide(agreement: Agreement, viewerSide: 'sender' | 'counterparty'): Agreement {
-  if (viewerSide === 'counterparty' && agreement.documentDraft) agreement = { ...agreement, documentDraft: null };
+  if (viewerSide === 'counterparty') agreement = { ...agreement, documentDraft: null, fieldsDraft: null };
   if (agreement.status !== 'in_review' || agreement.reviewAssignedTo === viewerSide) return agreement;
   const visible = AgreementSchema.parse(agreement);
   const hiddenSuggestionIds = new Set(visible.suggestions.filter((item) => item.reviewRound === visible.reviewRound).map((item) => item.id));

@@ -1197,6 +1197,39 @@ paths:
             - templates:read
             - templates:write
             - webhooks:manage
+  /v1/agreements/{agreementId}/fields:
+    put:
+      operationId: AgreementOperations_saveFields
+      description: Replaces the custom field values of a Word agreement. During review the change stays private until it is sent.
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+        - name: agreementId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/Agreement'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateAgreementFields'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
   /v1/agreements/{agreementId}/finalize:
     post:
       operationId: AgreementOperations_finalize
@@ -2463,6 +2496,8 @@ components:
         - contentSha256
         - document
         - documentDraft
+        - fields
+        - fieldsDraft
         - participants
         - parties
         - suggestions
@@ -2514,6 +2549,18 @@ components:
             - $ref: '#/components/schemas/AgreementDocument'
             - type: 'null'
           description: The sender's unsent edits. Always null for a counterparty.
+        fields:
+          type: object
+          additionalProperties:
+            type: string
+          description: "Values for the template's own fields, by name: `buyer` fills `{{custom.buyer}}`."
+        fieldsDraft:
+          anyOf:
+            - type: object
+              additionalProperties:
+                type: string
+            - type: 'null'
+          description: The sender's unsent changes to the fields. Always null for a counterparty.
         participants:
           type: array
           items:
@@ -2833,6 +2880,10 @@ components:
           type: object
           additionalProperties:
             type: string
+        fields:
+          type: object
+          additionalProperties:
+            type: string
     CreateAgreementParty:
       type: object
       required:
@@ -2931,6 +2982,10 @@ components:
           type: string
           format: uri
         metadata:
+          type: object
+          additionalProperties:
+            type: string
+        fields:
           type: object
           additionalProperties:
             type: string
@@ -4840,6 +4895,15 @@ components:
       properties:
         body:
           type: string
+    UpdateAgreementFields:
+      type: object
+      required:
+        - fields
+      properties:
+        fields:
+          type: object
+          additionalProperties:
+            type: string
     UpdateDocumentComment:
       type: object
       required:

@@ -45,8 +45,11 @@ import {
 import {
   MAX_WORD_DOCUMENT_BYTES,
   TEMPLATE_VARIABLES,
+  customFieldsIn,
+  findBlanks,
   requiredEntityFieldsForTemplate,
   type Agreement,
+  type AgreementFields,
   type CreateAgreement,
   type CreateTemplate,
   type Notification,
@@ -71,6 +74,7 @@ import {
 } from "./api";
 import ExternalPortal from "./ExternalPortal";
 import { WordEditorDialog } from "./WordEditorDialog";
+import { AgreementFieldsDialog, BlanksDialog, FieldInputs, fieldValues } from "./AgreementFields";
 import {
   DirectContractEditor,
   DocumentCommentCard,
@@ -1627,11 +1631,12 @@ function WordTemplateEditor({
       eyebrow={entityName.toUpperCase()}
       title={base ? `Create ${base.name} v${base.version + 1}` : "Import a Word template"}
       source={source}
+      text={replaced ? undefined : base?.content}
       fileName={fileName}
       userName={userName}
       unsaved={!base || replaced}
       saveLabel={newVersion ? "Publish new version" : "Publish template"}
-      note={!base && newVersion ? "This key already exists. Publishing will create its next immutable version." : "Select a blank and choose a field to replace it. If the document has its own signature lines, use the signature fields there. Otherwise signatures are added at signature_blocks, or at the end."}
+      note={!base && newVersion ? "This key already exists. Publishing will create its next immutable version." : "Select a blank and choose a field to replace it. With New field you name your own, and the app asks for its value in each agreement. If the document has its own signature lines, use the signature fields there. Otherwise signatures are added at signature_blocks, or at the end."}
       onReplace={(file) => { onReplace(file); setReplaced(true); }}
       onClose={onClose}
       onSave={async (document) => onSave({ key, name, description, document: await toWordUpload(document, fileName) })}
@@ -2039,6 +2044,14 @@ function AgreementDetail({
   const [finishingReview, setFinishingReview] = useState(false);
   const [draftState, setDraftState] = useState<DraftSaveState>("saved");
   const [wordSource, setWordSource] = useState<Blob>();
+  const [editingFields, setEditingFields] = useState(false);
+  const [blankCheck, setBlankCheck] = useState<{ blanks: string[]; send: () => void }>();
+  /** Runs a step that sends the document out, after a warning if something is still blank. */
+  function checkBlanks(send: () => void) {
+    const blanks = findBlanks(wordFile?.text ?? agreement.content, fields);
+    if (blanks.length) setBlankCheck({ blanks, send });
+    else send();
+  }
   async function openWordEditor() {
     try {
       setBusy("word");
@@ -2119,10 +2132,14 @@ function AgreementDetail({
       participant.status === "not_invited",
   );
   const wordFile = agreement.documentDraft ?? agreement.document;
+  const fields = agreement.fieldsDraft ?? agreement.fields;
+  const documentFields = customFieldsIn(wordFile?.text ?? "");
+  const emptyFields = documentFields.filter(({ key }) => !fields[key]).length;
+  const hasDraft = Boolean(agreement.documentDraft || agreement.fieldsDraft);
   const canEditWord = Boolean(wordFile) && (canEdit || agreement.status === "draft");
   const openReviewItems =
     openSuggestions.length +
-    (agreement.documentDraft ? 1 : 0) +
+    (hasDraft ? 1 : 0) +
     agreement.documentComments.filter((item) => item.status === "open").length;
   const nextBanner =
     ownerCanSign && owner ? (
@@ -2144,7 +2161,7 @@ function AgreementDetail({
             ? `Invite ${pendingInvitee.name}`
             : "Start review",
           onClick: () =>
-            void mutate(
+            checkBlanks(() => void mutate(
               pendingInvitee
                 ? async () => {
                     await api.invite(agreement.id, pendingInvitee.id);
@@ -2152,7 +2169,7 @@ function AgreementDetail({
                   }
                 : () => api.startReview(agreement.id),
               "next-action",
-            ),
+            )),
           busy: busy === "next-action",
         }}
       />
@@ -2170,7 +2187,7 @@ function AgreementDetail({
           incomingOpenSuggestions.length
             ? "Accept or keep the original explicitly, or edit the clause directly to create a counterproposal."
             : openReviewItems
-              ? agreement.documentDraft
+              ? hasDraft
                 ? "Your changes to the Word document are saved. Send them when ready."
                 : "Your counterproposals and new redlines are saved. Send them when ready."
               : "You can sign now and request the remaining signatures, or request signatures and sign later."
@@ -2184,7 +2201,7 @@ function AgreementDetail({
                     ? "Send changes"
                     : "Saving edits…",
                 onClick: () =>
-                  void mutate(() => api.sendReview(agreement.id), "review"),
+                  checkBlanks(() => void mutate(() => api.sendReview(agreement.id), "review")),
                 busy:
                   busy === "review" ||
                   draftState !== "saved" ||
@@ -2193,7 +2210,7 @@ function AgreementDetail({
             : {
                 label:
                   draftState === "saved" ? "Finish review" : "Saving edits…",
-                onClick: () => setFinishingReview(true),
+                onClick: () => checkBlanks(() => setFinishingReview(true)),
                 busy: draftState !== "saved",
               }
         }
@@ -2249,7 +2266,7 @@ function AgreementDetail({
               disabled={Boolean(busy)}
               className="button button-secondary button-small"
               onClick={() =>
-                void mutate(() => api.startReview(agreement.id), "review")
+                checkBlanks(() => void mutate(() => api.startReview(agreement.id), "review"))
               }
             >
               {busy === "review" ? (
@@ -2267,9 +2284,11 @@ function AgreementDetail({
                 disabled={Boolean(busy) || incomingOpenSuggestions.length > 0}
                 className={`button ${openReviewItems ? "button-secondary" : "button-accent"} button-small`}
                 onClick={() =>
-                  openReviewItems
-                    ? void mutate(() => api.sendReview(agreement.id), "review")
-                    : setFinishingReview(true)
+                  checkBlanks(() =>
+                    openReviewItems
+                      ? void mutate(() => api.sendReview(agreement.id), "review")
+                      : setFinishingReview(true),
+                  )
                 }
               >
                 {busy === "review" ? (
@@ -2338,15 +2357,20 @@ function AgreementDetail({
             <>
               <div className="word-agreement-bar">
                 <span>
-                  {agreement.documentDraft
+                  {hasDraft
                     ? "This preview includes your changes. The counterparty sees them after you send them."
                     : "This is the document that will be signed."}
                 </span>
-                {agreement.documentDraft && canEdit && (
+                {hasDraft && canEdit && (
                   <button className="button button-secondary button-small" disabled={Boolean(busy)} onClick={() => {
                     if (window.confirm("Discard your unsent changes to the Word document?")) void mutate(() => api.discardAgreementDocumentDraft(agreement.id), "discard-word");
                   }}>
                     Discard changes
+                  </button>
+                )}
+                {canEditWord && documentFields.length > 0 && (
+                  <button className={`button ${emptyFields ? "button-accent" : "button-secondary"} button-small`} disabled={Boolean(busy)} onClick={() => setEditingFields(true)}>
+                    {emptyFields ? `Fill in ${emptyFields} detail${emptyFields === 1 ? "" : "s"}` : "Edit details"}
                   </button>
                 )}
                 {canEditWord && (
@@ -2610,12 +2634,15 @@ function AgreementDetail({
                   ["not_invited", "invited"].includes(participant.status) ? (
                   <button
                     disabled={Boolean(busy)}
-                    onClick={() =>
-                      void mutate(async () => {
+                    onClick={() => {
+                      const invite = () => void mutate(async () => {
                         await api.invite(agreement.id, participant.id);
                         return api.agreement(agreement.id);
-                      }, `invite-${participant.id}`)
-                    }
+                      }, `invite-${participant.id}`);
+                      // After the first invitation the document has already been sent.
+                      if (agreement.status === "draft") checkBlanks(invite);
+                      else invite();
+                    }}
                   >
                     {busy === `invite-${participant.id}` ? (
                       <>
@@ -2644,11 +2671,39 @@ function AgreementDetail({
           </div>
         </aside>
       </div>
+      {blankCheck && (
+        <BlanksDialog
+          blanks={blankCheck.blanks}
+          fixLabel={!canEditWord ? undefined : emptyFields ? "Fill in details" : "Edit document"}
+          sendLabel="Continue anyway"
+          onClose={() => setBlankCheck(undefined)}
+          onFix={() => {
+            setBlankCheck(undefined);
+            if (emptyFields) setEditingFields(true);
+            else void openWordEditor();
+          }}
+          onSend={() => {
+            setBlankCheck(undefined);
+            blankCheck.send();
+          }}
+        />
+      )}
+      {editingFields && wordFile && (
+        <AgreementFieldsDialog
+          text={wordFile.text}
+          values={fields}
+          busy={busy === "fields"}
+          note={agreement.status === "draft" ? "Anything you leave empty stays a blank line in the document." : "Saved changes stay private until you send them to the counterparty."}
+          onClose={() => setEditingFields(false)}
+          onSave={(values) => void mutate(() => api.saveAgreementFields(agreement.id, values), "fields").then((ok) => { if (ok) setEditingFields(false); })}
+        />
+      )}
       {wordSource && wordFile && (
         <WordEditorDialog
           eyebrow="EDIT AGREEMENT"
           title={agreement.title}
           source={wordSource}
+          text={wordFile.text}
           fileName={wordFile.fileName}
           userName={user.name}
           saveLabel="Save changes"
@@ -2797,7 +2852,9 @@ function CreateAgreementModal({
     { id: crypto.randomUUID(), name: "", email: "", role: "signatory" },
   ]);
   const [minimumSignatures, setMinimumSignatures] = useState(1);
+  const [fields, setFields] = useState<AgreementFields>({});
   const selectedTemplate = templates.find((template) => template.key === templateKey);
+  const hasFields = customFieldsIn(selectedTemplate?.content ?? "").length > 0;
   const counterpartyAddressRequired = requiredEntityFieldsForTemplate(selectedTemplate?.content ?? "", "counterparty").includes("businessAddress");
   const updateInvitee = (id: string, patch: Partial<Invitee>) =>
     setInvitees((items) =>
@@ -2840,6 +2897,7 @@ function CreateAgreementModal({
           },
         ],
         metadata: {},
+        fields: fieldValues(selectedTemplate?.content ?? "", fields),
         ...(externalId ? { externalId } : {}),
       };
       onCreated(await api.createAgreement(input));
@@ -2898,6 +2956,15 @@ function CreateAgreementModal({
             placeholder="deal_123 (optional)"
           />
         </label>
+        {hasFields && (
+          <>
+            <div className="form-divider">
+              <span className="bc-eyebrow">// AGREEMENT DETAILS</span>
+              <p className="dialog-note">{selectedTemplate?.document ? "This template asks for these. You can leave any empty and fill them in before sending." : "This template asks for these. Any you leave empty become blank lines in the text."}</p>
+            </div>
+            <FieldInputs text={selectedTemplate!.content} values={fields} onChange={setFields} />
+          </>
+        )}
         <div className="form-divider">
           <span className="bc-eyebrow">
             // EXPECTED COUNTERPARTY (OPTIONAL)

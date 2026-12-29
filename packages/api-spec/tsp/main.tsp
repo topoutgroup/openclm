@@ -241,6 +241,10 @@ model Agreement {
   document: AgreementDocument | null;
   /** The sender's unsent edits. Always null for a counterparty. */
   documentDraft: AgreementDocument | null;
+  /** Values for the template's own fields, by name: `buyer` fills `{{custom.buyer}}`. */
+  fields: Record<string>;
+  /** The sender's unsent changes to the fields. Always null for a counterparty. */
+  fieldsDraft: Record<string> | null;
   participants: Participant[];
   parties: AgreementParty[];
   suggestions: Suggestion[];
@@ -267,7 +271,10 @@ model CreateAgreement {
   participants?: CreateParticipant[];
   parties?: CreateAgreementParty[];
   metadata?: Record<string>;
+  fields?: Record<string>;
 }
+
+model UpdateAgreementFields { fields: Record<string>; }
 
 model CreateSuggestion {
   authorSubjectId: string;
@@ -506,7 +513,7 @@ model IntegrationTokenRequest { grant_type: "client_credentials"; scope?: string
 model IntegrationTokenResponse { access_token: string; token_type: "Bearer"; expires_in: int32; scope: string; }
 model CreateIntegrationSession {
   integrationKey: string; subject: string; email: string; displayName?: string; templateKey: string;
-  title?: string; returnUrl: url; metadata?: Record<string>;
+  title?: string; returnUrl: url; metadata?: Record<string>; fields?: Record<string>;
 }
 model IntegrationSessionResult { agreementId: string; expiresAt: utcDateTime; handoffUrl: url; }
 model ExchangeIntegrationResult { accepted: true; returnUrl: url; }
@@ -610,6 +617,10 @@ interface AgreementOperations {
 
   @delete @route("/{agreementId}/document/draft")
   discardDocumentDraft(...EntityContext, @path agreementId: string): Agreement | ErrorResponse;
+
+  /** Replaces the custom field values of a Word agreement. During review the change stays private until it is sent. */
+  @put @route("/{agreementId}/fields")
+  saveFields(...EntityContext, @path agreementId: string, @body body: UpdateAgreementFields): Agreement | ErrorResponse;
 
   /** The current PDF of a Word agreement. */
   @get @route("/{agreementId}/preview")

@@ -175,6 +175,7 @@ export function documentPreviewVersion(agreement: Agreement): string {
     agreement.status,
     agreement.contentSha256,
     agreement.documentDraft?.sha256,
+    agreement.fieldsDraft,
     agreement.participants.map((item) => [item.id, item.role, item.name, item.title, item.capacity]),
   ]);
 }

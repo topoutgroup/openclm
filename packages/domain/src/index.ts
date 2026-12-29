@@ -17,8 +17,8 @@ export const DOCUMENT_PRESENTATION = Object.freeze({
 });
 
 export function formatDocumentDate(value: string): string {
-  return new Intl.DateTimeFormat('en-GB', {
-    day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'UTC',
+  return new Intl.DateTimeFormat('en-US', {
+    day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC',
   }).format(new Date(value));
 }
 
@@ -297,6 +297,42 @@ export const TemplateSchema = z.object({
 });
 export type Template = z.infer<typeof TemplateSchema>;
 
+export const CUSTOM_FIELD = /\{\{custom\.([a-z0-9_]{1,80})\}\}/g;
+export const AgreementFieldsSchema = z.record(z.string().regex(/^[a-z0-9_]{1,80}$/), z.string().max(4000));
+export type AgreementFields = z.infer<typeof AgreementFieldsSchema>;
+export const UpdateAgreementFieldsSchema = z.object({ fields: AgreementFieldsSchema });
+
+/** Turns a name such as "Proposal due date" into the field `{{custom.proposal_due_date}}`. */
+export function customFieldFor(name: string): string | null {
+  const key = name.normalize('NFKD').replace(/['’\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+/, '').slice(0, 80).replace(/_+$/, '');
+  return key ? `{{custom.${key}}}` : null;
+}
+
+/** The template's own fields, in the order they appear. */
+export function customFieldsIn(text: string): Array<{ key: string; label: string }> {
+  return [...new Set([...text.matchAll(CUSTOM_FIELD)].map((match) => match[1]!))].map((key) => {
+    const label = key.replaceAll('_', ' ').trim();
+    return { key, label: label ? label[0]!.toUpperCase() + label.slice(1) : key };
+  });
+}
+
+/** Names what is still blank: custom fields without a value, and lines left to fill in by hand. */
+export function findBlanks(text: string, fields: AgreementFields = {}): string[] {
+  const blanks = customFieldsIn(text).filter(({ key }) => !fields[key]?.trim()).map(({ label }) => label);
+  for (const line of text.split('\n')) {
+    // A line of nothing but underscores is a divider.
+    if (/^[\s_]*$/.test(line)) continue;
+    let end = 0;
+    for (const match of line.matchAll(/_{4,}/g)) {
+      const label = line.slice(end, match.index).trim().replace(/[\s:]+$/, '').split(/[.,;:]\s+/).at(-1)!.split(/\s+/).slice(-8).join(' ');
+      // Signature lines are meant to be blank until someone signs.
+      if (end > 0 || !/^(?:signed|signature|by|(?:printed? )?name|title|date)$/i.test(label)) blanks.push(label.replace(/^[^\p{L}\p{N}]+/u, '') || 'Unnamed blank');
+      end = match.index + match[0].length;
+    }
+  }
+  return blanks;
+}
+
 export const RequiredEntityFieldSchema = z.enum(['businessAddress']);
 export type RequiredEntityField = z.infer<typeof RequiredEntityFieldSchema>;
 
@@ -391,6 +427,7 @@ export type IntegrationSession = z.infer<typeof IntegrationSessionSchema>;
 export const CreateIntegrationSessionSchema = z.object({
   integrationKey: z.string().min(1), subject: z.string().min(1).max(255), email: z.string().email(), displayName: z.string().min(1).max(160).optional(),
   templateKey: z.string().min(1), title: z.string().min(1).max(200).optional(), returnUrl: z.string().url(), metadata: z.record(z.string(), z.string()).default({}),
+  fields: AgreementFieldsSchema.default({}),
 });
 
 export const SuggestionSchema = z.object({
@@ -447,6 +484,9 @@ export const AgreementSchema = z.object({
   document: AgreementDocumentSchema.nullable().default(null),
   // The sender's unsent edits. The counterparty never sees these.
   documentDraft: AgreementDocumentSchema.nullable().default(null),
+  // Values for the template's custom fields, and the sender's unsent changes to them.
+  fields: AgreementFieldsSchema.default({}),
+  fieldsDraft: AgreementFieldsSchema.nullable().default(null),
   participants: z.array(ParticipantSchema),
   parties: z.array(AgreementPartySchema).default([]),
   suggestions: z.array(SuggestionSchema),
@@ -518,6 +558,7 @@ export const CreateAgreementSchema = z.object({
   participants: z.array(CreateParticipantSchema).default([]),
   parties: z.array(CreateAgreementPartySchema).default([]),
   metadata: z.record(z.string(), z.string()).default({}),
+  fields: AgreementFieldsSchema.default({}),
 }).refine((value) => value.participants.length > 0 || value.parties.length > 0, {
   message: 'At least one participant or legal party is required.',
 });
@@ -683,7 +724,7 @@ export function canTransition(from: AgreementStatus, to: AgreementStatus): boole
 }
 
 export function assertReadyForSignature(agreement: Agreement, completingReviewSide: 'sender' | 'counterparty' = 'sender'): void {
-  if (agreement.documentDraft) throw new Error('Send your document changes to the counterparty before signing can begin.');
+  if (agreement.documentDraft || agreement.fieldsDraft) throw new Error('Send your document changes to the counterparty before signing can begin.');
   if (agreement.suggestions.some((suggestion) => suggestion.status === 'open')) {
     throw new Error('All suggestions must be resolved before signing can begin.');
   }

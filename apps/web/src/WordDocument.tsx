@@ -5,8 +5,13 @@ import { BusyMark } from "./components";
 
 export type WordDocumentHandle = {
   save: () => Promise<Blob>;
-  insertText: (text: string) => Promise<void>;
+  /** Where the caret or selection is now. */
+  place: () => Promise<Place>;
+  /** Inserts at the given place, or where the caret is. */
+  insertText: (text: string, place?: Place) => Promise<void>;
 };
+type Doc = NonNullable<NonNullable<SuperDoc["activeEditor"]>["doc"]>;
+export type Place = { empty: boolean; target: NonNullable<Awaited<ReturnType<Doc["selection"]["current"]>>["selectionTarget"]> };
 
 const DOCX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
@@ -71,18 +76,21 @@ export default function WordDocument({
   }, [source, fileName, readOnly, userName, id]);
 
   useImperativeHandle(ref, () => ({
+    async place() {
+      const selection = await instance.current?.activeEditor?.doc?.selection.current();
+      if (!selection?.selectionTarget) throw new Error("Click in the document where the field should go, then insert it.");
+      return { empty: selection.empty, target: selection.selectionTarget };
+    },
     async save() {
       const result = await instance.current?.export({ triggerDownload: false });
       if (!(result instanceof Blob)) throw new Error("The document could not be saved.");
       return result;
     },
-    async insertText(text) {
-      const doc = instance.current?.activeEditor?.doc;
-      const selection = await doc?.selection.current();
-      const target = selection?.selectionTarget;
-      if (!doc || !target) throw new Error("Click in the document where the field should go, then insert it.");
+    async insertText(text, place) {
+      const { empty, target } = place ?? (await this.place());
+      const doc = instance.current!.activeEditor!.doc!;
       // A selected blank is replaced by the field.
-      const receipt = selection.empty ? await doc.insert({ target, value: text }) : await doc.replace({ target, text });
+      const receipt = empty ? await doc.insert({ target, value: text }) : await doc.replace({ target, text });
       if (!receipt.success) throw new Error("The field could not be inserted here.");
     },
   }), []);

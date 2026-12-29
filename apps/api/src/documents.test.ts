@@ -35,6 +35,12 @@ describe('Word document handling', () => {
     expect(xml(filled).indexOf('<w:tbl')).toBeLessThan(xml(filled).indexOf('Schedule'));
   });
 
+  it('fills custom fields, keeping line breaks and the text around them', () => {
+    const source = docx(p('Scope: {{custom.', 'scope}} (end)')); expect(readDocx(source)).toContain('{{custom.scope}}');
+    const filled = xml(fillDocx(source, { '{{custom.scope}}': 'Design\nBuild & run' }, []));
+    expect(texts(filled)).toBe('Scope: DesignBuild &amp; run (end)'); expect(filled.match(/<w:br\/>/g)).toHaveLength(1);
+  });
+
   it('adds the signature area at the end when the document does not place it', () => {
     const filled = xml(fillDocx(docx(p('Terms')), {}, [{ name: 'Signer', title: 'CEO', email: 'ceo@example.com', party: 'One', side: 'sender' }]));
     expect(filled.indexOf('<w:tbl')).toBeGreaterThan(filled.indexOf('Terms')); expect(filled.indexOf('<w:sectPr')).toBeGreaterThan(filled.indexOf('</w:tbl>'));
@@ -140,6 +146,34 @@ describe('Word agreements', () => {
     const signed = await call('POST', `/v1/agreements/${id}/sign`, { participantId: created.createdByParticipantId, intentConfirmed: true }); expect(signed.body.status).toBe('executed');
     const executed = (await repository.listAgreementArtifacts('bytecrunch', id)).find((item) => item.kind === 'executed_pdf')!;
     const pdf = await PDFDocument.load(Buffer.from(executed.contentBase64!, 'base64')); expect(pdf.getPageCount()).toBe(2); expect(pdf.getPage(0).getSize()).toEqual({ width: 600, height: 800 });
+  });
+
+  it('fills custom fields per agreement and keeps later changes private until sent', async () => {
+    const context = await setup(); const { app, call } = context;
+    await call('POST', '/v1/templates', { key: 'custom', name: 'Custom', document: upload(docx(p('Buyer: {{custom.buyer}}') + p('Due: {{custom.due_date}}'))) });
+    const create = (fields: Record<string, string>) => call('POST', '/v1/agreements', { title: 'Custom', templateKey: 'custom', fields, parties: [{ role: 'counterparty', entity: { legalName: 'Buyer Ltd' }, participants: [{ email: 'buyer@example.com', name: 'Bea Buyer', role: 'signatory', required: true }] }] });
+    expect((await create({ byer: 'Typo' })).body.message).toMatch(/no field named byer/);
+    const created = (await create({ buyer: 'City {{sender.signature}}', due_date: ' ' })).body as Agreement; const id = created.id; const blank = '_'.repeat(30);
+    expect(created.fields).toEqual({ buyer: 'City {{sender.signature}}' }); expect(created.content).toBe(`Buyer: City {sender.signature}\nDue: ${blank}`);
+    const draft = await call('PUT', `/v1/agreements/${id}/fields`, { fields: { buyer: 'City', due_date: 'May 1' } });
+    expect(draft.body).toMatchObject({ content: 'Buyer: City\nDue: May 1', revision: created.revision + 1, fieldsDraft: null });
+
+    const cookie = await invite(context, created); expect((await call('PUT', `/v1/agreements/${id}/fields`, { fields: {} })).status).toBe(409);
+    await call('POST', '/public/session/return-review', {}, cookie);
+    const saved = await call('PUT', `/v1/agreements/${id}/fields`, { fields: { buyer: 'County', due_date: 'May 1' } }); expect(saved.body.content).toContain('City');
+    expect(JSON.stringify((await call('GET', '/public/session', undefined, cookie)).body)).not.toContain('County');
+    await app.request('/public/session/preview', { headers: { cookie } }); expect(converted.at(-1)).toContain('Buyer: City');
+    await app.request(`/v1/agreements/${id}/preview`); expect(converted.at(-1)).toContain('Buyer: County');
+    expect((await call('POST', `/v1/agreements/${id}/send-for-signature`)).status).toBe(409);
+    const sent = await call('POST', `/v1/agreements/${id}/send-review`, {}); expect(sent.body).toMatchObject({ content: 'Buyer: County\nDue: May 1', fields: { buyer: 'County' }, fieldsDraft: null });
+    expect((await call('POST', '/public/session/approve-for-signature', undefined, cookie)).status).toBe(200);
+    expect((await call('PUT', `/v1/agreements/${id}/fields`, { fields: {} })).status).toBe(409);
+  });
+
+  it('fills custom fields in text agreements when they are created', async () => {
+    const { call } = await setup(); await call('POST', '/v1/templates', { key: 'plain', name: 'Plain', content: 'For {{custom.buyer}} by {{custom.due}}' });
+    const created = await call('POST', '/v1/agreements', { title: 'Plain', templateKey: 'plain', fields: { buyer: 'A$&B' }, parties: [{ role: 'counterparty', entity: {}, participants: [{ email: 'buyer@example.com', role: 'signatory', required: true }] }] });
+    expect(created.body.content).toBe(`For A$&B by ${'_'.repeat(30)}`); expect((await call('PUT', `/v1/agreements/${created.body.id}/fields`, { fields: {} })).status).toBe(409);
   });
 
   it('leaves the agreement in review when conversion fails', async () => {
