@@ -60,6 +60,7 @@ Stdio client configuration:
 | `MCP_STAFF_ENABLED` | `true` | Serve `/mcp` |
 | `MCP_CLIENT_ENABLED` | `false` | Serve `/client/mcp` and its sign-in |
 | `MCP_CLIENT_REDIRECT_URIS` | | Extra sign-in callbacks, comma separated |
+| `MCP_CLIENT_METADATA_HOSTS` | | Extra hosts whose client ID metadata documents are fetched (CIMD) |
 | `MCP_VIEW_ACTIONS` | `true` | `false` removes every send and sign tool |
 | `MCP_TRUST_PROXY` | `false` | Pass the caller's address to the API for its rate limits (set `TRUST_PROXY=true` there too) |
 | `OIDC_ISSUER_URL` | | Keycloak realm URL, required for `oidc` |

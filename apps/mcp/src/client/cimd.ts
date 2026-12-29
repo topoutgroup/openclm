@@ -13,6 +13,8 @@ export type ClientMetadata = z.infer<typeof ClientMetadataSchema>;
 export type MetadataFetcher = (url: URL) => Promise<unknown>;
 
 const MAX_BYTES = 16_000;
+/** Assistants that publish a metadata document. Others register dynamically, or the operator adds them. */
+const KNOWN_HOSTS = ['claude.ai', 'claude.com', 'chatgpt.com', 'vscode.dev', 'cursor.com', 'www.cursor.com'];
 
 // The URL comes from whoever starts a sign-in, so it must never reach anything internal.
 const internal = new BlockList();
@@ -30,12 +32,15 @@ export function isPublicAddress(address: string): boolean {
   return false;
 }
 
-export function metadataUrl(clientId: string): URL | undefined {
+export function metadataUrl(clientId: string, extraHosts: string[] = []): URL | undefined {
   if (!clientId.startsWith('https://') || clientId.length > 500) return undefined;
   try {
     const url = new URL(clientId);
-    if (url.username || url.password || url.hash || url.pathname === '/' || url.href !== clientId || isIP(url.hostname.replace(/^\[|\]$/g, ''))) return undefined;
-    return url;
+    if (url.username || url.password || url.hash || url.pathname === '/' || url.href !== clientId || url.port || isIP(url.hostname.replace(/^\[|\]$/g, ''))) return undefined;
+    // The request is built on a host from our own list, never on the one the caller typed.
+    const host = [...KNOWN_HOSTS, ...extraHosts].find((item) => item === url.hostname);
+    if (!host) return undefined;
+    return new URL(`${url.pathname}${url.search}`, `https://${host}`);
   } catch {
     return undefined;
   }

@@ -67,7 +67,7 @@ export function createClientOAuth(config: Config, options: OAuthOptions = {}) {
   const unseal = async (kind: string, value: string) => (await jwtDecrypt(value, key, { issuer, audience: kind })).payload;
 
   async function clientInfo(clientId: string): Promise<{ name: string; redirectUris: string[] }> {
-    const url = metadataUrl(clientId);
+    const url = metadataUrl(clientId, config.clientMetadataHosts);
     if (url) {
       const document = ClientMetadataSchema.parse(await (options.fetchMetadata ?? fetchMetadata)(url));
       if (document.client_id !== clientId) throw new Error('The client metadata names a different client.');

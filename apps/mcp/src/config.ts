@@ -17,6 +17,7 @@ const EnvironmentSchema = z.object({
   MCP_STAFF_ENABLED: z.enum(['true', 'false']).default('true'),
   MCP_CLIENT_ENABLED: z.enum(['true', 'false']).default('false'),
   MCP_CLIENT_REDIRECT_URIS: z.string().default(''),
+  MCP_CLIENT_METADATA_HOSTS: z.string().default(''),
   MCP_VIEW_ACTIONS: z.enum(['true', 'false']).default('true'),
   MCP_TRUST_PROXY: z.enum(['true', 'false']).default('false'),
 });
@@ -37,6 +38,7 @@ export interface Config {
   staffEnabled: boolean;
   clientEnabled: boolean;
   clientRedirectUris: string[];
+  clientMetadataHosts: string[];
   viewActions: boolean;
   trustProxy: boolean;
 }
@@ -65,6 +67,7 @@ export function loadConfig(environment: NodeJS.ProcessEnv = process.env): Config
     staffEnabled: env.MCP_STAFF_ENABLED === 'true',
     clientEnabled: env.MCP_CLIENT_ENABLED === 'true',
     clientRedirectUris: env.MCP_CLIENT_REDIRECT_URIS.split(',').map((item) => item.trim()).filter(Boolean),
+    clientMetadataHosts: env.MCP_CLIENT_METADATA_HOSTS.split(',').map((item) => item.trim().toLowerCase()).filter(Boolean),
     viewActions: env.MCP_VIEW_ACTIONS === 'true',
     trustProxy: env.MCP_TRUST_PROXY === 'true',
   };

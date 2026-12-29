@@ -14,7 +14,7 @@ import { createHttpServer } from './http.js';
 const PUBLIC = 'https://mcp.test';
 const CALLBACK = 'https://chatgpt.com/connector_platform_oauth_redirect';
 const CIMD_ID = 'https://assistant.test/oauth/client.json';
-const config = loadConfig({ MCP_PUBLIC_URL: PUBLIC, MCP_CLIENT_ENABLED: 'true', MCP_STAFF_ENABLED: 'false', OPENCLM_API_URL: 'http://api.test', OPENCLM_WEB_URL: 'http://web.test' });
+const config = loadConfig({ MCP_PUBLIC_URL: PUBLIC, MCP_CLIENT_ENABLED: 'true', MCP_STAFF_ENABLED: 'false', MCP_CLIENT_METADATA_HOSTS: 'assistant.test', OPENCLM_API_URL: 'http://api.test', OPENCLM_WEB_URL: 'http://web.test' });
 
 let api: ReturnType<typeof createApp>;
 let repository: MemoryRepository;
@@ -143,6 +143,8 @@ describe('counterparty sign-in', () => {
     expect(redirectMatches(['http://localhost/callback'], 'http://localhost:5123/other')).toBe(false);
     for (const address of ['127.0.0.1', '10.1.2.3', '169.254.169.254', '::1', '::ffff:127.0.0.1', 'fd00::1', '2002:7f00:1::']) expect(isPublicAddress(address), address).toBe(false);
     expect(isPublicAddress('8.8.8.8')).toBe(true);
+    expect(metadataUrl('https://chatgpt.com/oauth/client.json')?.href).toBe('https://chatgpt.com/oauth/client.json');
+    for (const id of ['https://evil.test/c.json', 'https://chatgpt.com.evil.test/c.json', 'https://claude.ai:8443/c.json']) expect(metadataUrl(id), id).toBeUndefined();
     for (const id of ['http://a.test/c.json', 'https://127.0.0.1/c.json', 'https://a.test/', 'https://u:p@a.test/c.json']) expect(metadataUrl(id), id).toBeUndefined();
   });
 });
