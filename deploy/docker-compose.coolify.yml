@@ -1,0 +1,172 @@
+# Live install on Coolify as a "Docker Compose (empty)" service. Coolify generates every SERVICE_PASSWORD_*
+# value. Set the other variables, then give web, api, keycloak and mcp their domains in Coolify.
+# Files from the repository are baked into small images, so nothing needs a checkout on the server.
+x-urls: &urls
+  WEB_URL: ${WEB_URL:?}
+  API_URL: ${API_URL:?}
+
+services:
+  postgres:
+    build:
+      context: https://github.com/topoutgroup/openclm.git#${OPENCLM_REF:?}
+      dockerfile_inline: |
+        FROM postgres:17-alpine
+        COPY infra/postgres/init.sql /docker-entrypoint-initdb.d/01-init.sql
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: contracts
+      POSTGRES_PASSWORD: ${SERVICE_PASSWORD_64_POSTGRES}
+      POSTGRES_DB: contracts
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U contracts -d contracts"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+
+  keycloak:
+    build:
+      context: https://github.com/topoutgroup/openclm.git#${OPENCLM_REF:?}
+      dockerfile_inline: |
+        FROM quay.io/keycloak/keycloak:26.8.4
+        COPY deploy/keycloak/realm.production.json /opt/keycloak/data/import/realm.json
+    restart: unless-stopped
+    command: ["start", "--import-realm", "--features=cimd"]
+    environment:
+      <<: *urls
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
+      KC_DB_USERNAME: contracts
+      KC_DB_PASSWORD: ${SERVICE_PASSWORD_64_POSTGRES}
+      KC_HOSTNAME: ${AUTH_URL:?}
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+      KC_HTTP_ENABLED: "true"
+      KC_PROXY_HEADERS: xforwarded
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${SERVICE_PASSWORD_64_KCADMIN}
+      # Read by the realm file on first import only.
+      OIDC_CLIENT_SECRET: ${SERVICE_PASSWORD_64_OIDC}
+      OWNER_EMAIL: ${OWNER_EMAIL:?}
+      OWNER_FIRST_NAME: ${OWNER_FIRST_NAME:?}
+      OWNER_LAST_NAME: ${OWNER_LAST_NAME:?}
+      OWNER_INITIAL_PASSWORD: ${SERVICE_PASSWORD_OWNER}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  keycloak-mcp:
+    build:
+      context: https://github.com/topoutgroup/openclm.git#${OPENCLM_REF:?}
+      dockerfile_inline: |
+        FROM node:22-alpine
+        COPY infra/keycloak/enable-mcp.mjs /setup/enable-mcp.mjs
+    restart: "no"
+    command: ["node", "/setup/enable-mcp.mjs"]
+    environment:
+      KEYCLOAK_URL: http://keycloak:8080
+      KEYCLOAK_ADMIN_PASSWORD: ${SERVICE_PASSWORD_64_KCADMIN}
+    depends_on:
+      - keycloak
+
+  # Makes the PDF seal once and keeps it. Self-signed: PDF readers will not vouch for the signer.
+  # To use a bought certificate, put it in the volume as seal.p12 with PDF_SEAL_PASSWORD.
+  seal:
+    image: alpine:3.22
+    restart: "no"
+    environment:
+      PDF_SEAL_PASSWORD: ${SERVICE_PASSWORD_64_SEAL}
+      PDF_SEAL_NAME: ${PDF_SEAL_NAME:?}
+    command:
+      - sh
+      - -ec
+      - |
+        [ -s /seal/seal.p12 ] && exit 0
+        apk add --no-cache openssl >/dev/null
+        openssl req -x509 -newkey rsa:3072 -sha256 -days 1095 -nodes -subj "/CN=$$PDF_SEAL_NAME" \
+          -addext "keyUsage=critical,digitalSignature" -keyout /tmp/key.pem -out /tmp/cert.pem
+        openssl pkcs12 -export -inkey /tmp/key.pem -in /tmp/cert.pem -out /seal/seal.p12 -passout env:PDF_SEAL_PASSWORD \
+          -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES -macalg sha1
+        chmod 0444 /seal/seal.p12
+    volumes:
+      - seal:/seal
+
+  api:
+    build:
+      context: https://github.com/topoutgroup/openclm.git#${OPENCLM_REF:?}
+      dockerfile: apps/api/Dockerfile
+    restart: unless-stopped
+    environment:
+      <<: *urls
+      NODE_ENV: production
+      PORT: 3001
+      DATABASE_URL: postgresql://contracts:${SERVICE_PASSWORD_64_POSTGRES}@postgres:5432/contracts
+      AUTH_MODE: oidc
+      OIDC_ISSUER_URL: ${AUTH_URL:?}/realms/bytecrunch
+      OIDC_INTERNAL_ISSUER_URL: http://keycloak:8080/realms/bytecrunch
+      OIDC_CLIENT_ID: bytecrunch-contracts
+      OIDC_CLIENT_SECRET: ${SERVICE_PASSWORD_64_OIDC}
+      OIDC_REDIRECT_URI: ${API_URL:?}/auth/callback
+      INSTALLATION_OWNER_EMAILS: ${OWNER_EMAIL:?}
+      SESSION_SECRET: ${SERVICE_PASSWORD_64_SESSION}
+      PLUGIN_ENCRYPTION_KEY: ${SERVICE_PASSWORD_64_PLUGIN}
+      WEBHOOK_SIGNING_SECRET: ${SERVICE_PASSWORD_64_WEBHOOK}
+      RATE_LIMIT_SECRET: ${SERVICE_PASSWORD_64_RATELIMIT}
+      METRICS_TOKEN: ${SERVICE_PASSWORD_64_METRICS}
+      TRUST_PROXY: "true"
+      SIGNING_MODE: platform
+      PDF_SEAL_MODE: p12
+      PDF_SEAL_P12_PATH: /seal/seal.p12
+      PDF_SEAL_P12_PASSWORD: ${SERVICE_PASSWORD_64_SEAL}
+      PDF_SEAL_NAME: ${PDF_SEAL_NAME:?}
+      PDF_SEAL_LOCATION: ${PDF_SEAL_LOCATION:?}
+      PDF_SEAL_CONTACT: ${OWNER_EMAIL:?}
+      ARTIFACT_STORAGE_DRIVER: filesystem
+      ARTIFACT_STORAGE_PATH: /var/lib/bytecrunch/artifacts
+      WEBAUTHN_RP_ID: ${WEB_HOST:?}
+      WEBAUTHN_ORIGIN: ${WEB_URL:?}
+    volumes:
+      - artifact-data:/var/lib/bytecrunch/artifacts
+      - seal:/seal:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      seal:
+        condition: service_completed_successfully
+      keycloak:
+        condition: service_started
+
+  web:
+    build:
+      context: https://github.com/topoutgroup/openclm.git#${OPENCLM_REF:?}
+      dockerfile: apps/web/Dockerfile
+      args:
+        VITE_API_URL: ${API_URL:?}
+    restart: unless-stopped
+    depends_on:
+      - api
+
+  mcp:
+    build:
+      context: https://github.com/topoutgroup/openclm.git#${OPENCLM_REF:?}
+      dockerfile: apps/mcp/Dockerfile
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      OPENCLM_API_URL: http://api:3001
+      OPENCLM_WEB_URL: ${WEB_URL:?}
+      MCP_PUBLIC_URL: ${MCP_URL:?}
+      MCP_AUTH: oidc
+      OIDC_ISSUER_URL: ${AUTH_URL:?}/realms/bytecrunch
+      OIDC_JWKS_URI: http://keycloak:8080/realms/bytecrunch/protocol/openid-connect/certs
+      MCP_CLIENT_ENABLED: "true"
+      MCP_CONFIRM_SECRET: ${SERVICE_PASSWORD_64_MCPCONFIRM}
+      MCP_TRUST_PROXY: "true"
+    depends_on:
+      - api
+      - keycloak
+
+volumes:
+  postgres-data:
+  artifact-data:
+  seal:
