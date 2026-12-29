@@ -5,6 +5,7 @@ import { createApp } from './app.js';
 import { config } from './config.js';
 import { configurePlugin } from './integration-plugins.js';
 import { MemoryRepository } from './repository.js';
+import { inviteByEmail } from './test-support.js';
 import { isPrivateAddress } from './webhooks.js';
 
 const original = { ...config };
@@ -13,12 +14,38 @@ const json = (body: unknown, headers: Record<string, string> = {}) => ({ method:
 const setup = async () => { const repository = new MemoryRepository(); await repository.init(); return { repository, app: createApp(repository) }; };
 
 describe('invitation links', () => {
-  it('open one agreement but never the recipient inbox, because the sender can copy them', async () => {
+  it('reach only the invited address, never the person who sends or nominates', async () => {
+    const { app } = await setup();
+    const created = await (await app.request('/v1/agreements', json({ title: 'Email only', templateKey: 'mutual-nda', participants: [], metadata: {}, parties: [{ role: 'counterparty', entity: {}, minimumSignatures: 1, participants: [{ email: 'signer@example.com', name: 'Signer', role: 'signatory', required: true }] }] }))).json() as { id: string; createdByParticipantId: string; participants: Array<{ id: string }> };
+    const recipient = created.participants.find((item) => item.id !== created.createdByParticipantId)!;
+    const invited = await inviteByEmail(app, created.id, recipient.id);
+    const invitation = await invited.response.text();
+    expect(invited.response.status).toBe(201);
+    expect(invited.email).toBe('signer@example.com');
+    expect(JSON.parse(invitation)).toMatchObject({ email: 'signer@example.com', status: 'pending' });
+    expect(invitation).not.toContain('invitationUrl');
+    expect(invitation).not.toContain(invited.token);
+    expect(await (await app.request(`/v1/agreements/${created.id}`)).text()).not.toContain(invited.token);
+
+    const exchanged = await app.request('/public/invitations/exchange', json({ token: invited.token }));
+    const cookie = exchanged.headers.getSetCookie().map((item) => item.split(';')[0]!).join('; ');
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const nominated = await app.request('/public/session/nominate', json({ name: 'Director', email: 'director@example.com' }, { cookie }));
+    const emailed = log.mock.calls.map(([line]) => String(line)).find((line) => line.startsWith('Invitation for director@example.com: '))!;
+    log.mockRestore();
+    const nomination = await nominated.text();
+    expect(nominated.status).toBe(201);
+    expect(emailed).toContain('/invite?token=');
+    expect(nomination).not.toContain('invitationUrl');
+    expect(nomination).not.toContain(new URL(emailed.split(': ')[1]!).searchParams.get('token')!);
+  });
+
+  it('open one agreement but never the recipient inbox, because a link can be forwarded', async () => {
     const { app } = await setup();
     const created = await (await app.request('/v1/agreements', json({ title: 'Bait', templateKey: 'mutual-nda', participants: [], metadata: {}, parties: [{ role: 'counterparty', entity: {}, minimumSignatures: 1, participants: [{ email: 'victim@example.com', name: 'Victim', role: 'signatory', required: true }] }] }))).json() as { id: string; createdByParticipantId: string; participants: Array<{ id: string }> };
     const recipient = created.participants.find((item) => item.id !== created.createdByParticipantId)!;
-    const { invitationUrl } = await (await app.request(`/v1/agreements/${created.id}/participants/${recipient.id}/invite`, { method: 'POST' })).json() as { invitationUrl: string };
-    const exchanged = await app.request('/public/invitations/exchange', json({ token: new URL(invitationUrl).searchParams.get('token') }));
+    const { token } = await inviteByEmail(app, created.id, recipient.id);
+    const exchanged = await app.request('/public/invitations/exchange', json({ token }));
     expect(exchanged.status).toBe(200);
     const cookies = exchanged.headers.getSetCookie().map((item) => item.split(';')[0]!);
     expect((await app.request('/public/session', { headers: { cookie: cookies.join('; ') } })).status).toBe(200);

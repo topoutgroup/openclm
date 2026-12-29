@@ -929,7 +929,8 @@ async function createAndSendInvitation(repository: Repository, agreement: Agreem
   if (participant.status === 'not_invited' || participant.status === 'invited') participant.status = 'invited'; agreement.updatedAt = isoNow(); await emitAgreementEvent(repository, 'agreement.sent_for_review', agreement);
   const invitationUrl = `${config.WEB_URL}/invite?token=${encodeURIComponent(token)}`;
   await sendInvitationEmail({ email: participant.email, name: participant.name, agreementTitle: agreement.title, inviterName, invitationUrl });
-  return { ...publicInvitation(invitation), invitationUrl };
+  // The link is a signing credential for this participant, so only the email carries it.
+  return publicInvitation(invitation);
 }
 
 async function issueAccessChallenge(repository: Repository, access: import('@bytecrunch/contracts-domain').AgreementAccess, email: string, name: string, agreementTitle: string) {

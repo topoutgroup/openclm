@@ -397,7 +397,6 @@ model Invitation {
   acceptedAt: utcDateTime | null;
   acceptedByAccountId: string | null;
   recoverySentAt: utcDateTime | null;
-  invitationUrl?: url;
 }
 
 model ExchangeInvitation { token: string; }

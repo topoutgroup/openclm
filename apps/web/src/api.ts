@@ -81,7 +81,6 @@ const InvitationResponseSchema = z.object({
   expiresAt: z.string(),
   createdAt: z.string(),
   acceptedAt: z.string().nullable(),
-  invitationUrl: z.string().url().optional(),
 });
 const AgreementArtifactSchema = z.object({
   id: z.string(),

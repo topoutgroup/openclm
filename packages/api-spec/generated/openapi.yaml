@@ -3760,9 +3760,6 @@ components:
             - type: string
               format: date-time
             - type: 'null'
-        invitationUrl:
-          type: string
-          format: uri
     InviteEntityMember:
       type: object
       required:

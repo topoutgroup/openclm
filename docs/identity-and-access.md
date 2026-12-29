@@ -56,16 +56,16 @@ An entity invitation grants application access only. It does not prove that the 
 
 ## Recipient flow
 
-1. The sender creates an agreement participant and sends an invitation.
+1. The sender creates an agreement participant and sends an invitation. The link goes only to the participant's email address. The API never returns it to the sender or to a participant who nominates a signatory. Without `SMTP_HOST`, which only local development allows, the link is written to the server log.
 2. A GET displays the invitation landing experience but does not consume the token.
-3. Explicit exchange creates or resolves an account, grants `AgreementAccess`, links the participant, and consumes the invitation. It opens that one agreement only: the sender can copy the link, so it does not prove control of the email address. The inbox and passkeys need an emailed code, an emailed return link or an existing passkey.
+3. Explicit exchange creates or resolves an account, grants `AgreementAccess`, links the participant, and consumes the invitation. It opens that one agreement only, because a link can be forwarded. The inbox and passkeys need an emailed code, an emailed return link or an existing passkey.
 4. The recipient reviews and signs in an agreement-scoped session.
 5. If the browser/session is lost, reopening the accepted invitation sends a fresh 15-minute access email.
 6. The fresh link is consumed once and restores access through the durable assignment.
 
 Recipients can also open `/inbox` and request a six-digit email code. The request response does not reveal whether an account or assignment exists. Challenges expire after ten minutes, lock after five failed attempts, are throttled per address, and are stored as keyed hashes rather than plaintext codes. Successful verification creates an eight-hour account-level recipient session. Selecting an inbox item then creates the existing agreement-scoped participant session, preserving the narrow authorization boundary.
 
-After verified email access, a recipient can enroll one or more discoverable WebAuthn passkeys. Registration and authentication require authenticator user verification, validate the expected relying-party ID and origin, persist credential counters, and never store private-key material. Authentication is username-less: the signed credential identifies the account, then the server creates the same narrow recipient session. Original invitation and recovery exchanges also create this inbox session so a recipient is not challenged twice.
+After verified email access, a recipient can enroll one or more discoverable WebAuthn passkeys. Registration and authentication require authenticator user verification, validate the expected relying-party ID and origin, persist credential counters, and never store private-key material. Authentication is username-less: the signed credential identifies the account, then the server creates the same narrow recipient session. An emailed return link also creates this inbox session; an original invitation does not.
 
 Credential recovery/revocation history and configurable recent-authentication requirements immediately before higher-assurance signing remain future work. Production deployments must set `WEBAUTHN_RP_ID` to their registrable host and `WEBAUTHN_ORIGIN` to the exact HTTPS browser origin; localhost works without HTTPS for local development.
 
