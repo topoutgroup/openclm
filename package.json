@@ -9,7 +9,7 @@
     "packages/*"
   ],
   "scripts": {
-    "build": "npm run api:generate && npm run build -w @bytecrunch/contracts-domain && npm run build -w @bytecrunch/contracts-api && npm run build -w @bytecrunch/contracts-web",
+    "build": "npm run api:generate && npm run build -w @bytecrunch/contracts-domain && npm run build -w @bytecrunch/contracts-api && npm run build -w @bytecrunch/contracts-web && npm run build -w @bytecrunch/contracts-mcp",
     "predev": "npm run build -w @bytecrunch/contracts-domain",
     "dev": "concurrently -n api,web -c blue,magenta \"npm run dev -w @bytecrunch/contracts-api\" \"npm run dev -w @bytecrunch/contracts-web\"",
     "precheck": "npm run build -w @bytecrunch/contracts-domain",

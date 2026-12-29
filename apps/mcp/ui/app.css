@@ -1,0 +1,46 @@
+:root {
+  color-scheme: light dark;
+  --bg: var(--color-background-primary, light-dark(#ffffff, #1f1e1d));
+  --panel: var(--color-background-secondary, light-dark(#f6f5f2, #2a2927));
+  --text: var(--color-text-primary, light-dark(#1b1a18, #f3f1ec));
+  --muted: var(--color-text-secondary, light-dark(#66635c, #aeaaa0));
+  --line: var(--color-border-primary, light-dark(#dedbd3, #44423e));
+  --accent: light-dark(#b84d08, #ff9a57);
+  --add: light-dark(#dcefdc, #1f3d26);
+  --del: light-dark(#f8dedb, #4a2623);
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 var(--font-sans, system-ui, sans-serif); }
+main { padding: 12px; }
+h1 { font-size: 18px; margin: 0; line-height: 1.3; }
+h2 { font-size: 13px; margin: 18px 0 8px; }
+p { margin: 4px 0; }
+.muted { color: var(--muted); }
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.spread { justify-content: space-between; }
+button, input, textarea { font: inherit; color: inherit; }
+button { border: 1px solid var(--line); background: var(--bg); border-radius: 8px; padding: 5px 11px; cursor: pointer; }
+button:hover:not(:disabled) { border-color: var(--accent); }
+button:disabled { opacity: .5; cursor: default; }
+button.primary { background: var(--text); color: var(--bg); border-color: var(--text); }
+button.confirm { background: var(--accent); border-color: var(--accent); color: light-dark(#fff, #1b1a18); }
+button.link { border: 0; background: none; padding: 0; color: var(--accent); }
+button[aria-pressed="true"] { background: var(--panel); border-color: var(--text); }
+input[type=text], input[type=email], textarea { width: 100%; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 9px; }
+textarea { min-height: 56px; resize: vertical; }
+label { display: block; margin: 8px 0; }
+label.check { display: flex; gap: 8px; align-items: flex-start; }
+.pill { border: 1px solid var(--line); border-radius: 99px; padding: 1px 9px; font-size: 12px; white-space: nowrap; }
+.pill.executed { background: var(--add); }
+.card { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin: 8px 0; }
+.card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.list button.item { display: block; width: 100%; text-align: left; margin: 6px 0; padding: 10px 12px; border-radius: 10px; }
+.notice { background: var(--panel); border-radius: 8px; padding: 8px 12px; margin: 8px 0; }
+.error { background: var(--del); border-radius: 8px; padding: 8px 12px; margin: 8px 0; }
+.tabs { margin: 12px 0 8px; border-bottom: 1px solid var(--line); padding-bottom: 8px; }
+.document { white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-serif, Georgia, serif); font-size: 15px; line-height: 1.65; background: var(--panel); border-radius: 10px; padding: 16px; max-height: 460px; overflow: auto; }
+ins { background: var(--add); text-decoration: none; cursor: pointer; }
+del { background: var(--del); cursor: pointer; }
+.composer { border: 1px solid var(--accent); border-radius: 10px; padding: 10px 12px; margin: 8px 0; }
+table { width: 100%; border-collapse: collapse; }
+td { border-bottom: 1px solid var(--line); padding: 7px 4px; vertical-align: top; }
