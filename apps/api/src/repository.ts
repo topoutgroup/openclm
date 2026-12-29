@@ -53,6 +53,10 @@ import {
   type AgreementAuditEvent,
   type AgreementArtifact,
   type SignatureEvidence,
+  InstallationAuditEventSchema,
+  InstallationRecordSchema,
+  type InstallationAuditEvent,
+  type InstallationRecord,
 } from '@bytecrunch/contracts-domain';
 
 export interface WebhookEndpoint {
@@ -71,6 +75,10 @@ type CreateCustomerEntityInput = Omit<CustomerEntity, 'id' | 'createdAt' | 'bran
   id?: string;
   branding?: CustomerEntity['branding'];
 };
+
+// Receives the latest stored record and returns the next one with its audit
+// event, or undefined when nothing changed. Both are stored together.
+export type InstallationChange = (current: InstallationRecord) => { record: InstallationRecord; event: InstallationAuditEvent } | undefined;
 
 export interface Repository {
   readonly kind: 'memory' | 'postgres';
@@ -129,7 +137,8 @@ export interface Repository {
   claimPendingOutbox(limit: number): Promise<NotificationOutbox[]>;
   saveOutbox(item: NotificationOutbox): Promise<void>;
   deliveryQueueStats(): Promise<DeliveryQueueStats>;
-  findOrCreateAccountByIdentity(provider: 'dev' | 'oidc', issuer: string, subject: string, email: string, displayName: string): Promise<Account>;
+  findAccountByIdentity(provider: 'dev' | 'oidc', issuer: string, subject: string): Promise<Account | undefined>;
+  findOrCreateAccountByIdentity(provider: 'dev' | 'oidc', issuer: string, subject: string, email: string, displayName: string, companySsoEntityId?: string): Promise<Account>;
   findOrCreateAccountByEmail(email: string, displayName: string): Promise<Account>;
   findAccountByEmail(email: string): Promise<Account | undefined>;
   getAccount(id: string): Promise<Account | undefined>;
@@ -137,6 +146,9 @@ export interface Repository {
   findCustomerEntityBySlug(slug: string): Promise<CustomerEntity | undefined>;
   createCustomerEntity(input: CreateCustomerEntityInput): Promise<CustomerEntity>;
   saveCustomerEntity(entity: CustomerEntity): Promise<void>;
+  getInstallation(): Promise<InstallationRecord>;
+  changeInstallation(change: InstallationChange): Promise<InstallationRecord>;
+  listInstallationAuditEvents(limit: number): Promise<InstallationAuditEvent[]>;
   listEntityMemberships(accountId: string): Promise<EntityMembership[]>;
   grantEntityMembership(accountId: string, entityId: string, roles: EntityMembership['roles'], permissions: EntityMembership['permissions']): Promise<EntityMembership>;
   createAgreementAccess(access: AgreementAccess): Promise<void>;
@@ -199,6 +211,8 @@ export class MemoryRepository implements Repository {
   protected authIdentities: AuthIdentity[] = [];
   protected customerEntities: CustomerEntity[] = [];
   protected entityMemberships: EntityMembership[] = [];
+  protected installation: InstallationRecord = InstallationRecordSchema.parse({});
+  protected installationAuditEvents: InstallationAuditEvent[] = [];
   protected agreementAccess: AgreementAccess[] = [];
   protected accessChallenges: AccessChallenge[] = [];
   protected entityMemberInvitations: EntityMemberInvitation[] = [];
@@ -418,19 +432,35 @@ export class MemoryRepository implements Repository {
     });
     return { notification: summarize(this.notificationOutbox), webhook: summarize(this.webhookDeliveries) };
   }
-  async findOrCreateAccountByIdentity(provider: 'dev' | 'oidc', issuer: string, subject: string, email: string, displayName: string) {
+  async findAccountByIdentity(provider: 'dev' | 'oidc', issuer: string, subject: string) {
     const identity = this.authIdentities.find((item) => item.provider === provider && item.issuer === issuer && item.subject === subject);
-    if (identity) return structuredClone(this.accounts.find((item) => item.id === identity.accountId)!);
-    const account = await this.findOrCreateAccountByEmail(email, displayName);
+    return identity ? structuredClone(this.accounts.find((item) => item.id === identity.accountId)!) : undefined;
+  }
+  // Company SSO may use an installation-wide account only if that person already
+  // belongs to the company. Otherwise it gets an account of its own.
+  protected async findOrCreateCompanySsoAccount(entityId: string, email: string, displayName: string): Promise<Account> {
+    const existing = await this.findAccountByEmail(email);
+    if (existing && (await this.listEntityMemberships(existing.id)).some((item) => item.entityId === entityId)) return existing;
+    return this.findOrCreateScopedAccount(entityId, email, displayName);
+  }
+  protected async findOrCreateScopedAccount(entityId: string, email: string, displayName: string): Promise<Account> {
+    const normalized = email.toLowerCase(); const existing = this.accounts.find((item) => item.email === normalized && item.companySsoEntityId === entityId);
+    if (existing) return structuredClone(existing);
+    const account = AccountSchema.parse({ id: `acct_${randomUUID()}`, email: normalized, displayName, createdAt: now(), companySsoEntityId: entityId }); this.accounts.push(account); return structuredClone(account);
+  }
+  async findOrCreateAccountByIdentity(provider: 'dev' | 'oidc', issuer: string, subject: string, email: string, displayName: string, companySsoEntityId?: string) {
+    const linked = await this.findAccountByIdentity(provider, issuer, subject);
+    if (linked) return linked;
+    const account = companySsoEntityId ? await this.findOrCreateCompanySsoAccount(companySsoEntityId, email, displayName) : await this.findOrCreateAccountByEmail(email, displayName);
     this.authIdentities.push(AuthIdentitySchema.parse({ id: `auth_${randomUUID()}`, accountId: account.id, provider, issuer, subject, emailVerified: true, createdAt: now() }));
     return account;
   }
   async findOrCreateAccountByEmail(email: string, displayName: string) {
-    const normalized = email.toLowerCase(); const existing = this.accounts.find((item) => item.email === normalized);
+    const normalized = email.toLowerCase(); const existing = this.accounts.find((item) => item.email === normalized && !item.companySsoEntityId);
     if (existing) return structuredClone(existing);
     const account = AccountSchema.parse({ id: `acct_${randomUUID()}`, email: normalized, displayName, createdAt: now() }); this.accounts.push(account); return structuredClone(account);
   }
-  async findAccountByEmail(email: string) { const value = this.accounts.find((item) => item.email === email.toLowerCase()); return value ? structuredClone(value) : undefined; }
+  async findAccountByEmail(email: string) { const value = this.accounts.find((item) => item.email === email.toLowerCase() && !item.companySsoEntityId); return value ? structuredClone(value) : undefined; }
   async getAccount(id: string) { const value = this.accounts.find((item) => item.id === id); return value ? structuredClone(value) : undefined; }
   async getCustomerEntity(id: string) { const value = this.customerEntities.find((item) => item.id === id); return value ? structuredClone(value) : undefined; }
   async findCustomerEntityBySlug(slug: string) { const value = this.customerEntities.find((item) => item.slug === slug); return value ? structuredClone(value) : undefined; }
@@ -444,6 +474,13 @@ export class MemoryRepository implements Repository {
     if (index < 0) throw new Error('Customer entity not found.');
     this.customerEntities[index] = value;
   }
+  async getInstallation() { return structuredClone(this.installation); }
+  async changeInstallation(change: InstallationChange) {
+    const next = change(structuredClone(this.installation));
+    if (next) { const event = InstallationAuditEventSchema.parse(next.event); this.installation = InstallationRecordSchema.parse(next.record); this.installationAuditEvents.push(event); }
+    return structuredClone(this.installation);
+  }
+  async listInstallationAuditEvents(limit: number) { return this.installationAuditEvents.slice(-limit).reverse().map((item) => structuredClone(item)); }
   async listEntityMemberships(accountId: string) { return this.entityMemberships.filter((item) => item.accountId === accountId).map((item) => structuredClone(item)); }
   async grantEntityMembership(accountId: string, entityId: string, roles: EntityMembership['roles'], permissions: EntityMembership['permissions']) {
     const existing = this.entityMemberships.find((item) => item.accountId === accountId && item.entityId === entityId);
@@ -556,6 +593,8 @@ export class PostgresRepository extends MemoryRepository {
       CREATE TABLE IF NOT EXISTS passkey_credentials (id text PRIMARY KEY, account_id text NOT NULL, payload jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
       CREATE INDEX IF NOT EXISTS passkey_credentials_account_idx ON passkey_credentials (account_id);
       CREATE TABLE IF NOT EXISTS passkey_challenges (id text PRIMARY KEY, payload jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
+      CREATE TABLE IF NOT EXISTS installation (id text PRIMARY KEY, payload jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT now());
+      CREATE TABLE IF NOT EXISTS installation_audit_events (id text PRIMARY KEY, payload jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
       CREATE TABLE IF NOT EXISTS rate_limits (key text PRIMARY KEY, count integer NOT NULL, reset_at timestamptz NOT NULL);
       CREATE INDEX IF NOT EXISTS rate_limits_expiry_idx ON rate_limits (reset_at);
     `);
@@ -807,10 +846,22 @@ export class PostgresRepository extends MemoryRepository {
     };
     const [notification, webhook] = await Promise.all([summarize('notification_outbox'), summarize('webhook_deliveries')]); return { notification, webhook };
   }
-  override async findOrCreateAccountByIdentity(provider: 'dev' | 'oidc', issuer: string, subject: string, email: string, displayName: string) {
+  override async findAccountByIdentity(provider: 'dev' | 'oidc', issuer: string, subject: string) {
     const found = await this.pool.query('SELECT account.payload FROM auth_identities identity JOIN accounts account ON account.id=identity.account_id WHERE identity.provider=$1 AND identity.issuer=$2 AND identity.subject=$3', [provider, issuer, subject]);
-    if (found.rows[0]) return AccountSchema.parse(found.rows[0].payload);
-    const account = await this.findOrCreateAccountByEmail(email, displayName);
+    return found.rows[0] ? AccountSchema.parse(found.rows[0].payload) : undefined;
+  }
+  // The email column is the unique lookup key. The prefix is not a valid email
+  // address, so email lookups never return a company's own accounts.
+  protected override async findOrCreateScopedAccount(entityId: string, email: string, displayName: string) {
+    const normalized = email.toLowerCase(); const key = `company-sso:${entityId}:${normalized}`;
+    const account = AccountSchema.parse({ id: `acct_${randomUUID()}`, email: normalized, displayName, createdAt: now(), companySsoEntityId: entityId });
+    await this.pool.query('INSERT INTO accounts (id,email,payload) VALUES ($1,$2,$3) ON CONFLICT (email) DO NOTHING', [account.id, key, JSON.stringify(account)]);
+    const resolved = await this.pool.query('SELECT payload FROM accounts WHERE email=$1', [key]); return AccountSchema.parse(resolved.rows[0]?.payload ?? account);
+  }
+  override async findOrCreateAccountByIdentity(provider: 'dev' | 'oidc', issuer: string, subject: string, email: string, displayName: string, companySsoEntityId?: string) {
+    const linked = await this.findAccountByIdentity(provider, issuer, subject);
+    if (linked) return linked;
+    const account = companySsoEntityId ? await this.findOrCreateCompanySsoAccount(companySsoEntityId, email, displayName) : await this.findOrCreateAccountByEmail(email, displayName);
     const identity = AuthIdentitySchema.parse({ id: `auth_${randomUUID()}`, accountId: account.id, provider, issuer, subject, emailVerified: true, createdAt: now() });
     await this.pool.query('INSERT INTO auth_identities (id,provider,issuer,subject,account_id,payload) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (provider,issuer,subject) DO NOTHING', [identity.id, provider, issuer, subject, account.id, JSON.stringify(identity)]);
     const resolved = await this.pool.query('SELECT account.payload FROM auth_identities identity JOIN accounts account ON account.id=identity.account_id WHERE identity.provider=$1 AND identity.issuer=$2 AND identity.subject=$3', [provider, issuer, subject]);
@@ -829,6 +880,22 @@ export class PostgresRepository extends MemoryRepository {
   override async findCustomerEntityBySlug(slug: string) { const result = await this.pool.query('SELECT payload FROM customer_entities WHERE slug=$1', [slug]); return result.rows[0] ? CustomerEntitySchema.parse(result.rows[0].payload) : undefined; }
   override async createCustomerEntity(input: CreateCustomerEntityInput) { const entity = CustomerEntitySchema.parse({ ...input, id: input.id ?? `org_${randomUUID()}`, createdAt: now() }); await this.pool.query('INSERT INTO customer_entities (id,slug,payload) VALUES ($1,$2,$3)', [entity.id, entity.slug, JSON.stringify(entity)]); return entity; }
   override async saveCustomerEntity(entity: CustomerEntity) { const value = CustomerEntitySchema.parse(entity); await this.pool.query('UPDATE customer_entities SET payload=$1 WHERE id=$2', [JSON.stringify(value), value.id]); }
+  override async getInstallation() { const result = await this.pool.query("SELECT payload FROM installation WHERE id='default'"); return InstallationRecordSchema.parse(result.rows[0]?.payload ?? {}); }
+  override async changeInstallation(change: InstallationChange) {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query("INSERT INTO installation (id,payload) VALUES ('default','{}') ON CONFLICT (id) DO NOTHING");
+      const stored = await client.query("SELECT payload FROM installation WHERE id='default' FOR UPDATE");
+      const current = InstallationRecordSchema.parse(stored.rows[0]?.payload ?? {}); const next = change(structuredClone(current));
+      if (!next) { await client.query('ROLLBACK'); return current; }
+      const record = InstallationRecordSchema.parse(next.record); const event = InstallationAuditEventSchema.parse(next.event);
+      await client.query("UPDATE installation SET payload=$1, updated_at=now() WHERE id='default'", [JSON.stringify(record)]);
+      await client.query('INSERT INTO installation_audit_events (id,payload,created_at) VALUES ($1,$2,$3)', [event.id, JSON.stringify(event), event.createdAt]);
+      await client.query('COMMIT'); return record;
+    } catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
+  }
+  override async listInstallationAuditEvents(limit: number) { const result = await this.pool.query('SELECT payload FROM installation_audit_events ORDER BY created_at DESC LIMIT $1', [limit]); return result.rows.map((row) => InstallationAuditEventSchema.parse(row.payload)); }
   override async listEntityMemberships(accountId: string) { const result = await this.pool.query('SELECT payload FROM entity_memberships WHERE account_id=$1', [accountId]); return result.rows.map((row) => EntityMembershipSchema.parse(row.payload)); }
   override async grantEntityMembership(accountId: string, entityId: string, roles: EntityMembership['roles'], permissions: EntityMembership['permissions']) {
     const found = await this.pool.query('SELECT payload FROM entity_memberships WHERE account_id=$1 AND entity_id=$2', [accountId, entityId]); if (found.rows[0]) return EntityMembershipSchema.parse(found.rows[0].payload);

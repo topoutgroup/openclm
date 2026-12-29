@@ -397,7 +397,6 @@ model Invitation {
   acceptedAt: utcDateTime | null;
   acceptedByAccountId: string | null;
   recoverySentAt: utcDateTime | null;
-  invitationUrl?: url;
 }
 
 model ExchangeInvitation { token: string; }
@@ -423,9 +422,15 @@ model PluginInstallation { id: string; entityId: string; pluginKey: PluginKey; s
 model ConfigurePluginInstallation { configuration: Record<unknown>; enabled?: boolean; }
 model EntityMembershipRecord { id: string; accountId: string; entityId: string; roles: EntityRole[]; permissions: EntityPermission[]; status: "invited" | "active" | "suspended"; createdAt: utcDateTime; }
 model EntityMembership is EntityMembershipRecord { entity: CustomerEntity; }
-model CurrentAccount { id: string; email: string; name: string; activeEntityId: string | null; entities: EntityMembership[]; scopes: string[]; }
+model CurrentAccount { id: string; email: string; name: string; activeEntityId: string | null; entities: EntityMembership[]; scopes: string[]; @doc("Whether this account may manage installation settings.") installationOwner: boolean; }
+model InstallationSettings { @doc("Shown wherever a company has not set its own name.") @minLength(1) @maxLength(60) productName: string; }
+model InstallationOwner { email: string; @doc("Owners set on the server cannot be removed through the API.") source: "server" | "app"; addedBy: string | null; addedAt: utcDateTime | null; }
+model InstallationChange { field: string; before: string | null; after: string | null; }
+model InstallationAuditEvent { id: string; type: "settings.updated" | "owner.added" | "owner.removed"; actorAccountId: string; actorEmail: string; changes: InstallationChange[]; createdAt: utcDateTime; }
+model Installation { settings: InstallationSettings; owners: InstallationOwner[]; history: InstallationAuditEvent[]; }
+model AddInstallationOwner { email: string; }
 model EntityContext { @header("x-bytecrunch-entity-id") entityId?: string; }
-model AccountSummary { id: string; email: string; displayName: string; createdAt: utcDateTime; }
+model AccountSummary { id: string; email: string; displayName: string; createdAt: utcDateTime; @doc("Set when only this company's SSO vouches for the email.") companySsoEntityId?: string; }
 model EntityMember { membership: EntityMembershipRecord; account: AccountSummary; }
 model EntityMemberInvitation { id: string; entityId: string; email: string; roles: EntityRole[]; status: "pending" | "accepted" | "revoked" | "expired"; invitedByAccountId: string; acceptedByAccountId: string | null; expiresAt: utcDateTime; createdAt: utcDateTime; acceptedAt: utcDateTime | null; invitationUrl?: url; }
 model EntityMemberList { members: EntityMember[]; invitations: EntityMemberInvitation[]; }
@@ -516,6 +521,15 @@ interface EntityOperations { @post create(@body body: CreateCustomerEntity): Cus
 @route("/v1/entity/branding")
 @useAuth(ContractsOAuth2)
 interface EntityBrandingOperations { @put update(...EntityContext, @body body: EntityBranding): CustomerEntity | ErrorResponse; }
+
+@route("/v1/installation")
+@useAuth(ContractsOAuth2)
+interface InstallationOperations {
+  @get get(): Installation | ErrorResponse;
+  @put @route("/settings") updateSettings(@body body: InstallationSettings): Installation | ErrorResponse;
+  @post @route("/owners") addOwner(@body body: AddInstallationOwner): { @statusCode statusCode: 201; @body installation: Installation; } | ErrorResponse;
+  @delete @route("/owners/{email}") removeOwner(@path email: string): Installation | ErrorResponse;
+}
 
 @route("/v1/plugin-catalog")
 @useAuth(ContractsOAuth2)
@@ -717,6 +731,9 @@ interface ExternalParticipantOperations {
 
   @post @route("/recipient/logout")
   logoutRecipient(): { ok: true; } | ErrorResponse;
+
+  @get @route("/installation")
+  installation(): InstallationSettings;
 
   @get @route("/entity-member-invitations/preview")
   previewEntityMemberInvitation(@query token: string): EntityMemberInvitationPreview | ErrorResponse;

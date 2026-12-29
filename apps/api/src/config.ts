@@ -39,6 +39,7 @@ const ConfigSchema = z
       .string()
       .url()
       .default("http://localhost:3001/auth/callback"),
+    INSTALLATION_OWNER_EMAILS: z.string().default(""),
     BOOTSTRAP_ENTITY_ID: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).optional(),
     BOOTSTRAP_ENTITY_SLUG: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).optional(),
     BOOTSTRAP_ENTITY_LEGAL_NAME: z.string().min(1).optional(),

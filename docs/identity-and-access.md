@@ -35,7 +35,13 @@ A verified SSO user with no memberships can create their first independent custo
 
 The first administrator uses the deployment's platform identity provider to create the entity, apply branding, and optionally configure enterprise OIDC. Enterprise OIDC is then reached through `/auth/sso/{entity-slug}`. Its issuer, client, endpoint overrides, encrypted client secret, and allowed verified-email domains belong to that entity. A successful entity callback grants contract-manager and signatory roles when needed; it never grants administrator. The original platform identity remains a recovery path if the customer provider is unavailable.
 
-Templates, agreements, sender details, members, and policies follow the active entity. The template library therefore shows and versions only templates owned by the selected customer entity; publishing an edit creates a new immutable version rather than changing agreements already in progress. The personal action inbox spans memberships so an entity switch cannot hide a required signature.
+Company administrators control their own OIDC issuer and signing keys, so the email address and issuer it asserts are trusted only inside that company. A company SSO session therefore reaches one entity only: it cannot switch to the account's other entities, see their work in the action inbox, accept their invitations, create another entity, use the bootstrap rules, or open the Installation page. Its `AuthIdentity` is keyed by the entity as well as issuer and subject. A member of several entities signs in with the platform identity provider to move between them.
+
+Company SSO uses a person's installation-wide `Account` only if they already belong to that company. Otherwise it creates an account that exists for that company alone, marked with `companySsoEntityId`. To let such a person also use the platform sign-in, invite their email address from **People**.
+
+API bearer tokens need a verified email (`email_verified: true`) before they can find or create an account. Tokens without an email claim, such as those of machine clients, get an account of their own.
+
+Templates, agreements, sender details, members, and policies follow the active entity. The template library therefore shows and versions only templates owned by the selected customer entity; publishing an edit creates a new immutable version rather than changing agreements already in progress. For platform sign-ins, the personal action inbox spans memberships so an entity switch cannot hide a required signature.
 
 ## Customer-entity invitation flow
 
@@ -50,16 +56,16 @@ An entity invitation grants application access only. It does not prove that the 
 
 ## Recipient flow
 
-1. The sender creates an agreement participant and sends an invitation.
+1. The sender creates an agreement participant and sends an invitation. The link goes only to the participant's email address. The API never returns it to the sender or to a participant who nominates a signatory. Without `SMTP_HOST`, which only local development allows, the link is written to the server log.
 2. A GET displays the invitation landing experience but does not consume the token.
-3. Explicit exchange creates or resolves an account, grants `AgreementAccess`, links the participant, and consumes the invitation.
+3. Explicit exchange creates or resolves an account, grants `AgreementAccess`, links the participant, and consumes the invitation. It opens that one agreement only, because a link can be forwarded. The inbox and passkeys need an emailed code, an emailed return link or an existing passkey.
 4. The recipient reviews and signs in an agreement-scoped session.
 5. If the browser/session is lost, reopening the accepted invitation sends a fresh 15-minute access email.
 6. The fresh link is consumed once and restores access through the durable assignment.
 
 Recipients can also open `/inbox` and request a six-digit email code. The request response does not reveal whether an account or assignment exists. Challenges expire after ten minutes, lock after five failed attempts, are throttled per address, and are stored as keyed hashes rather than plaintext codes. Successful verification creates an eight-hour account-level recipient session. Selecting an inbox item then creates the existing agreement-scoped participant session, preserving the narrow authorization boundary.
 
-After verified email access, a recipient can enroll one or more discoverable WebAuthn passkeys. Registration and authentication require authenticator user verification, validate the expected relying-party ID and origin, persist credential counters, and never store private-key material. Authentication is username-less: the signed credential identifies the account, then the server creates the same narrow recipient session. Original invitation and recovery exchanges also create this inbox session so a recipient is not challenged twice.
+After verified email access, a recipient can enroll one or more discoverable WebAuthn passkeys. Registration and authentication require authenticator user verification, validate the expected relying-party ID and origin, persist credential counters, and never store private-key material. Authentication is username-less: the signed credential identifies the account, then the server creates the same narrow recipient session. An emailed return link also creates this inbox session; an original invitation does not.
 
 Credential recovery/revocation history and configurable recent-authentication requirements immediately before higher-assurance signing remain future work. Production deployments must set `WEBAUTHN_RP_ID` to their registrable host and `WEBAUTHN_ORIGIN` to the exact HTTPS browser origin; localhost works without HTTPS for local development.
 
@@ -80,6 +86,14 @@ This direct federation avoids a user-visible account-linking ceremony when the s
 ## Roles and permissions
 
 Initial role bundles are administrator, template manager, contract manager, signatory, and viewer. Runtime permissions are explicit: entity/member management, template read/write, agreement read/write, and agreement signing. Entity-scoped route families enforce these membership permissions, and administrators can invite members and assign multiple bundles. A staff signature additionally requires the requested participant to be the agreement creator and to be linked to the authenticated account; entity-level signing permission cannot be used to sign as another participant. Custom roles, invitation revoke/resend controls, recent-authentication policy, and broader resource-level authorization coverage remain future milestones.
+
+## Installation owners
+
+Installation owners manage settings that apply to every company on the deployment, such as the product name. The role is separate from company administrator and grants no access to any company's agreements.
+
+Name the first owners in `INSTALLATION_OWNER_EMAILS` (comma-separated). They can add more owners under **Installation** in the app. Owners named on the server cannot be removed in the app, so the variable is also the recovery path if every other owner has left. Every change is stored with the person who made it.
+
+Owner access requires a verified email from the deployment's own identity provider. Company SSO sessions never receive it, because company administrators control that provider's issuer and keys. Sessions created before this feature was deployed must sign in again.
 
 ## Signing assurance
 

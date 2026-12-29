@@ -69,6 +69,7 @@ services:
       WEB_URL: http://localhost:3000
       DATABASE_URL: postgresql://contracts:contracts@postgres:5432/contracts
       AUTH_MODE: oidc
+      INSTALLATION_OWNER_EMAILS: ${INSTALLATION_OWNER_EMAILS:-admin@bytecrunch.local}
       TENANT_LEGAL_NAME: ${TENANT_LEGAL_NAME:-ByteCrunch ApS}
       TENANT_BUSINESS_ADDRESS: ${TENANT_BUSINESS_ADDRESS:-}
       OIDC_ISSUER_URL: http://localhost:8080/realms/bytecrunch

@@ -203,3 +203,7 @@ label small { color: var(--text-3); font-family: var(--font-sans); font-size: 11
   .document-signatures,.template-preview > div { padding-inline: var(--space-6); }
   .platform-credit { bottom: 72px; }
 }
+.installation-grid { margin-top: var(--space-8); }.installation-grid .member-invite-card { padding: var(--space-6); }
+.installation-row { padding: var(--space-4) var(--space-6); display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); border-top: 1px solid var(--border-1); }.installation-row span { min-width: 0; display: grid; gap: 3px; }.installation-row strong { color: var(--text-1); font-size: 13px; overflow-wrap: anywhere; }.installation-row small,.installation-row time { color: var(--text-3); font-size: 11px; }.installation-row time { flex: none; }
+.installation-owner-form { padding: var(--space-6); display: grid; justify-items: start; gap: var(--space-4); border-top: 1px solid var(--border-1); }.installation-owner-form label { width: 100%; }
+.installation-history { margin-top: var(--space-8); border: 1px solid var(--border-1); }.installation-history > .section-title { padding: var(--space-6); }.installation-history > p { padding: 0 var(--space-6) var(--space-6); color: var(--text-3); }

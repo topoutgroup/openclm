@@ -180,12 +180,56 @@ export const CustomerEntitySchema = z.object({
   createdAt: z.string().datetime(),
 });
 export type CustomerEntity = z.infer<typeof CustomerEntitySchema>;
+
+export const DEFAULT_PRODUCT_NAME = 'ByteCrunch Contracts';
+export const InstallationSettingsSchema = z.object({
+  productName: z.string().trim().min(1).max(60).default(DEFAULT_PRODUCT_NAME),
+});
+export type InstallationSettings = z.infer<typeof InstallationSettingsSchema>;
+export const UpdateInstallationSettingsSchema = z.strictObject({ productName: z.string().trim().min(1).max(60) });
+export const PublicInstallationSchema = InstallationSettingsSchema;
+export const InstallationOwnerSchema = z.object({
+  email: z.string().email(),
+  addedBy: z.string().email(),
+  addedAt: z.string().datetime(),
+});
+export const AddInstallationOwnerSchema = z.strictObject({ email: z.string().trim().toLowerCase().pipe(z.string().email()) });
+export const InstallationRecordSchema = z.object({
+  settings: InstallationSettingsSchema.default({ productName: DEFAULT_PRODUCT_NAME }),
+  owners: z.array(InstallationOwnerSchema).default([]),
+});
+export type InstallationRecord = z.infer<typeof InstallationRecordSchema>;
+export const InstallationAuditEventSchema = z.object({
+  id: z.string().min(1),
+  type: z.enum(['settings.updated', 'owner.added', 'owner.removed']),
+  actorAccountId: z.string().min(1),
+  actorEmail: z.string().email(),
+  changes: z.array(z.object({ field: z.string().min(1), before: z.string().nullable(), after: z.string().nullable() })),
+  createdAt: z.string().datetime(),
+});
+export type InstallationAuditEvent = z.infer<typeof InstallationAuditEventSchema>;
+export const InstallationViewSchema = z.object({
+  settings: InstallationSettingsSchema,
+  owners: z.array(z.object({
+    email: z.string().email(),
+    // Owners named on the server cannot be removed in the app, which keeps a
+    // recovery path when every owner added in the app has left.
+    source: z.enum(['server', 'app']),
+    addedBy: z.string().email().nullable(),
+    addedAt: z.string().datetime().nullable(),
+  })),
+  history: z.array(InstallationAuditEventSchema),
+});
+export type InstallationView = z.infer<typeof InstallationViewSchema>;
 export const CreateCustomerEntitySchema = CustomerEntitySchema.pick({
   slug: true, legalName: true, businessAddress: true, registrationNumber: true, jurisdiction: true,
 }).partial({ businessAddress: true, registrationNumber: true, jurisdiction: true });
 
 export const AccountSchema = z.object({
   id: z.string().min(1), email: z.string().email(), displayName: z.string().min(1).max(160), createdAt: z.string().datetime(),
+  // Set when only this company's SSO vouches for the email. Such an account is
+  // separate from the installation-wide account with the same address.
+  companySsoEntityId: z.string().min(1).optional(),
 });
 export type Account = z.infer<typeof AccountSchema>;
 export const AuthIdentitySchema = z.object({

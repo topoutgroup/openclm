@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import { lookup } from "node:dns/promises";
-import { isIP } from "node:net";
+import { BlockList, isIP } from "node:net";
 import {
   AgreementAuditEventSchema,
   SignatureEvidenceSchema,
@@ -39,29 +39,27 @@ function signatureEvidence(agreement: Agreement) {
   return records;
 }
 
-function isPrivateAddress(address: string): boolean {
-  if (isIP(address) === 4) {
-    const [first, second] = address.split(".").map(Number);
-    return (
-      first === 10 ||
-      first === 127 ||
-      first === 0 ||
-      (first === 169 && second === 254) ||
-      (first === 172 && second! >= 16 && second! <= 31) ||
-      (first === 192 && second === 168)
-    );
-  }
-  const normalized = address.toLowerCase();
-  return (
-    normalized === "::1" ||
-    normalized === "::" ||
-    normalized.startsWith("fc") ||
-    normalized.startsWith("fd") ||
-    /^fe[89ab]/.test(normalized) ||
-    normalized.startsWith("::ffff:127.") ||
-    normalized.startsWith("::ffff:10.") ||
-    normalized.startsWith("::ffff:192.168.")
-  );
+const internalNetworks = new BlockList();
+for (const [network, prefix] of [
+  ["0.0.0.0", 8],
+  ["10.0.0.0", 8],
+  ["100.64.0.0", 10],
+  ["127.0.0.0", 8],
+  ["169.254.0.0", 16],
+  ["172.16.0.0", 12],
+  ["192.168.0.0", 16],
+] as const)
+  internalNetworks.addSubnet(network, prefix, "ipv4");
+for (const [network, prefix] of [
+  ["::", 127],
+  ["fc00::", 7],
+  ["fe80::", 10],
+] as const)
+  internalNetworks.addSubnet(network, prefix, "ipv6");
+
+// IPv4 addresses written as IPv6 (::ffff:a.b.c.d) match the IPv4 rules.
+export function isPrivateAddress(address: string): boolean {
+  return internalNetworks.check(address, isIP(address) === 6 ? "ipv6" : "ipv4");
 }
 
 export async function assertExternalUrlAllowed(value: string, label = "External endpoint"): Promise<void> {

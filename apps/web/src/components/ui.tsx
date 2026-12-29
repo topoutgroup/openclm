@@ -3,6 +3,7 @@ import { useEffect, useId, useRef, type ButtonHTMLAttributes, type HTMLAttribute
 import type { EntityBranding } from '@bytecrunch/contracts-domain';
 import loader from '../assets/loader.svg';
 import defaultLogo from '../assets/logo.svg';
+import { useInstallation } from '../installation';
 import { useTheme, type ThemePreference } from '../theme';
 
 export function cx(...classes: Array<string | false | null | undefined>): string {
@@ -14,7 +15,8 @@ export function BusyMark() {
 }
 
 export function BrandIdentity({ branding, className }: { branding?: EntityBranding | null | undefined; className?: string }) {
-  const name = branding?.displayName ?? 'BYTECRUNCH';
+  const { productName } = useInstallation();
+  const name = branding?.displayName ?? productName;
   const squareLogo = branding?.logoDataUrl ?? defaultLogo;
   return (
     <span className={cx('brand-identity', className)}>
@@ -29,13 +31,14 @@ export function BrandIdentity({ branding, className }: { branding?: EntityBrandi
           <strong className="brand-display-name">{name}</strong>
         </>
       )}
-      <span className="brand-product-name">CONTRACTS</span>
+      {(branding?.displayName || branding?.markDataUrl) && <span className="brand-product-name">CONTRACTS</span>}
     </span>
   );
 }
 
 export function PlatformCredit() {
-  return <small className="platform-credit">© {new Date().getFullYear()} BYTECRUNCH</small>;
+  const { productName } = useInstallation();
+  return <small className="platform-credit">© {new Date().getFullYear()} {productName}</small>;
 }
 
 export function Eyebrow({ color = 'default', className, ...props }: HTMLAttributes<HTMLSpanElement> & { color?: 'default' | 'orange' | 'blue' }) {

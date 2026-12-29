@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { createApp } from './app.js';
 import { MemoryRepository } from './repository.js';
+import { inviteByEmail } from './test-support.js';
 import { hashInvitationToken } from './external-auth.js';
 import { deliverWebhookOutbox } from './webhooks.js';
 import { config } from './config.js';
@@ -38,9 +39,7 @@ describe('contracts API vertical slice', () => {
       parties: [{ role: 'counterparty', entity: {}, minimumSignatures: 1, participants: [{ email: 'address@example.com', role: 'signatory', required: true }] }],
     }) });
     const created = await createdResponse.json() as { id: string; participants: Array<{ id: string }> };
-    const invitationResponse = await app.request(`/v1/agreements/${created.id}/participants/${created.participants[0]!.id}/invite`, { method: 'POST' });
-    const invitation = await invitationResponse.json() as { invitationUrl: string };
-    const token = new URL(invitation.invitationUrl).searchParams.get('token')!;
+    const { token } = await inviteByEmail(app, created.id, created.participants[0]!.id);
     const exchange = await app.request('/public/invitations/exchange', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token }) });
     const headers = { 'content-type': 'application/json', cookie: exchange.headers.get('set-cookie')!.split(';')[0]! };
     const details = { name: 'Address Tester', title: 'Director', capacity: 'director', authorityConfirmed: true, entity: { legalName: 'Address Ltd' } };
@@ -180,7 +179,7 @@ describe('contracts API vertical slice', () => {
     const repository = new MemoryRepository(); await repository.init(); const app = createApp(repository);
     const createdResponse = await app.request('/v1/agreements', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: 'Returnable NDA', templateKey: 'mutual-nda', participants: [], metadata: {}, parties: [{ role: 'counterparty', minimumSignatures: 1, entity: {}, participants: [{ email: 'return@example.com', name: 'Return Recipient', role: 'signatory', required: true }] }] }) });
     const created = await createdResponse.json() as { id: string; createdByParticipantId: string; participants: Array<{ id: string }> }; const participant = created.participants.find((item) => item.id !== created.createdByParticipantId)!;
-    const invitationResponse = await app.request(`/v1/agreements/${created.id}/participants/${participant.id}/invite`, { method: 'POST' }); const invitationBody = await invitationResponse.json() as { invitationUrl: string }; const inviteToken = new URL(invitationBody.invitationUrl).searchParams.get('token')!;
+    const { token: inviteToken } = await inviteByEmail(app, created.id, participant.id);
     expect((await app.request('/public/invitations/exchange', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: inviteToken }) })).status).toBe(200);
     const accepted = await repository.getInvitationByTokenHash(hashInvitationToken(inviteToken)); expect(accepted?.acceptedByAccountId).toMatch(/^acct_/);
     const access = await repository.findAgreementAccess(accepted!.acceptedByAccountId!, created.id, participant.id); expect(access).toMatchObject({ status: 'active' });
@@ -194,7 +193,7 @@ describe('contracts API vertical slice', () => {
   it('uses a non-enumerating email code to open a cross-entity recipient inbox', async () => {
     const repository = new MemoryRepository(); await repository.init(); const app = createApp(repository);
     const created = await (await app.request('/v1/agreements', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: 'Inbox NDA', templateKey: 'mutual-nda', participants: [], metadata: {}, parties: [{ role: 'counterparty', entity: {}, minimumSignatures: 1, participants: [{ email: 'inbox@example.com', name: 'Inbox Recipient', role: 'signatory', required: true }] }] }) })).json() as { id: string; createdByParticipantId: string; participants: Array<{ id: string }> };
-    const participant = created.participants.find((item) => item.id !== created.createdByParticipantId)!; const invited = await (await app.request(`/v1/agreements/${created.id}/participants/${participant.id}/invite`, { method: 'POST' })).json() as { invitationUrl: string }; const inviteToken = new URL(invited.invitationUrl).searchParams.get('token')!;
+    const participant = created.participants.find((item) => item.id !== created.createdByParticipantId)!; const { token: inviteToken } = await inviteByEmail(app, created.id, participant.id);
     await app.request('/public/invitations/exchange', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: inviteToken }) });
     const requested = await app.request('/public/recipient-auth/request', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'inbox@example.com' }) }); expect(requested.status).toBe(202); const challenge = await requested.json() as { requestId: string; developmentCode: string };
     expect((await app.request('/public/recipient-auth/verify', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ requestId: challenge.requestId, code: '999999' }) })).status).toBe(401);
@@ -371,13 +370,9 @@ describe('contracts API vertical slice', () => {
       }),
     });
     const created = await createdResponse.json() as { id: string; participants: Array<{ id: string }>; parties: Array<{ id: string; role: string }> };
-    const firstInvitationResponse = await app.request(`/v1/agreements/${created.id}/participants/${created.participants[0]!.id}/invite`, { method: 'POST' });
+    const { response: firstInvitationResponse, token: firstToken } = await inviteByEmail(app, created.id, created.participants[0]!.id);
     expect(firstInvitationResponse.status).toBe(201);
-    const firstInvitation = await firstInvitationResponse.json() as { invitationUrl: string };
-    const firstToken = new URL(firstInvitation.invitationUrl).searchParams.get('token')!;
-    const invitationResponse = await app.request(`/v1/agreements/${created.id}/participants/${created.participants[0]!.id}/invite`, { method: 'POST' });
-    const invitation = await invitationResponse.json() as { invitationUrl: string };
-    const token = new URL(invitation.invitationUrl).searchParams.get('token')!;
+    const { token } = await inviteByEmail(app, created.id, created.participants[0]!.id);
     expect((await app.request('/public/invitations/exchange', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: firstToken }) })).status).toBe(410);
 
     const exchange = await app.request('/public/invitations/exchange', {
@@ -451,8 +446,7 @@ describe('contracts API vertical slice', () => {
     const createdResponse = await app.request('/v1/agreements', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: 'Counterproposal NDA', templateKey: 'mutual-nda', participants: [], metadata: {}, parties: [{ role: 'counterparty', minimumSignatures: 1, entity: { legalName: 'Counter Co' }, participants: [{ email: 'counter@example.com', name: 'Counter Reviewer', role: 'signatory', required: true }] }] }) });
     const created = await createdResponse.json() as { id: string; createdByParticipantId: string; content: string; participants: Array<{ id: string }> };
     const external = created.participants.find((item) => item.id !== created.createdByParticipantId)!;
-    const invitationResponse = await app.request(`/v1/agreements/${created.id}/participants/${external.id}/invite`, { method: 'POST' });
-    const invitation = await invitationResponse.json() as { invitationUrl: string }; const token = new URL(invitation.invitationUrl).searchParams.get('token')!;
+    const { token } = await inviteByEmail(app, created.id, external.id);
     const exchange = await app.request('/public/invitations/exchange', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token }) });
     const cookie = exchange.headers.get('set-cookie')!.split(';')[0]!; const externalHeaders = { 'content-type': 'application/json', cookie };
     const onboarding = await app.request('/public/session/onboarding', { method: 'POST', headers: externalHeaders, body: JSON.stringify({ name: 'Counter Reviewer', title: 'Director', capacity: 'director', authorityConfirmed: true, entity: { legalName: 'Counter Co' } }) });
@@ -500,7 +494,7 @@ describe('contracts API vertical slice', () => {
     const created = await createdResponse.json() as { id: string; createdByParticipantId: string; participants: Array<{ id: string }>; content: string };
     expect(created.content).toContain('ByteCrunch ApS and Other Co');
     const counterpartyId = created.participants.find((item) => item.id !== created.createdByParticipantId)!.id;
-    const invitationResponse = await app.request(`/v1/agreements/${created.id}/participants/${counterpartyId}/invite`, { method: 'POST' }); const invitation = await invitationResponse.json() as { invitationUrl: string }; const token = new URL(invitation.invitationUrl).searchParams.get('token')!;
+    const { token } = await inviteByEmail(app, created.id, counterpartyId);
     const exchange = await app.request('/public/invitations/exchange', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token }) }); const cookie = exchange.headers.get('set-cookie')!.split(';')[0]!;
     await app.request('/public/session/onboarding', { method: 'POST', headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify({ name: 'Other Signer', title: 'Director', capacity: 'director', authorityConfirmed: true, entity: { legalName: 'Other Co' } }) });
     await app.request('/public/session/return-review', { method: 'POST', headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify({ message: 'No changes requested.' }) });
@@ -519,7 +513,7 @@ describe('contracts API vertical slice', () => {
     const repository = new MemoryRepository(); await repository.init(); const app = createApp(repository);
     const createdResponse = await app.request('/v1/agreements', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: 'Reopen signed revision', templateKey: 'mutual-nda', participants: [], metadata: {}, parties: [{ role: 'counterparty', minimumSignatures: 1, entity: { legalName: 'Reopen Co' }, participants: [{ email: 'reopen@example.com', name: 'Review Again', role: 'signatory', required: true }] }] }) });
     const created = await createdResponse.json() as { id: string; createdByParticipantId: string; content: string; participants: Array<{ id: string }> }; const external = created.participants.find((item) => item.id !== created.createdByParticipantId)!;
-    const invitationResponse = await app.request(`/v1/agreements/${created.id}/participants/${external.id}/invite`, { method: 'POST' }); const invitation = await invitationResponse.json() as { invitationUrl: string }; const token = new URL(invitation.invitationUrl).searchParams.get('token')!;
+    const { token } = await inviteByEmail(app, created.id, external.id);
     const exchange = await app.request('/public/invitations/exchange', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token }) }); const cookie = exchange.headers.get('set-cookie')!.split(';')[0]!; const headers = { 'content-type': 'application/json', cookie };
     await app.request('/public/session/onboarding', { method: 'POST', headers, body: JSON.stringify({ name: 'Review Again', title: 'Director', capacity: 'director', authorityConfirmed: true, entity: { legalName: 'Reopen Co' } }) });
     await app.request('/public/session/return-review', { method: 'POST', headers, body: JSON.stringify({ message: 'Initially approved.' }) });
@@ -538,7 +532,7 @@ describe('contracts API vertical slice', () => {
     const app = await testApp();
     const createdResponse = await app.request('/v1/agreements', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: 'Approve without changes', templateKey: 'mutual-nda', participants: [], metadata: {}, parties: [{ role: 'counterparty', minimumSignatures: 1, entity: {}, participants: [{ email: 'clean@example.com', name: 'Clean Reviewer', role: 'signatory', required: true }] }] }) });
     const created = await createdResponse.json() as { id: string; createdByParticipantId: string; content: string; participants: Array<{ id: string }> }; expect(created.content).toContain('{{counterparty.legal_name}}'); expect(created.content).not.toContain('Counterparty legal name pending'); const external = created.participants.find((item) => item.id !== created.createdByParticipantId)!;
-    const invitationResponse = await app.request(`/v1/agreements/${created.id}/participants/${external.id}/invite`, { method: 'POST' }); const invitation = await invitationResponse.json() as { invitationUrl: string }; const token = new URL(invitation.invitationUrl).searchParams.get('token')!;
+    const { token } = await inviteByEmail(app, created.id, external.id);
     const exchange = await app.request('/public/invitations/exchange', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token }) }); const cookie = exchange.headers.get('set-cookie')!.split(';')[0]!; const headers = { 'content-type': 'application/json', cookie };
     await app.request('/public/session/onboarding', { method: 'POST', headers, body: JSON.stringify({ name: 'Clean Reviewer', title: 'Director', capacity: 'director', authorityConfirmed: true, entity: { legalName: 'Clean Co' } }) });
     const approved = await app.request('/public/session/approve-for-signature', { method: 'POST', headers }); expect(await approved.json()).toMatchObject({ agreement: { status: 'out_for_signature', signatureNotificationsSentAt: null } });

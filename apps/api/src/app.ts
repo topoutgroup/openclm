@@ -43,6 +43,7 @@ import {
   type RecipientInboxItem,
 } from '@bytecrunch/contracts-domain';
 import { authMiddleware, currentUser, registerAuthRoutes } from './auth.js';
+import { identityIssuerKey, sessionCanReachEntity } from './session-scope.js';
 import { config } from './config.js';
 import { sendAccessEmail, sendInvitationEmail, sendRecipientLoginCode } from './email.js';
 import { createInvitationToken, currentExternalSession, externalSessionMiddleware, hashInvitationToken, setExternalSession } from './external-auth.js';
@@ -52,6 +53,7 @@ import { notifyParticipants } from './notifications.js';
 import { registerPlatformRoutes } from './routes/platform.js';
 import { registerEntityRoutes } from './routes/entities.js';
 import { registerPluginRoutes } from './routes/plugins.js';
+import { registerInstallationRoutes, registerPublicInstallationRoute } from './routes/installation.js';
 import { clearRecipientSession, createRecipientLoginCode, currentRecipientSession, recipientSessionMiddleware, setRecipientSession, verifyRecipientLoginCode } from './recipient-auth.js';
 import { ensureCompletionManifest, ensureSigningSnapshot, publicArtifact, readArtifactContent } from './artifacts.js';
 import { artifactStorage } from './artifact-storage.js';
@@ -279,6 +281,7 @@ export function createApp(repository: Repository): Hono {
   app.use('/public/recipient-auth/passkey/verify', rateLimit(repository, { namespace: 'passkey-verify', limit: 30, windowSeconds: 900 }));
   app.use('/public/invitations/exchange', rateLimit(repository, { namespace: 'invitation-exchange', limit: 60, windowSeconds: 900 }));
   app.use('/public/verify/*', rateLimit(repository, { namespace: 'public-verification', limit: 60, windowSeconds: 900 }));
+  registerPublicInstallationRoute(app, repository);
   app.get('/public/verify/:code', async (context) => {
     const agreement = await repository.findAgreementByVerificationCode(context.req.param('code'));
     if (!agreement) return context.json({ error: 'not_found', message: 'No executed agreement matched this verification code.' }, 404);
@@ -362,15 +365,19 @@ export function createApp(repository: Repository): Hono {
   app.use('/v1/*', authMiddleware());
   app.use('/v1/*', async (context, next) => {
     const authenticated = currentUser(context);
-    const account = await repository.findOrCreateAccountByIdentity(authenticated.authProvider, authenticated.authIssuer, authenticated.authSubjectId, authenticated.email, authenticated.name);
+    let account = await repository.findAccountByIdentity(authenticated.authProvider, identityIssuerKey(authenticated), authenticated.authSubjectId);
+    if (!account && authenticated.unverifiedEmail) return context.json({ error: 'verified_email_required', message: 'Verify your email with the identity provider before signing in.' }, 403);
+    account ??= await repository.findOrCreateAccountByIdentity(authenticated.authProvider, identityIssuerKey(authenticated), authenticated.authSubjectId, authenticated.email, authenticated.name, authenticated.platformIdentity ? undefined : authenticated.tenantId);
+    if (authenticated.unverifiedEmail) authenticated.email = account.email;
     context.set('user', { ...authenticated, id: account.id });
-    if (context.req.path === '/v1/entity-member-invitations/accept' || context.req.path === '/v1/my-work') return next();
-    let memberships = await repository.listEntityMemberships(account.id);
+    if (context.req.path === '/v1/entity-member-invitations/accept' || context.req.path === '/v1/my-work' || context.req.path === '/v1/installation' || context.req.path.startsWith('/v1/installation/')) return next();
+    const reachableMemberships = async () => (await repository.listEntityMemberships(account.id)).filter((item) => sessionCanReachEntity(authenticated, item.entityId));
+    let memberships = await reachableMemberships();
     const bootstrapDomains = config.BOOTSTRAP_MEMBER_EMAIL_DOMAINS.split(',').map((item) => item.trim().toLowerCase()).filter(Boolean);
     const bootstrapAdmins = config.BOOTSTRAP_ADMIN_EMAILS.split(',').map((item) => item.trim().toLowerCase()).filter(Boolean);
     const email = authenticated.email.toLowerCase();
     const emailDomain = email.split('@')[1] ?? '';
-    if (memberships.length === 0 && authenticated.emailVerified && config.BOOTSTRAP_ENTITY_ID && bootstrapDomains.includes(emailDomain)) {
+    if (memberships.length === 0 && authenticated.platformIdentity && authenticated.emailVerified && config.BOOTSTRAP_ENTITY_ID && bootstrapDomains.includes(emailDomain)) {
       let entity = await repository.getCustomerEntity(config.BOOTSTRAP_ENTITY_ID);
       if (!entity) {
         let created = false;
@@ -396,7 +403,7 @@ export function createApp(repository: Repository): Hono {
       }
       const roles = bootstrapAdmins.includes(email) ? ['administrator'] as const : ['contract_manager', 'signatory'] as const;
       await repository.grantEntityMembership(account.id, entity.id, [...roles], permissionsForEntityRoles(roles));
-      memberships = await repository.listEntityMemberships(account.id);
+      memberships = await reachableMemberships();
     }
     if (!memberships.some((item) => item.entityId === authenticated.tenantId && item.status === 'active') && authenticated.emailVerified && authenticated.tenantId !== 'bytecrunch') {
       const connection = await enterpriseOidcConnection(repository, authenticated.tenantId);
@@ -404,16 +411,17 @@ export function createApp(repository: Repository): Hono {
       if (connection && allowedDomains.includes(emailDomain)) {
         const roles = ['contract_manager', 'signatory'] as const;
         await repository.grantEntityMembership(account.id, authenticated.tenantId, [...roles], permissionsForEntityRoles(roles));
-        memberships = await repository.listEntityMemberships(account.id);
+        memberships = await reachableMemberships();
       }
     }
-    if (memberships.length === 0 && (config.AUTH_MODE === 'dev' || authenticated.email.toLowerCase() === config.DEV_USER_EMAIL.toLowerCase())) {
+    if (memberships.length === 0 && authenticated.platformIdentity && (config.AUTH_MODE === 'dev' || authenticated.emailVerified && authenticated.email.toLowerCase() === config.DEV_USER_EMAIL.toLowerCase())) {
       let defaultEntity = await repository.getCustomerEntity(authenticated.tenantId);
       defaultEntity ??= await repository.createCustomerEntity({ id: authenticated.tenantId, slug: authenticated.tenantId, legalName: config.TENANT_LEGAL_NAME, businessAddress: config.TENANT_BUSINESS_ADDRESS || null, registrationNumber: null, jurisdiction: null });
       await repository.grantEntityMembership(account.id, defaultEntity.id, ['administrator'], permissionsForEntityRoles(['administrator']));
-      memberships = await repository.listEntityMemberships(account.id);
+      memberships = await reachableMemberships();
     }
     if (memberships.length === 0 && context.req.path === '/v1/me') return next();
+    if (!authenticated.platformIdentity && context.req.path === '/v1/entities' && context.req.method === 'POST') return context.json({ error: 'company_sso_scope', message: 'Your company sign-in only works inside your company. Sign in without company SSO to create another one.' }, 403);
     if (memberships.length === 0 && context.req.path === '/v1/entities' && context.req.method === 'POST') {
       if (!authenticated.emailVerified) return context.json({ error: 'verified_email_required', message: 'Verify your email with the identity provider before creating a customer entity.' }, 403);
       return next();
@@ -439,8 +447,9 @@ export function createApp(repository: Repository): Hono {
     return next();
   });
 
-  registerEntityRoutes(app, repository, { now: isoNow, personalInbox: (accountId, email, accessOnly) => buildPersonalInbox(repository, accountId, email, accessOnly), publicInvitation: publicEntityMemberInvitation, assertAnotherAdministrator: (membership) => assertAnotherAdministrator(repository, membership) });
+  registerEntityRoutes(app, repository, { now: isoNow, personalInbox: async (user) => (await buildPersonalInbox(repository, user.id, user.email, false)).filter((item) => sessionCanReachEntity(user, item.tenantId)), publicInvitation: publicEntityMemberInvitation, assertAnotherAdministrator: (membership) => assertAnotherAdministrator(repository, membership) });
   registerPluginRoutes(app, repository);
+  registerInstallationRoutes(app, repository);
 
   app.post('/public/invitations/exchange', async (context) => {
     const body = await context.req.json() as { token?: unknown };
@@ -469,7 +478,6 @@ export function createApp(repository: Repository): Hono {
     await repository.createAgreementAccess(access);
     invitation.status = 'accepted'; invitation.acceptedAt = isoNow(); invitation.acceptedByAccountId = account.id; await repository.saveInvitation(invitation);
     await setExternalSession(context, { invitationId: invitation.id, agreementId: invitation.agreementId, participantId: invitation.participantId, tenantId: invitation.tenantId, accountId: account.id, authenticationMethod: 'invitation' });
-    await setRecipientSession(context, { accountId: account.id, email: account.email, authenticationMethod: 'invitation' });
     return context.json({ accepted: true });
   });
 
@@ -921,7 +929,8 @@ async function createAndSendInvitation(repository: Repository, agreement: Agreem
   if (participant.status === 'not_invited' || participant.status === 'invited') participant.status = 'invited'; agreement.updatedAt = isoNow(); await emitAgreementEvent(repository, 'agreement.sent_for_review', agreement);
   const invitationUrl = `${config.WEB_URL}/invite?token=${encodeURIComponent(token)}`;
   await sendInvitationEmail({ email: participant.email, name: participant.name, agreementTitle: agreement.title, inviterName, invitationUrl });
-  return { ...publicInvitation(invitation), invitationUrl };
+  // The link is a signing credential for this participant, so only the email carries it.
+  return publicInvitation(invitation);
 }
 
 async function issueAccessChallenge(repository: Repository, access: import('@bytecrunch/contracts-domain').AgreementAccess, email: string, name: string, agreementTitle: string) {
