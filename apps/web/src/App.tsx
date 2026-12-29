@@ -33,6 +33,7 @@ import {
   Mail,
   Plus,
   Save,
+  Server,
   Settings,
   Trash2,
   ShieldCheck,
@@ -66,6 +67,8 @@ import {
   type Integration,
 } from "./api";
 import ExternalPortal from "./ExternalPortal";
+import { useInstallation } from "./installation";
+import { InstallationSettings } from "./InstallationSettings";
 import {
   DirectContractEditor,
   DocumentCommentCard,
@@ -91,7 +94,7 @@ import {
 } from "./components";
 
 type View =
-  "dashboard" | "my-work" | "agreements" | "templates" | "members" | "settings";
+  "dashboard" | "my-work" | "agreements" | "templates" | "members" | "settings" | "installation";
 
 function App() {
   if (window.location.pathname === "/invite") return <ExternalPortal />;
@@ -336,6 +339,18 @@ function AdminApp() {
           >
             Settings
           </NavButton>
+          {user?.installationOwner && (
+            <NavButton
+              icon={<Server />}
+              active={view === "installation"}
+              onClick={() => {
+                setView("installation");
+                setSelected(undefined);
+              }}
+            >
+              Installation
+            </NavButton>
+          )}
         </nav>
         <div className="sidebar-foot">
           <div className="environment">
@@ -497,6 +512,16 @@ function AdminApp() {
         {view === "members" && user && (
           <MemberSettings user={user} onError={setError} />
         )}
+        {view === "installation" && user?.installationOwner && (
+          <InstallationSettings
+            currentEmail={user.email}
+            onOwnershipLost={() => {
+              setView("dashboard");
+              void refresh();
+            }}
+            onError={setError}
+          />
+        )}
         {view === "settings" && activeMembership && (
           <IntegrationSettings
             entity={activeMembership.entity}
@@ -621,12 +646,13 @@ function NavButton({
 }
 
 function SignIn({ error }: { error?: string }) {
+  const { productName } = useInstallation();
   const [companySlug, setCompanySlug] = useState('');
   return (
     <main className="signin">
       <div className="bc-bytewave" />
       <section>
-        <img src={logo} alt="Bytecrunch" />
+        <img src={logo} alt={productName} />
         <span className="bc-eyebrow">// AGREEMENT INFRASTRUCTURE</span>
         <h1>Contracts move faster when the workflow is clear.</h1>
         <p>
@@ -696,6 +722,7 @@ function PersonalWork({
 }
 
 function RecipientInboxPage() {
+  const { productName } = useInstallation();
   const [items, setItems] = useState<RecipientInboxItem[]>();
   const [passkeys, setPasskeys] = useState<Passkey[]>([]);
   const [email, setEmail] = useState("");
@@ -851,8 +878,7 @@ function RecipientInboxPage() {
       <header>
         <div>
           <img src={logo} alt="" />
-          <strong>BYTECRUNCH</strong>
-          <span>CONTRACTS</span>
+          <strong>{productName}</strong>
         </div>
         {items && (
           <div className="recipient-account-actions">
@@ -1075,6 +1101,7 @@ function CustomerEntityOnboarding({
   user: User;
   onCreated: (entityId: string) => void;
 }) {
+  const { productName } = useInstallation();
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [entity, setEntity] = useState<CustomerEntity>();
   const [legalName, setLegalName] = useState("");
@@ -1121,15 +1148,14 @@ function CustomerEntityOnboarding({
   return (
     <main className="entity-onboarding">
       <section className="entity-onboarding-intro">
-        <img src={logo} alt="Bytecrunch" />
+        <img src={logo} alt={productName} />
         <span className="bc-eyebrow bc-text-orange">
           // WELCOME, {user.name.toUpperCase()}
         </span>
         <h1>Who are you acting for?</h1>
         <p>
           Create the first customer entity you represent. This becomes an
-          independent tenant and contracting context—not a ByteCrunch subsidiary
-          or shared parent workspace.
+          independent workspace with its own agreements, people, and branding.
         </p>
         <ol className="onboarding-steps"><li className={step >= 1 ? 'active' : ''}>Company</li><li className={step >= 2 ? 'active' : ''}>Brand</li><li className={step >= 3 ? 'active' : ''}>Integrations</li></ol>
       </section>
@@ -3571,7 +3597,7 @@ function PluginManager({ entity, canManage, onError, onboarding = false, onConti
   const test = async (key: PluginManifest['key']) => { setBusy(`test-${key}`); try { const result = await api.testPlugin(key); setInstallations((items) => [...items.filter((item) => item.pluginKey !== key), result]); onChanged?.(); } catch (cause) { onError(cause instanceof Error ? cause.message : 'Could not test integration.'); } finally { setBusy(undefined); } };
   const remove = async (key: PluginManifest['key']) => { if (!window.confirm('Disconnect this integration and remove its stored credentials?')) return; setBusy(`remove-${key}`); try { await api.removePlugin(key); setInstallations((items) => items.filter((item) => item.pluginKey !== key)); onChanged?.(); } catch (cause) { onError(cause instanceof Error ? cause.message : 'Could not disconnect integration.'); } finally { setBusy(undefined); } };
   return <section id="identity-connections" className={`plugin-manager ${onboarding ? 'onboarding' : ''}`}>
-    <div className="plugin-manager-heading"><div><span className="bc-eyebrow bc-text-blue">// AVAILABLE INTEGRATIONS</span><h2>{onboarding ? 'Connect the tools your company uses.' : 'Installed per entity.'}</h2><p>ByteCrunch operators make trusted plugins available. Entity administrators control their configuration and credentials.</p></div>{onContinue && <button className="button button-accent" onClick={onContinue}>Finish setup <ArrowRight /></button>}</div>
+    <div className="plugin-manager-heading"><div><span className="bc-eyebrow bc-text-blue">// AVAILABLE INTEGRATIONS</span><h2>{onboarding ? 'Connect the tools your company uses.' : 'Installed per entity.'}</h2><p>The operators of this installation make trusted plugins available. Entity administrators control their configuration and credentials.</p></div>{onContinue && <button className="button button-accent" onClick={onContinue}>Finish setup <ArrowRight /></button>}</div>
     <div className="plugin-catalog">{catalog.map((manifest) => { const installation = installationFor(manifest.key); return <article key={manifest.key} className="plugin-card"><div className="plugin-icon">{manifest.key === 'google-drive' ? <Cloud /> : <ShieldCheck />}</div><span className={`plugin-status ${installation?.status ?? 'available'}`}>{installation?.status ?? 'available'}</span><h3>{manifest.name}</h3><p>{manifest.description}</p>{manifest.key === 'enterprise-oidc' && installation && <code>{api.entitySsoUrl(entity.slug)}</code>}<div className="plugin-actions"><button disabled={!canManage || Boolean(busy)} className="button button-secondary button-small" onClick={() => open(manifest)}>{installation ? 'Configure' : 'Set up'}</button>{installation && <button disabled={Boolean(busy)} className="button button-secondary button-small" onClick={() => void test(manifest.key)}>{busy === `test-${manifest.key}` ? <><BusyMark /> Testing…</> : 'Test connection'}</button>}{installation && <button disabled={Boolean(busy)} className="icon-button" aria-label={`Disconnect ${manifest.name}`} onClick={() => void remove(manifest.key)}>{busy === `remove-${manifest.key}` ? <BusyMark /> : <Trash2 />}</button>}</div>{installation?.lastError && <small className="plugin-error">{installation.lastError}</small>}</article>; })}</div>
     {editing && <Dialog labelledBy="plugin-config-heading" onClose={() => setEditing(undefined)} busy={Boolean(busy)}><header><div><span className="bc-eyebrow bc-text-orange">// {editing.capability.replaceAll('_', ' ')}</span><h2 id="plugin-config-heading">Configure {editing.name}</h2></div><IconButton label="Close integration form" onClick={() => setEditing(undefined)}><X /></IconButton></header><form onSubmit={(event) => void savePlugin(event)}>{editing.key === 'enterprise-oidc' && <div className="inline-note"><strong>Callback URL</strong><code>{new URL('/auth/entity-callback', api.entitySsoUrl(entity.slug)).toString()}</code></div>}{editing.key === 'participant-oidc' && <div className="inline-note"><strong>Callback URL</strong><code>{api.participantOidcCallbackUrl()}</code><span>Register this as an authorization-code callback in the participant identity provider.</span></div>}{editing.fields.map((field) => <label key={field.key}>{field.label}{field.kind === 'textarea' ? <textarea required={field.required && !(field.secret && installationFor(editing.key)?.configuredSecretFields.includes(field.key))} rows={7} value={values[field.key] ?? ''} placeholder={field.secret && installationFor(editing.key) ? 'Configured — leave blank to keep it' : ''} onChange={(event) => setValues((current) => ({ ...current, [field.key]: event.target.value }))} /> : <input required={field.required && !(field.secret && installationFor(editing.key)?.configuredSecretFields.includes(field.key))} type={field.kind === 'password' ? 'password' : field.kind === 'email' ? 'email' : field.kind === 'url' ? 'url' : 'text'} value={values[field.key] ?? ''} placeholder={field.secret && installationFor(editing.key) ? 'Configured — leave blank to keep it' : ''} onChange={(event) => setValues((current) => ({ ...current, [field.key]: event.target.value }))} />}<small>{field.help}</small></label>)}<footer><button type="button" className="button button-secondary" onClick={() => setEditing(undefined)}>Cancel</button><button className="button button-accent" disabled={Boolean(busy)}>{busy ? <><BusyMark /> Saving…</> : <><Save /> Save and enable</>}</button></footer></form></Dialog>}
   </section>;

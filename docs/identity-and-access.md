@@ -81,6 +81,14 @@ This direct federation avoids a user-visible account-linking ceremony when the s
 
 Initial role bundles are administrator, template manager, contract manager, signatory, and viewer. Runtime permissions are explicit: entity/member management, template read/write, agreement read/write, and agreement signing. Entity-scoped route families enforce these membership permissions, and administrators can invite members and assign multiple bundles. A staff signature additionally requires the requested participant to be the agreement creator and to be linked to the authenticated account; entity-level signing permission cannot be used to sign as another participant. Custom roles, invitation revoke/resend controls, recent-authentication policy, and broader resource-level authorization coverage remain future milestones.
 
+## Installation owners
+
+Installation owners manage settings that apply to every company on the deployment, such as the product name. The role is separate from company administrator and grants no access to any company's agreements.
+
+Name the first owners in `INSTALLATION_OWNER_EMAILS` (comma-separated). They can add more owners under **Installation** in the app. Owners named on the server cannot be removed in the app, so the variable is also the recovery path if every other owner has left. Every change is stored with the person who made it.
+
+Owner access requires a verified email from the deployment's own identity provider. Company SSO sessions never receive it, because company administrators control that provider's issuer and keys. Sessions created before this feature was deployed must sign in again.
+
 ## Signing assurance
 
 Signing must bind explicit intent and claimed capacity to an immutable document hash. Production evidence should record the signer account and participant, customer entity and party snapshot, authentication method and age, consent text, UTC time, document hash, and relevant audit events. Any document change invalidates attached signatures.

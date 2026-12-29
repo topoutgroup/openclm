@@ -129,6 +129,17 @@ paths:
                 anyOf:
                   - $ref: '#/components/schemas/EntityMemberInvitationPreview'
                   - $ref: '#/components/schemas/ErrorResponse'
+  /public/installation:
+    get:
+      operationId: ExternalParticipantOperations_installation
+      parameters: []
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InstallationSettings'
   /public/integration-sessions/exchange:
     post:
       operationId: ExternalParticipantOperations_exchangeIntegration
@@ -1726,6 +1737,107 @@ paths:
             - templates:read
             - templates:write
             - webhooks:manage
+  /v1/installation:
+    get:
+      operationId: InstallationOperations_get
+      parameters: []
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/Installation'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+  /v1/installation/owners:
+    post:
+      operationId: InstallationOperations_addOwner
+      parameters: []
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '201':
+          description: The request has succeeded and a new resource has been created as a result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Installation'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AddInstallationOwner'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+  /v1/installation/owners/{email}:
+    delete:
+      operationId: InstallationOperations_removeOwner
+      parameters:
+        - name: email
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/Installation'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+  /v1/installation/settings:
+    put:
+      operationId: InstallationOperations_updateSettings
+      parameters: []
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/Installation'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InstallationSettings'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
   /v1/integrations:
     get:
       operationId: IntegrationOperations_list
@@ -2273,6 +2385,13 @@ components:
         createdAt:
           type: string
           format: date-time
+    AddInstallationOwner:
+      type: object
+      required:
+        - email
+      properties:
+        email:
+          type: string
     Agreement:
       type: object
       required:
@@ -2828,6 +2947,7 @@ components:
         - activeEntityId
         - entities
         - scopes
+        - installationOwner
       properties:
         id:
           type: string
@@ -2847,6 +2967,9 @@ components:
           type: array
           items:
             type: string
+        installationOwner:
+          type: boolean
+          description: Whether this account may manage installation settings.
     CustomerEntity:
       type: object
       required:
@@ -3295,6 +3418,104 @@ components:
           enum:
             - memory
             - postgres
+    Installation:
+      type: object
+      required:
+        - settings
+        - owners
+        - history
+      properties:
+        settings:
+          $ref: '#/components/schemas/InstallationSettings'
+        owners:
+          type: array
+          items:
+            $ref: '#/components/schemas/InstallationOwner'
+        history:
+          type: array
+          items:
+            $ref: '#/components/schemas/InstallationAuditEvent'
+    InstallationAuditEvent:
+      type: object
+      required:
+        - id
+        - type
+        - actorAccountId
+        - actorEmail
+        - changes
+        - createdAt
+      properties:
+        id:
+          type: string
+        type:
+          type: string
+          enum:
+            - settings.updated
+            - owner.added
+            - owner.removed
+        actorAccountId:
+          type: string
+        actorEmail:
+          type: string
+        changes:
+          type: array
+          items:
+            $ref: '#/components/schemas/InstallationChange'
+        createdAt:
+          type: string
+          format: date-time
+    InstallationChange:
+      type: object
+      required:
+        - field
+        - before
+        - after
+      properties:
+        field:
+          type: string
+        before:
+          anyOf:
+            - type: string
+            - type: 'null'
+        after:
+          anyOf:
+            - type: string
+            - type: 'null'
+    InstallationOwner:
+      type: object
+      required:
+        - email
+        - source
+        - addedBy
+        - addedAt
+      properties:
+        email:
+          type: string
+        source:
+          type: string
+          enum:
+            - server
+            - app
+          description: Owners set on the server cannot be removed through the API.
+        addedBy:
+          anyOf:
+            - type: string
+            - type: 'null'
+        addedAt:
+          anyOf:
+            - type: string
+              format: date-time
+            - type: 'null'
+    InstallationSettings:
+      type: object
+      required:
+        - productName
+      properties:
+        productName:
+          type: string
+          minLength: 1
+          maxLength: 60
+          description: Shown wherever a company has not set its own name.
     Integration:
       type: object
       required:

@@ -13,6 +13,7 @@ import {
 } from "@bytecrunch/contracts-domain";
 import { currentUser } from "../auth.js";
 import { config } from "../config.js";
+import { isInstallationOwner } from "../installation.js";
 import { sendMemberInvitationEmail } from "../email.js";
 import {
   createInvitationToken,
@@ -62,6 +63,10 @@ export function registerEntityRoutes(
         : (entities[0]?.entityId ?? null),
       entities,
       scopes: user.scopes,
+      installationOwner: isInstallationOwner(
+        user,
+        await repository.getInstallation(),
+      ),
     });
   });
   app.get("/v1/my-work", async (context) => {

@@ -53,6 +53,10 @@ import {
   type AgreementAuditEvent,
   type AgreementArtifact,
   type SignatureEvidence,
+  InstallationAuditEventSchema,
+  InstallationRecordSchema,
+  type InstallationAuditEvent,
+  type InstallationRecord,
 } from '@bytecrunch/contracts-domain';
 
 export interface WebhookEndpoint {
@@ -71,6 +75,10 @@ type CreateCustomerEntityInput = Omit<CustomerEntity, 'id' | 'createdAt' | 'bran
   id?: string;
   branding?: CustomerEntity['branding'];
 };
+
+// Receives the latest stored record and returns the next one with its audit
+// event, or undefined when nothing changed. Both are stored together.
+export type InstallationChange = (current: InstallationRecord) => { record: InstallationRecord; event: InstallationAuditEvent } | undefined;
 
 export interface Repository {
   readonly kind: 'memory' | 'postgres';
@@ -137,6 +145,9 @@ export interface Repository {
   findCustomerEntityBySlug(slug: string): Promise<CustomerEntity | undefined>;
   createCustomerEntity(input: CreateCustomerEntityInput): Promise<CustomerEntity>;
   saveCustomerEntity(entity: CustomerEntity): Promise<void>;
+  getInstallation(): Promise<InstallationRecord>;
+  changeInstallation(change: InstallationChange): Promise<InstallationRecord>;
+  listInstallationAuditEvents(limit: number): Promise<InstallationAuditEvent[]>;
   listEntityMemberships(accountId: string): Promise<EntityMembership[]>;
   grantEntityMembership(accountId: string, entityId: string, roles: EntityMembership['roles'], permissions: EntityMembership['permissions']): Promise<EntityMembership>;
   createAgreementAccess(access: AgreementAccess): Promise<void>;
@@ -199,6 +210,8 @@ export class MemoryRepository implements Repository {
   protected authIdentities: AuthIdentity[] = [];
   protected customerEntities: CustomerEntity[] = [];
   protected entityMemberships: EntityMembership[] = [];
+  protected installation: InstallationRecord = InstallationRecordSchema.parse({});
+  protected installationAuditEvents: InstallationAuditEvent[] = [];
   protected agreementAccess: AgreementAccess[] = [];
   protected accessChallenges: AccessChallenge[] = [];
   protected entityMemberInvitations: EntityMemberInvitation[] = [];
@@ -444,6 +457,13 @@ export class MemoryRepository implements Repository {
     if (index < 0) throw new Error('Customer entity not found.');
     this.customerEntities[index] = value;
   }
+  async getInstallation() { return structuredClone(this.installation); }
+  async changeInstallation(change: InstallationChange) {
+    const next = change(structuredClone(this.installation));
+    if (next) { const event = InstallationAuditEventSchema.parse(next.event); this.installation = InstallationRecordSchema.parse(next.record); this.installationAuditEvents.push(event); }
+    return structuredClone(this.installation);
+  }
+  async listInstallationAuditEvents(limit: number) { return this.installationAuditEvents.slice(-limit).reverse().map((item) => structuredClone(item)); }
   async listEntityMemberships(accountId: string) { return this.entityMemberships.filter((item) => item.accountId === accountId).map((item) => structuredClone(item)); }
   async grantEntityMembership(accountId: string, entityId: string, roles: EntityMembership['roles'], permissions: EntityMembership['permissions']) {
     const existing = this.entityMemberships.find((item) => item.accountId === accountId && item.entityId === entityId);
@@ -556,6 +576,8 @@ export class PostgresRepository extends MemoryRepository {
       CREATE TABLE IF NOT EXISTS passkey_credentials (id text PRIMARY KEY, account_id text NOT NULL, payload jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
       CREATE INDEX IF NOT EXISTS passkey_credentials_account_idx ON passkey_credentials (account_id);
       CREATE TABLE IF NOT EXISTS passkey_challenges (id text PRIMARY KEY, payload jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
+      CREATE TABLE IF NOT EXISTS installation (id text PRIMARY KEY, payload jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT now());
+      CREATE TABLE IF NOT EXISTS installation_audit_events (id text PRIMARY KEY, payload jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
       CREATE TABLE IF NOT EXISTS rate_limits (key text PRIMARY KEY, count integer NOT NULL, reset_at timestamptz NOT NULL);
       CREATE INDEX IF NOT EXISTS rate_limits_expiry_idx ON rate_limits (reset_at);
     `);
@@ -829,6 +851,22 @@ export class PostgresRepository extends MemoryRepository {
   override async findCustomerEntityBySlug(slug: string) { const result = await this.pool.query('SELECT payload FROM customer_entities WHERE slug=$1', [slug]); return result.rows[0] ? CustomerEntitySchema.parse(result.rows[0].payload) : undefined; }
   override async createCustomerEntity(input: CreateCustomerEntityInput) { const entity = CustomerEntitySchema.parse({ ...input, id: input.id ?? `org_${randomUUID()}`, createdAt: now() }); await this.pool.query('INSERT INTO customer_entities (id,slug,payload) VALUES ($1,$2,$3)', [entity.id, entity.slug, JSON.stringify(entity)]); return entity; }
   override async saveCustomerEntity(entity: CustomerEntity) { const value = CustomerEntitySchema.parse(entity); await this.pool.query('UPDATE customer_entities SET payload=$1 WHERE id=$2', [JSON.stringify(value), value.id]); }
+  override async getInstallation() { const result = await this.pool.query("SELECT payload FROM installation WHERE id='default'"); return InstallationRecordSchema.parse(result.rows[0]?.payload ?? {}); }
+  override async changeInstallation(change: InstallationChange) {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query("INSERT INTO installation (id,payload) VALUES ('default','{}') ON CONFLICT (id) DO NOTHING");
+      const stored = await client.query("SELECT payload FROM installation WHERE id='default' FOR UPDATE");
+      const current = InstallationRecordSchema.parse(stored.rows[0]?.payload ?? {}); const next = change(structuredClone(current));
+      if (!next) { await client.query('ROLLBACK'); return current; }
+      const record = InstallationRecordSchema.parse(next.record); const event = InstallationAuditEventSchema.parse(next.event);
+      await client.query("UPDATE installation SET payload=$1, updated_at=now() WHERE id='default'", [JSON.stringify(record)]);
+      await client.query('INSERT INTO installation_audit_events (id,payload,created_at) VALUES ($1,$2,$3)', [event.id, JSON.stringify(event), event.createdAt]);
+      await client.query('COMMIT'); return record;
+    } catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
+  }
+  override async listInstallationAuditEvents(limit: number) { const result = await this.pool.query('SELECT payload FROM installation_audit_events ORDER BY created_at DESC LIMIT $1', [limit]); return result.rows.map((row) => InstallationAuditEventSchema.parse(row.payload)); }
   override async listEntityMemberships(accountId: string) { const result = await this.pool.query('SELECT payload FROM entity_memberships WHERE account_id=$1', [accountId]); return result.rows.map((row) => EntityMembershipSchema.parse(row.payload)); }
   override async grantEntityMembership(accountId: string, entityId: string, roles: EntityMembership['roles'], permissions: EntityMembership['permissions']) {
     const found = await this.pool.query('SELECT payload FROM entity_memberships WHERE account_id=$1 AND entity_id=$2', [accountId, entityId]); if (found.rows[0]) return EntityMembershipSchema.parse(found.rows[0].payload);

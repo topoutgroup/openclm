@@ -28,6 +28,9 @@ import {
   type CreateSuggestion,
   type SignatureInput,
   type EntityBranding,
+  InstallationViewSchema,
+  PublicInstallationSchema,
+  type InstallationSettings,
 } from "@bytecrunch/contracts-domain";
 
 const API_URL = import.meta.env.VITE_API_URL ?? "http://localhost:3001";
@@ -38,6 +41,7 @@ const UserSchema = z.object({
   activeEntityId: z.string().nullable(),
   entities: z.array(EntityMembershipViewSchema),
   scopes: z.array(z.string()),
+  installationOwner: z.boolean(),
 });
 const ExternalViewSchema = z.object({
   agreement: AgreementSchema,
@@ -178,6 +182,11 @@ export const api = {
   verifyAgreement: (code: string) => request(`/public/verify/${encodeURIComponent(code)}`, PublicVerificationSchema),
   downloadVerifiedAgreement: (code: string) => download(`/public/verify/${encodeURIComponent(code)}/document`),
   me: () => request("/v1/me", UserSchema),
+  publicInstallation: () => request("/public/installation", PublicInstallationSchema),
+  installation: () => request("/v1/installation", InstallationViewSchema),
+  updateInstallationSettings: (settings: InstallationSettings) => request("/v1/installation/settings", InstallationViewSchema, { method: "PUT", body: JSON.stringify(settings) }),
+  addInstallationOwner: (email: string) => request("/v1/installation/owners", InstallationViewSchema, { method: "POST", body: JSON.stringify({ email }) }),
+  removeInstallationOwner: (email: string) => request(`/v1/installation/owners/${encodeURIComponent(email)}`, InstallationViewSchema, { method: "DELETE" }),
   myWork: () => request("/v1/my-work", z.array(RecipientInboxItemSchema)),
   selectEntity: (entityId: string) => {
     localStorage.setItem("bc-contracts-active-entity", entityId);

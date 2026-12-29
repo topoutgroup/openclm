@@ -52,6 +52,7 @@ import { notifyParticipants } from './notifications.js';
 import { registerPlatformRoutes } from './routes/platform.js';
 import { registerEntityRoutes } from './routes/entities.js';
 import { registerPluginRoutes } from './routes/plugins.js';
+import { registerInstallationRoutes, registerPublicInstallationRoute } from './routes/installation.js';
 import { clearRecipientSession, createRecipientLoginCode, currentRecipientSession, recipientSessionMiddleware, setRecipientSession, verifyRecipientLoginCode } from './recipient-auth.js';
 import { ensureCompletionManifest, ensureSigningSnapshot, publicArtifact, readArtifactContent } from './artifacts.js';
 import { artifactStorage } from './artifact-storage.js';
@@ -279,6 +280,7 @@ export function createApp(repository: Repository): Hono {
   app.use('/public/recipient-auth/passkey/verify', rateLimit(repository, { namespace: 'passkey-verify', limit: 30, windowSeconds: 900 }));
   app.use('/public/invitations/exchange', rateLimit(repository, { namespace: 'invitation-exchange', limit: 60, windowSeconds: 900 }));
   app.use('/public/verify/*', rateLimit(repository, { namespace: 'public-verification', limit: 60, windowSeconds: 900 }));
+  registerPublicInstallationRoute(app, repository);
   app.get('/public/verify/:code', async (context) => {
     const agreement = await repository.findAgreementByVerificationCode(context.req.param('code'));
     if (!agreement) return context.json({ error: 'not_found', message: 'No executed agreement matched this verification code.' }, 404);
@@ -364,7 +366,7 @@ export function createApp(repository: Repository): Hono {
     const authenticated = currentUser(context);
     const account = await repository.findOrCreateAccountByIdentity(authenticated.authProvider, authenticated.authIssuer, authenticated.authSubjectId, authenticated.email, authenticated.name);
     context.set('user', { ...authenticated, id: account.id });
-    if (context.req.path === '/v1/entity-member-invitations/accept' || context.req.path === '/v1/my-work') return next();
+    if (context.req.path === '/v1/entity-member-invitations/accept' || context.req.path === '/v1/my-work' || context.req.path === '/v1/installation' || context.req.path.startsWith('/v1/installation/')) return next();
     let memberships = await repository.listEntityMemberships(account.id);
     const bootstrapDomains = config.BOOTSTRAP_MEMBER_EMAIL_DOMAINS.split(',').map((item) => item.trim().toLowerCase()).filter(Boolean);
     const bootstrapAdmins = config.BOOTSTRAP_ADMIN_EMAILS.split(',').map((item) => item.trim().toLowerCase()).filter(Boolean);
@@ -441,6 +443,7 @@ export function createApp(repository: Repository): Hono {
 
   registerEntityRoutes(app, repository, { now: isoNow, personalInbox: (accountId, email, accessOnly) => buildPersonalInbox(repository, accountId, email, accessOnly), publicInvitation: publicEntityMemberInvitation, assertAnotherAdministrator: (membership) => assertAnotherAdministrator(repository, membership) });
   registerPluginRoutes(app, repository);
+  registerInstallationRoutes(app, repository);
 
   app.post('/public/invitations/exchange', async (context) => {
     const body = await context.req.json() as { token?: unknown };

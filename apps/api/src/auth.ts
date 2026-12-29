@@ -14,6 +14,10 @@ export interface AuthUser {
   authSubjectId: string;
   authProvider: 'dev' | 'oidc';
   authIssuer: string;
+  // True only for the deployment's own identity provider. Company SSO is
+  // configured by company administrators, including its issuer and signing keys,
+  // so neither its issuer nor its email claims may grant installation access.
+  platformIdentity: boolean;
   email: string;
   emailVerified: boolean;
   name: string;
@@ -75,6 +79,7 @@ async function readSession(token: string): Promise<AuthUser> {
     authSubjectId: String(payload.sub),
     authProvider: 'oidc',
     authIssuer: String(payload.issuer ?? config.OIDC_ISSUER_URL),
+    platformIdentity: payload.platformIdentity === true,
     email: String(payload.email),
     emailVerified: Boolean(payload.emailVerified),
     name: String(payload.name),
@@ -91,6 +96,7 @@ export function authMiddleware(): MiddlewareHandler {
         authSubjectId: config.DEV_USER_ID,
         authProvider: 'dev',
         authIssuer: 'bytecrunch-local',
+        platformIdentity: true,
         email: config.DEV_USER_EMAIL,
         emailVerified: true,
         name: config.DEV_USER_NAME,
@@ -114,6 +120,7 @@ export function authMiddleware(): MiddlewareHandler {
           authSubjectId: String(payload.sub),
           authProvider: 'oidc',
           authIssuer: config.OIDC_ISSUER_URL,
+          platformIdentity: true,
           email: String(payload.email ?? `${payload.sub}@service.local`),
           emailVerified: Boolean(payload.email_verified),
           name: String(payload.name ?? payload.preferred_username ?? payload.sub),
@@ -251,6 +258,7 @@ export function registerAuthRoutes(app: import('hono').Hono, repository: Reposit
       const session = await new SignJWT({
         email: payload.email,
         emailVerified: Boolean(payload.email_verified),
+        platformIdentity: true,
         name: payload.name ?? payload.preferred_username,
         tenantId: payload.tenant_id ?? 'bytecrunch',
         scopes: ['agreements:read', 'agreements:write', 'templates:write', 'webhooks:manage'],
