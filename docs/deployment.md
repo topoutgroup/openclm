@@ -8,6 +8,14 @@ Deploy the web image and API image behind HTTPS, with PostgreSQL, SMTP, an OIDC 
 
 The application is not coupled to S3. Its agreement layer uses a provider-neutral artifact capability and persists only an opaque storage key plus SHA-256 digest. The built-in `filesystem` adapter works with any durable mounted volume. A later GCS, OCI Object Storage, S3-compatible, or Arweave implementation belongs behind that interface and must define its own immutability, health, retention, and recovery behavior.
 
+### Word documents
+
+Word templates need a [Gotenberg](https://gotenberg.dev) service that converts .docx files to PDF. Run the pinned `gotenberg/gotenberg:8.40.0-libreoffice` image and set `DOCUMENT_CONVERTER_URL` to its address. It parses files that people upload, so put it on a private network that only the API can reach and give it no internet access; the Compose files show this. Without it, text templates keep working and creating an agreement from a Word template fails with a clear message.
+
+The image has a fixed set of fonts. A document that uses another font is shown and signed with a substitute, which can move line and page breaks. Add licensed fonts to a derived image if your templates need them. After you change the image or its fonts, compare a known template before you use it for signing.
+
+The browser editor is [SuperDoc](https://www.superdoc.dev). Its first load is about 9 MB compressed. The bundled `nginx.conf` compresses and caches it; do the same if you serve the web files another way. Usage telemetry is turned off in the code. The `superdoc` package is AGPL-3.0, but its document engine, `@superdoc/docx-engine`, has its own proprietary license. Review both licenses before you distribute this application or offer it to people outside your organization.
+
 ## Staging configuration
 
 Start with [`deploy/staging.env.example`](../deploy/staging.env.example). Put populated secrets in the hosting platform's secret manager, not an environment file in the repository. Staging configuration fails closed unless it has PostgreSQL, OIDC, HTTPS browser endpoints, SMTP, non-default secrets, and non-inline artifact storage.

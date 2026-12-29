@@ -12,6 +12,7 @@ It is designed to work as a standalone product first. Each customer legal entity
 ### Agreements and negotiation
 
 - Entity-owned, immutable template versions with previews, variables, and history
+- Word templates: import a .docx, edit it in the browser with its layout and images intact, and sign a PDF made from that file
 - Multiple counterparties, reviewers, and required signatories
 - Turn-based private review drafts with direct document editing
 - Anchored word-level redlines, counterproposals, comments, threads, and accept/reject decisions
@@ -95,7 +96,7 @@ The stack has no required hosted identity, database, email, font, telemetry, or 
 ## Exercise the main workflow
 
 1. Sign in at http://localhost:3000 with the test user.
-2. Choose the customer entity under **Acting for**. Open **Templates** to create or version an entity-owned agreement template.
+2. Choose the customer entity under **Acting for**. Open **Templates** to import a Word document, or to create or version an entity-owned agreement template.
 3. Create an agreement and add one or more counterparty representatives as reviewers or signatories.
 4. Open the agreement and send its participant invitation.
 5. Find the email in Mailpit and open **Review agreement** in a private browser window.

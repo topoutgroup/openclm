@@ -1,9 +1,10 @@
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import fontkit from '@pdf-lib/fontkit';
-import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from 'pdf-lib';
+import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFString, StandardFonts, rgb, type PDFFont, type PDFPage } from 'pdf-lib';
 import { DOCUMENT_PRESENTATION, formatDocumentDate, type Agreement, type Participant } from '@bytecrunch/contracts-domain';
 import { config } from './config.js';
+import { SIGNATURE_SLOT_HOST } from './docx.js';
 
 const CSS_TO_POINTS = 0.75;
 const PAGE = {
@@ -87,7 +88,7 @@ function participantParty(agreement: Agreement, participant: Participant): strin
   return agreement.parties.find((party) => party.id === participant.partyId)?.entity.legalName ?? 'Legal entity pending';
 }
 
-function orderedSignatories(agreement: Agreement): Participant[] {
+export function orderedSignatories(agreement: Agreement): Participant[] {
   const partyOrder = new Map(agreement.parties.map((party, index) => [party.id, index]));
   return agreement.participants.filter((participant) => participant.role === 'signatory').sort((a, b) => (partyOrder.get(a.partyId ?? '') ?? 999) - (partyOrder.get(b.partyId ?? '') ?? 999));
 }
@@ -158,6 +159,22 @@ async function embedFonts(document: PDFDocument): Promise<Fonts> {
   };
 }
 
+function drawCompletionRecord(document: PDFDocument, fonts: Fonts, pageNumber: number, agreement: Agreement): void {
+  let cursor = appendixPage(document, fonts, pageNumber, agreement);
+  cursor = drawWrapped(document, fonts, cursor, agreement, 'ELECTRONIC COMPLETION RECORD', { size: 16, font: fonts.semibold, leading: 22, gap: 12 });
+  cursor = drawWrapped(document, fonts, cursor, agreement, 'This audit appendix is part of the sealed PDF. It summarizes the electronic signing events; the platform’s detached cryptographic seal covers this page and every preceding contract page.', { color: COLORS.muted, gap: 12 });
+  for (const [label, value] of [['Agreement ID', agreement.id], ['Revision', String(agreement.revision)], ['Executed at', agreement.executedAt ?? ''], ['Document content SHA-256', agreement.contentSha256]]) {
+    cursor = drawWrapped(document, fonts, cursor, agreement, label!, { size: 7, font: fonts.semibold }); cursor = drawWrapped(document, fonts, cursor, agreement, value!, { size: 9, gap: 7 });
+  }
+  cursor = drawWrapped(document, fonts, cursor, agreement, 'SIGNING EVENTS', { size: 11, font: fonts.semibold, gap: 6 });
+  for (const participant of agreement.participants.filter((item) => item.signature)) cursor = drawWrapped(document, fonts, cursor, agreement, `${participant.name} · ${participantParty(agreement, participant)} · ${participant.signature!.signedAt} · authenticated by ${participant.signature!.authenticationMethod}`, { size: 8.5, gap: 5 });
+  if (agreement.verificationCode) {
+    const verificationUrl = new URL(`/verify/${agreement.verificationCode}`, config.WEB_URL).toString();
+    cursor = drawWrapped(document, fonts, cursor, agreement, 'VERIFY THIS DOCUMENT', { size: 11, font: fonts.semibold, gap: 4 }); cursor = drawWrapped(document, fonts, cursor, agreement, verificationUrl, { size: 8.5, color: COLORS.accent, gap: 8 });
+  }
+  drawWrapped(document, fonts, cursor, agreement, 'The platform seal is an organizational seal over the evidence package. It is not represented as the signer’s qualified electronic signature. Certificate-chain trust, revocation and long-term validation status are reported separately.', { size: 8, color: COLORS.muted });
+}
+
 export async function renderAgreementPdf(agreement: Agreement, executed = false, productName = DEFAULT_BRAND): Promise<Uint8Array> {
   const content = cleanContent(agreement.content);
   assertSupportedText(content + agreement.participants.map((participant) => `${participant.name}${participant.title ?? ''}${participant.signature?.typedName ?? ''}`).join(''));
@@ -166,22 +183,72 @@ export async function renderAgreementPdf(agreement: Agreement, executed = false,
   cursor = drawWrapped(document, fonts, cursor, agreement, content, { size: DOCUMENT_PRESENTATION.bodyFontSizePx * CSS_TO_POINTS, leading: DOCUMENT_PRESENTATION.bodyFontSizePx * DOCUMENT_PRESENTATION.lineHeight * CSS_TO_POINTS });
   cursor.y -= DOCUMENT_PRESENTATION.paddingPx * CSS_TO_POINTS;
   cursor = await drawSignatureBlocks(document, fonts, cursor, agreement);
-  if (executed) {
-    cursor = appendixPage(document, fonts, cursor.pageNumber + 1, agreement);
-    cursor = drawWrapped(document, fonts, cursor, agreement, 'ELECTRONIC COMPLETION RECORD', { size: 16, font: fonts.semibold, leading: 22, gap: 12 });
-    cursor = drawWrapped(document, fonts, cursor, agreement, 'This audit appendix is part of the sealed PDF. It summarizes the electronic signing events; the platform’s detached cryptographic seal covers this page and every preceding contract page.', { color: COLORS.muted, gap: 12 });
-    for (const [label, value] of [['Agreement ID', agreement.id], ['Revision', String(agreement.revision)], ['Executed at', agreement.executedAt ?? ''], ['Document content SHA-256', agreement.contentSha256]]) {
-      cursor = drawWrapped(document, fonts, cursor, agreement, label!, { size: 7, font: fonts.semibold }); cursor = drawWrapped(document, fonts, cursor, agreement, value!, { size: 9, gap: 7 });
-    }
-    cursor = drawWrapped(document, fonts, cursor, agreement, 'SIGNING EVENTS', { size: 11, font: fonts.semibold, gap: 6 });
-    for (const participant of agreement.participants.filter((item) => item.signature)) cursor = drawWrapped(document, fonts, cursor, agreement, `${participant.name} · ${participantParty(agreement, participant)} · ${participant.signature!.signedAt} · authenticated by ${participant.signature!.authenticationMethod}`, { size: 8.5, gap: 5 });
-    if (agreement.verificationCode) {
-      const verificationUrl = new URL(`/verify/${agreement.verificationCode}`, config.WEB_URL).toString();
-      cursor = drawWrapped(document, fonts, cursor, agreement, 'VERIFY THIS DOCUMENT', { size: 11, font: fonts.semibold, gap: 4 }); cursor = drawWrapped(document, fonts, cursor, agreement, verificationUrl, { size: 8.5, color: COLORS.accent, gap: 8 });
-    }
-    drawWrapped(document, fonts, cursor, agreement, 'The platform seal is an organizational seal over the evidence package. It is not represented as the signer’s qualified electronic signature. Certificate-chain trust, revocation and long-term validation status are reported separately.', { size: 8, color: COLORS.muted });
-  }
+  if (executed) drawCompletionRecord(document, fonts, cursor.pageNumber + 1, agreement);
   return document.save({ useObjectStreams: false, addDefaultPage: false, updateFieldAppearances: false });
+}
+
+const SLOTS = PDFName.of('ContractSignatureSlots');
+type Slot = { participantId: string; kind: 'signature' | 'date'; page: number; rect: [number, number, number, number] };
+
+/**
+ * Turns the marker links that fillDocx placed into recorded signature positions.
+ * They are kept inside the PDF, so the signed digest covers them.
+ */
+export async function prepareDocumentPdf(bytes: Uint8Array, agreement: Agreement, participantIds: string[], productName = DEFAULT_BRAND): Promise<Uint8Array> {
+  assertSupportedText(agreement.participants.map((participant) => participant.name).join(''));
+  const document = await PDFDocument.load(bytes, { updateMetadata: false }); brands.set(document, pdfSafe(productName)); const slots: Slot[] = [];
+  document.getPages().forEach((page, pageIndex) => {
+    const annotations = page.node.Annots(); if (!annotations) return;
+    for (let index = annotations.size() - 1; index >= 0; index--) {
+      const annotation = annotations.lookupMaybe(index, PDFDict); const uri = annotation?.lookupMaybe(PDFName.of('A'), PDFDict)?.lookup(PDFName.of('URI'));
+      if (!annotation || !(uri instanceof PDFString || uri instanceof PDFHexString)) continue;
+      const match = new RegExp(`^https://${SIGNATURE_SLOT_HOST.replaceAll('.', '\\.')}/(\\d+)/(signature|date)$`).exec(uri.decodeText()); if (!match) continue;
+      annotations.remove(index);
+      const participantId = participantIds[Number(match[1])]; const { x, y, width, height } = annotation.lookup(PDFName.of('Rect'), PDFArray).asRectangle();
+      if (participantId) slots.push({ participantId, kind: match[2] as Slot['kind'], page: pageIndex, rect: [x, y, width, height] });
+    }
+  });
+  if (participantIds.some((id) => !slots.some((slot) => slot.participantId === id && slot.kind === 'signature'))) throw new Error('The signature area could not be placed in this Word document.');
+  document.catalog.set(SLOTS, document.context.obj(slots.map((slot) => ({ Participant: PDFHexString.fromText(slot.participantId), Kind: PDFName.of(slot.kind), Page: slot.page, Rect: [slot.rect[0], slot.rect[1], slot.rect[0] + slot.rect[2], slot.rect[1] + slot.rect[3]] }))));
+  deterministicMetadata(document, agreement, false);
+  return document.save({ useObjectStreams: false, addDefaultPage: false, updateFieldAppearances: false });
+}
+
+function readSlots(document: PDFDocument): Slot[] {
+  return document.catalog.lookup(SLOTS, PDFArray).asArray().map((item) => {
+    const slot = item as PDFDict; const { x, y, width, height } = slot.lookup(PDFName.of('Rect'), PDFArray).asRectangle();
+    return { participantId: slot.lookup(PDFName.of('Participant'), PDFHexString).decodeText(), kind: slot.lookup(PDFName.of('Kind'), PDFName).decodeText() as Slot['kind'], page: slot.lookup(PDFName.of('Page'), PDFNumber).asNumber(), rect: [x, y, width, height] };
+  });
+}
+
+/** Stamps signatures onto the exact PDF that was signed, then adds the completion record. */
+export async function renderExecutedDocumentPdf(signingPdf: Uint8Array, agreement: Agreement, productName = DEFAULT_BRAND): Promise<Uint8Array> {
+  assertSupportedText(agreement.participants.map((participant) => `${participant.name}${participant.title ?? ''}${participant.signature?.typedName ?? ''}`).join(''));
+  const document = await PDFDocument.load(signingPdf, { updateMetadata: false }); brands.set(document, pdfSafe(productName)); const fonts = await embedFonts(document); const slots = readSlots(document);
+  const signers = orderedSignatories(agreement);
+  for (const participant of signers.filter((item) => item.signature)) {
+    for (const slot of slots.filter((item) => item.participantId === participant.id)) {
+      const page = document.getPage(slot.page); const [x, y, width, height] = slot.rect;
+      if (slot.kind === 'date') { page.drawText(formatDocumentDate(participant.signature!.signedAt), { x, y: y + 2.5, size: 9, font: fonts.regular, color: COLORS.ink }); continue; }
+      await drawSignatureMark(document, fonts, page, participant, x, y + 2, width, height - 2);
+    }
+  }
+  // Someone nominated after the document was frozen has no place in it, so their block goes on its own page.
+  const unplaced = signers.filter((participant) => participant.signature && !slots.some((slot) => slot.participantId === participant.id));
+  if (unplaced.length) await drawSignatureBlocks(document, fonts, contractPage(document, document.getPageCount() + 1), { ...agreement, participants: unplaced });
+  drawCompletionRecord(document, fonts, document.getPageCount() + 1, agreement); deterministicMetadata(document, agreement, true);
+  return document.save({ useObjectStreams: false, addDefaultPage: false, updateFieldAppearances: false });
+}
+
+async function drawSignatureMark(document: PDFDocument, fonts: Fonts, page: PDFPage, participant: Participant, x: number, y: number, width: number, height: number): Promise<void> {
+  const signature = participant.signature!; const encoded = signature.method === 'drawn' ? signature.imageDataUrl?.split(',')[1] : undefined;
+  if (encoded) {
+    try { const png = await document.embedPng(Buffer.from(encoded, 'base64')); page.drawImage(png, { x, y, ...png.scaleToFit(width, Math.max(height, 24)) }); return; }
+    catch { /* An unreadable drawing falls back to the typed name. */ }
+  }
+  // On a text-sized signature line the mark may rise above the line, as it would on paper.
+  const size = Math.min(24, height * 1.5, 24 * width / fonts.italic.widthOfTextAtSize(signature.typedName, 24));
+  page.drawText(signature.typedName, { x, y: y + height * 0.25, size, font: fonts.italic, color: COLORS.signature });
 }
 
 export async function renderCompletionCertificatePdf(agreement: Agreement, executedPdfSha256: string, sealSummary: string, productName = DEFAULT_BRAND): Promise<Uint8Array> {

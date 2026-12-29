@@ -28,7 +28,7 @@ import {
   SignatureEvidenceSchema,
   type Agreement,
   type CreateAgreement,
-  type CreateTemplate,
+  type WordDocument,
   type Template,
   type Invitation,
   type Person,
@@ -57,6 +57,8 @@ import {
   InstallationRecordSchema,
   type InstallationAuditEvent,
   type InstallationRecord,
+  customFieldsIn,
+  type AgreementFields,
 } from '@bytecrunch/contracts-domain';
 
 export interface WebhookEndpoint {
@@ -65,6 +67,14 @@ export interface WebhookEndpoint {
   url: string;
   events: string[];
   createdAt: string;
+}
+
+export type NewTemplate = Pick<Template, 'key' | 'name' | 'content'> & { description?: string | undefined; document?: WordDocument | null };
+
+export interface StoredDocument {
+  sha256: string;
+  storageKey: string | null;
+  contentBase64: string | null;
 }
 
 export interface DeliveryQueueStats {
@@ -86,7 +96,9 @@ export interface Repository {
   healthCheck(): Promise<boolean>;
   consumeRateLimit(key: string, limit: number, windowSeconds: number): Promise<{ allowed: boolean; remaining: number; resetAt: string }>;
   listTemplates(tenantId: string): Promise<Template[]>;
-  createTemplate(tenantId: string, input: CreateTemplate): Promise<Template>;
+  createTemplate(tenantId: string, input: NewTemplate): Promise<Template>;
+  saveDocument(tenantId: string, document: StoredDocument): Promise<void>;
+  getDocument(tenantId: string, sha256: string): Promise<StoredDocument | undefined>;
   listAgreements(tenantId: string): Promise<Agreement[]>;
   getAgreement(tenantId: string, id: string): Promise<Agreement | undefined>;
   findAgreementByVerificationCode(code: string): Promise<Agreement | undefined>;
@@ -181,6 +193,14 @@ export interface Repository {
 
 function now(): string { return new Date().toISOString(); }
 export function hashContent(content: string): string { return createHash('sha256').update(content).digest('hex'); }
+// Word agreements also bind the exact source file, so a formatting-only edit changes the digest.
+export function hashAgreementContent(value: { content: string; document?: { sha256: string } | null }): string { return hashContent(value.document ? `${value.document.sha256}\n${value.content}` : value.content); }
+/** Drops empty values, and refuses names the document does not have so that a typo is noticed. */
+export function knownFields(text: string, fields: AgreementFields): AgreementFields {
+  const known = new Set(customFieldsIn(text).map(({ key }) => key)); const unknown = Object.keys(fields).filter((key) => !known.has(key));
+  if (unknown.length) throw new Error(`This document has no field named ${unknown.join(', ')}.`);
+  return Object.fromEntries(Object.entries(fields).filter(([, value]) => value.trim()));
+}
 function assertSigningWriteIsCurrent(stored: Agreement, incoming: Agreement): void {
   if (stored.revision !== incoming.revision || stored.contentSha256 !== incoming.contentSha256 || stored.signingEnvelope?.id !== incoming.signingEnvelope?.id) throw new Error('The signing revision changed. Refresh the agreement before signing.');
   for (const storedParticipant of stored.participants.filter((item) => item.signature)) {
@@ -192,6 +212,7 @@ function assertSigningWriteIsCurrent(stored: Agreement, incoming: Agreement): vo
 export class MemoryRepository implements Repository {
   readonly kind: 'memory' | 'postgres' = 'memory';
   protected templates: Template[] = [];
+  protected documents = new Map<string, StoredDocument>();
   protected agreements: Agreement[] = [];
   protected webhooks: WebhookEndpoint[] = [];
   protected webhookDeliveries: WebhookDelivery[] = [];
@@ -244,12 +265,15 @@ export class MemoryRepository implements Repository {
     return this.templates.filter((template) => template.id.startsWith(`${tenantId}:`)).map((template) => structuredClone(template));
   }
 
-  async createTemplate(tenantId: string, input: CreateTemplate): Promise<Template> {
+  async createTemplate(tenantId: string, input: NewTemplate): Promise<Template> {
     const version = Math.max(0, ...this.templates.filter((item) => item.id.startsWith(`${tenantId}:`) && item.key === input.key).map((item) => item.version)) + 1;
     const template = TemplateSchema.parse({ ...input, description: input.description ?? '', id: `${tenantId}:${randomUUID()}`, version, createdAt: now() });
     this.templates.push(template);
     return structuredClone(template);
   }
+
+  async saveDocument(tenantId: string, document: StoredDocument): Promise<void> { this.documents.set(`${tenantId}:${document.sha256}`, structuredClone(document)); }
+  async getDocument(tenantId: string, sha256: string): Promise<StoredDocument | undefined> { return structuredClone(this.documents.get(`${tenantId}:${sha256}`)); }
 
   async listAgreements(tenantId: string): Promise<Agreement[]> {
     return this.agreements.filter((agreement) => agreement.tenantId === tenantId).map((agreement) => structuredClone(agreement));
@@ -294,7 +318,7 @@ export class MemoryRepository implements Repository {
     const agreement = AgreementSchema.parse({
       id: `agr_${randomUUID()}`, tenantId, externalId: input.externalId ?? null, title: input.title,
       templateKey: template.key, templateVersion: template.version, status: 'draft', revision: 1,
-      content: template.content, contentSha256: hashContent(template.content), metadata: input.metadata,
+      content: template.content, contentSha256: hashAgreementContent(template), document: template.document ? { ...template.document, text: template.content } : null, metadata: input.metadata, fields: knownFields(template.content, input.fields),
       participants: await Promise.all(allParticipants.map(async ({ participant, partyId }) => {
         const person = await this.findPersonByEmail(tenantId, participant.email) ?? await this.createPerson(tenantId, participant.email, participant.name ?? participant.email.split('@')[0]!);
         return {
@@ -531,6 +555,10 @@ export class PostgresRepository extends MemoryRepository {
         version integer NOT NULL, payload jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now(),
         UNIQUE (tenant_id, template_key, version)
       );
+      CREATE TABLE IF NOT EXISTS documents (
+        tenant_id text NOT NULL, sha256 text NOT NULL, payload jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now(),
+        PRIMARY KEY (tenant_id, sha256)
+      );
       CREATE TABLE IF NOT EXISTS agreements (
         id text PRIMARY KEY, tenant_id text NOT NULL, payload jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT now()
       );
@@ -646,11 +674,20 @@ export class PostgresRepository extends MemoryRepository {
     return result.rows.map((row) => TemplateSchema.parse(row.payload));
   }
 
-  override async createTemplate(tenantId: string, input: CreateTemplate): Promise<Template> {
+  override async createTemplate(tenantId: string, input: NewTemplate): Promise<Template> {
     const result = await this.pool.query('SELECT coalesce(max(version), 0)::int + 1 AS version FROM templates WHERE tenant_id = $1 AND template_key = $2', [tenantId, input.key]);
     const template = TemplateSchema.parse({ ...input, description: input.description ?? '', id: `${tenantId}:${randomUUID()}`, version: result.rows[0].version, createdAt: now() });
     await this.pool.query('INSERT INTO templates (id, tenant_id, template_key, version, payload) VALUES ($1, $2, $3, $4, $5)', [template.id, tenantId, template.key, template.version, JSON.stringify(template)]);
     return template;
+  }
+
+  override async saveDocument(tenantId: string, document: StoredDocument): Promise<void> {
+    await this.pool.query('INSERT INTO documents (tenant_id, sha256, payload) VALUES ($1, $2, $3) ON CONFLICT (tenant_id, sha256) DO NOTHING', [tenantId, document.sha256, JSON.stringify(document)]);
+  }
+
+  override async getDocument(tenantId: string, sha256: string): Promise<StoredDocument | undefined> {
+    const result = await this.pool.query('SELECT payload FROM documents WHERE tenant_id = $1 AND sha256 = $2', [tenantId, sha256]);
+    return result.rows[0]?.payload as StoredDocument | undefined;
   }
 
   override async listAgreements(tenantId: string): Promise<Agreement[]> {
@@ -682,7 +719,7 @@ export class PostgresRepository extends MemoryRepository {
     const agreement = AgreementSchema.parse({
       id: `agr_${randomUUID()}`, tenantId, externalId: input.externalId ?? null, title: input.title,
       templateKey: template.key, templateVersion: template.version, status: 'draft', revision: 1,
-      content: template.content, contentSha256: hashContent(template.content), metadata: input.metadata,
+      content: template.content, contentSha256: hashAgreementContent(template), document: template.document ? { ...template.document, text: template.content } : null, metadata: input.metadata, fields: knownFields(template.content, input.fields),
       participants: await Promise.all(allParticipants.map(async ({ participant, partyId }) => { const person = await this.findPersonByEmail(tenantId, participant.email) ?? await this.createPerson(tenantId, participant.email, participant.name ?? participant.email.split('@')[0]!); return { ...participant, name: participant.name ?? person.displayName, personId: person.id, externalSubjectId: participant.externalSubjectId ?? null, partyId, id: `part_${randomUUID()}`, status: 'not_invited', signedAt: null, title: participant.title ?? null, permissions: participant.permissions ?? permissionsForRole(participant.role) }; })),
       parties: parties.map(({ sourceParticipants: _, ...party }) => party), suggestions: [], createdAt: timestamp, updatedAt: timestamp, executedAt: null,
     });

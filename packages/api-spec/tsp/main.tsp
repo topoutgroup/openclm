@@ -76,13 +76,33 @@ model ReadinessResponse {
   };
 }
 
+model WordDocument {
+  sha256: string;
+  fileName: string;
+  sizeBytes: int32;
+}
+
+/** The text keeps its unfilled fields. */
+model AgreementDocument {
+  ...WordDocument;
+  text: string;
+}
+
+/** An unencrypted .docx file without macros or tracked changes, 15 MB at most. */
+model UploadWordDocument {
+  fileName: string;
+  contentBase64: string;
+}
+
 model Template {
   id: string;
   key: string;
   name: string;
   version: int32;
   description: string;
+  /** For a Word template, the text of the document. */
   content: string;
+  document: WordDocument | null;
   createdAt: utcDateTime;
 }
 
@@ -90,7 +110,9 @@ model CreateTemplate {
   key: string;
   name: string;
   description?: string;
-  content: string;
+  /** Send either content or document. */
+  content?: string;
+  document?: UploadWordDocument;
 }
 
 model Participant {
@@ -216,6 +238,13 @@ model Agreement {
   revision: int32;
   content: string;
   contentSha256: string;
+  document: AgreementDocument | null;
+  /** The sender's unsent edits. Always null for a counterparty. */
+  documentDraft: AgreementDocument | null;
+  /** Values for the template's own fields, by name: `buyer` fills `{{custom.buyer}}`. */
+  fields: Record<string>;
+  /** The sender's unsent changes to the fields. Always null for a counterparty. */
+  fieldsDraft: Record<string> | null;
   participants: Participant[];
   parties: AgreementParty[];
   suggestions: Suggestion[];
@@ -242,7 +271,10 @@ model CreateAgreement {
   participants?: CreateParticipant[];
   parties?: CreateAgreementParty[];
   metadata?: Record<string>;
+  fields?: Record<string>;
 }
+
+model UpdateAgreementFields { fields: Record<string>; }
 
 model CreateSuggestion {
   authorSubjectId: string;
@@ -371,6 +403,11 @@ model AgreementArtifact {
   createdAt: utcDateTime;
 }
 
+model FileContentResponse {
+  @header("content-type") contentType: string;
+  @header("content-disposition") contentDisposition: string;
+  @body body: bytes;
+}
 model ArtifactContentResponse {
   @header("content-type") contentType: string;
   @header("content-disposition") contentDisposition: string;
@@ -487,7 +524,7 @@ model IntegrationTokenRequest { grant_type: "client_credentials"; scope?: string
 model IntegrationTokenResponse { access_token: string; token_type: "Bearer"; expires_in: int32; scope: string; }
 model CreateIntegrationSession {
   integrationKey: string; subject: string; email: string; displayName?: string; templateKey: string;
-  title?: string; returnUrl: url; metadata?: Record<string>;
+  title?: string; returnUrl: url; metadata?: Record<string>; fields?: Record<string>;
 }
 model IntegrationSessionResult { agreementId: string; expiresAt: utcDateTime; handoffUrl: url; }
 model ExchangeIntegrationResult { accepted: true; returnUrl: url; }
@@ -572,6 +609,9 @@ interface EntityMemberInvitationOperations { @post @route("/accept") accept(@bod
 interface TemplateOperations {
   @get list(...EntityContext): Template[];
   @post create(...EntityContext, @body body: CreateTemplate): Template | ErrorResponse;
+
+  @get @route("/{templateId}/document")
+  document(...EntityContext, @path templateId: string): FileContentResponse | ErrorResponse;
 }
 
 @route("/v1/agreements")
@@ -591,6 +631,24 @@ interface AgreementOperations {
 
   @get @route("/{agreementId}/artifacts/{artifactId}/content")
   artifactContent(...EntityContext, @path agreementId: string, @path artifactId: string): ArtifactContentResponse | ErrorResponse;
+
+  /** The unfilled Word file, including the sender's unsent edits. */
+  @get @route("/{agreementId}/document")
+  document(...EntityContext, @path agreementId: string): FileContentResponse | ErrorResponse;
+
+  @put @route("/{agreementId}/document")
+  saveDocument(...EntityContext, @path agreementId: string, @body body: UploadWordDocument): Agreement | ErrorResponse;
+
+  @delete @route("/{agreementId}/document/draft")
+  discardDocumentDraft(...EntityContext, @path agreementId: string): Agreement | ErrorResponse;
+
+  /** Replaces the custom field values of a Word agreement. During review the change stays private until it is sent. */
+  @put @route("/{agreementId}/fields")
+  saveFields(...EntityContext, @path agreementId: string, @body body: UpdateAgreementFields): Agreement | ErrorResponse;
+
+  /** The current PDF of a Word agreement. */
+  @get @route("/{agreementId}/preview")
+  preview(...EntityContext, @path agreementId: string): FileContentResponse | ErrorResponse;
 
   @post @route("/{agreementId}/finalize")
   finalize(...EntityContext, @path agreementId: string): Agreement | ErrorResponse;
@@ -759,6 +817,10 @@ interface ExternalParticipantOperations {
 
   @get @route("/session")
   session(): ExternalView | ErrorResponse;
+
+  /** The current PDF of a Word agreement. */
+  @get @route("/session/preview")
+  sessionPreview(): FileContentResponse | ErrorResponse;
 
   @get @route("/session/artifacts")
   sessionArtifacts(): AgreementArtifact[] | ErrorResponse;

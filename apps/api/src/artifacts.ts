@@ -7,7 +7,8 @@ import {
 import type { Repository } from "./repository.js";
 import { artifactStorage } from "./artifact-storage.js";
 import { config } from "./config.js";
-import { renderAgreementPdf, renderCompletionCertificatePdf } from './pdf.js';
+import { renderAgreementPdf, renderCompletionCertificatePdf, renderExecutedDocumentPdf } from './pdf.js';
+import { renderDocumentPdf } from './documents.js';
 
 const productName = async (repository: Repository) => (await repository.getInstallation()).settings.productName;
 import { pdfSha256, sealPdf, validateSealedPdf } from './pdf-seal.js';
@@ -81,6 +82,7 @@ export async function ensureSigningSnapshot(
         revision: agreement.revision,
         content: agreement.content,
         contentSha256: agreement.contentSha256,
+        document: agreement.document && { sha256: agreement.document.sha256, fileName: agreement.document.fileName },
       },
       parties: agreement.parties,
       signatories: agreement.participants
@@ -99,7 +101,7 @@ export async function ensureSigningSnapshot(
     },
   );
   let signingPdf = artifacts.find((item) => item.kind === 'signing_pdf' && item.revision === agreement.revision && item.contentSha256 === agreement.contentSha256);
-  if (!signingPdf) signingPdf = await storeArtifact(repository, agreement, 'signing_pdf', `${safeName(agreement.title)}-r${agreement.revision}-signing.pdf`, 'application/pdf', await renderAgreementPdf(agreement, false, await productName(repository)));
+  if (!signingPdf) signingPdf = await storeArtifact(repository, agreement, 'signing_pdf', `${safeName(agreement.title)}-r${agreement.revision}-signing.pdf`, 'application/pdf', agreement.document ? await renderDocumentPdf(repository, agreement) : await renderAgreementPdf(agreement, false, await productName(repository)));
   const envelopeMatches = agreement.signingEnvelope?.status === 'active' && agreement.signingEnvelope.revision === agreement.revision && agreement.signingEnvelope.contentSha256 === agreement.contentSha256 && agreement.signingEnvelope.signingArtifactSha256 === signingPdf.artifactSha256;
   if (!envelopeMatches) {
     agreement.signingEnvelope = { id: `envelope_${randomUUID()}`, revision: agreement.revision, contentSha256: agreement.contentSha256, signingArtifactId: signingPdf.id, signingArtifactSha256: signingPdf.artifactSha256, status: 'active', frozenAt: signingPdf.createdAt, invalidatedAt: null };
@@ -133,7 +135,7 @@ export async function ensureCompletionManifest(
   const sealedAt = agreement.executedAt ?? now();
   let executedPdf = artifacts.find((item) => item.kind === 'executed_pdf' && item.revision === agreement.revision && item.contentSha256 === agreement.contentSha256);
   let sealed: Awaited<ReturnType<typeof sealPdf>> | null = null;
-  if (!executedPdf) { sealed = await sealPdf(await renderAgreementPdf(agreement, true, await productName(repository)), sealedAt); executedPdf = await storeArtifact(repository, agreement, 'executed_pdf', `${safeName(agreement.title)}-executed.pdf`, 'application/pdf', sealed.bytes); }
+  if (!executedPdf) { sealed = await sealPdf(await renderExecutedPdf(repository, agreement), sealedAt); executedPdf = await storeArtifact(repository, agreement, 'executed_pdf', `${safeName(agreement.title)}-executed.pdf`, 'application/pdf', sealed.bytes); }
   const executedBytes = await readArtifactContent(executedPdf); const executedSha256 = pdfSha256(executedBytes); const validation = await validateSealedPdf(executedBytes);
   let validationReport = artifacts.find((item) => item.kind === 'validation_report' && item.revision === agreement.revision && item.contentSha256 === agreement.contentSha256);
   validationReport ??= await storeJsonArtifact(repository, agreement, 'validation_report', `${safeName(agreement.title)}-validation.json`, { ...validation, artifactId: executedPdf.id, artifactSha256: executedPdf.artifactSha256, validatedAt: now() });
@@ -181,6 +183,13 @@ export async function ensureCompletionManifest(
   );
   await exportExecutedPdf(repository, agreement, executedPdf);
   return manifest;
+}
+
+async function renderExecutedPdf(repository: Repository, agreement: Agreement): Promise<Uint8Array> {
+  if (!agreement.document) return renderAgreementPdf(agreement, true, await productName(repository));
+  const signingPdf = await repository.getAgreementArtifact(agreement.tenantId, agreement.id, agreement.signingEnvelope!.signingArtifactId);
+  if (!signingPdf) throw new Error('The frozen signing PDF could not be found.');
+  return renderExecutedDocumentPdf(await readArtifactContent(signingPdf), agreement, await productName(repository));
 }
 
 async function exportExecutedPdf(repository: Repository, agreement: Agreement, artifact: AgreementArtifact): Promise<void> {

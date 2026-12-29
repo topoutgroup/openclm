@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { logger } from 'hono/logger';
@@ -26,9 +27,11 @@ import {
   OnboardParticipantSchema,
   ResolveSuggestionSchema,
   ReopenReviewSchema,
+  UpdateAgreementFieldsSchema,
   UpdateDocumentCommentSchema,
   UpdateSuggestionSchema,
   UpdateReviewDraftSchema,
+  UploadWordDocumentSchema,
   SignAgreementSchema,
   SendReviewSchema,
   requiredEntityFieldsForTemplate,
@@ -47,7 +50,7 @@ import { identityIssuerKey, sessionCanReachEntity } from './session-scope.js';
 import { config } from './config.js';
 import { sendAccessEmail, sendInvitationEmail, sendRecipientLoginCode } from './email.js';
 import { createInvitationToken, currentExternalSession, externalSessionMiddleware, hashInvitationToken, setExternalSession } from './external-auth.js';
-import { hashContent, type Repository } from './repository.js';
+import { hashAgreementContent, hashContent, knownFields, type Repository } from './repository.js';
 import { emitAgreementEvent } from './webhooks.js';
 import { notifyParticipants } from './notifications.js';
 import { registerPlatformRoutes } from './routes/platform.js';
@@ -57,6 +60,8 @@ import { registerInstallationRoutes, registerPublicInstallationRoute } from './r
 import { clearRecipientSession, createRecipientLoginCode, currentRecipientSession, recipientSessionMiddleware, setRecipientSession, verifyRecipientLoginCode } from './recipient-auth.js';
 import { ensureCompletionManifest, ensureSigningSnapshot, publicArtifact, readArtifactContent } from './artifacts.js';
 import { artifactStorage } from './artifact-storage.js';
+import { DOCX_MEDIA_TYPE, agreementPdf, copyTemplate, createTemplate, fillText, documentVariables, readWordDocument, renderDocumentPdf, storeWordDocument } from './documents.js';
+import { assertDocumentConverter } from './document-converter.js';
 import { rateLimit } from './rate-limit.js';
 import { metricsMiddleware, renderMetrics } from './metrics.js';
 import { signingProvider } from './signing.js';
@@ -78,6 +83,9 @@ function assignReview(agreement: Agreement, assignedTo: 'sender' | 'counterparty
   if (agreement.status === 'draft') transition(agreement, 'in_review');
   if (agreement.status !== 'in_review') throw new Error('This agreement is not in review.');
   const current = agreement.reviewHistory.at(-1); if (current && !current.returnedAt) current.returnedAt = isoNow();
+  if ((agreement.documentDraft || agreement.fieldsDraft) && assignedTo === 'counterparty') {
+    agreement.document = agreement.documentDraft ?? agreement.document; agreement.fields = agreement.fieldsDraft ?? agreement.fields; agreement.documentDraft = agreement.fieldsDraft = null; agreement.revision += 1; materializePartyVariables(agreement);
+  }
   agreement.reviewRound += 1; agreement.reviewAssignedTo = assignedTo;
   agreement.reviewHistory.push({ round: agreement.reviewRound, assignedTo, sentBy, message, sentAt: isoNow(), returnedAt: null }); agreement.updatedAt = isoNow();
 }
@@ -127,7 +135,11 @@ function projectionPositionToCanonical(position: number, ranges: Array<{ suggest
   return position - delta;
 }
 
+// Text redlines are anchored to character offsets, which have no meaning inside a Word file.
+function assertTextAgreement(agreement: Agreement): void { if (agreement.document) throw new Error('This agreement uses a Word document. Leave a comment to request changes to it.'); }
+
 function anchoredSuggestion(agreement: Agreement, input: { originalText: string; replacementText: string; comment: string; anchor?: { start: number; end: number } | undefined }, authorSubjectId: string, ignoredOpenSuggestionIds = new Set<string>()): Suggestion {
+  assertTextAgreement(agreement);
   const start = input.anchor?.start ?? agreement.content.indexOf(input.originalText); const end = input.anchor?.end ?? start + input.originalText.length;
   if (start < 0 || end < start || agreement.content.slice(start, end) !== input.originalText) throw new Error('The selected text no longer matches this revision. Select it again.');
   if (agreement.suggestions.some((item) => item.status === 'open' && !ignoredOpenSuggestionIds.has(item.id) && item.anchor?.revision === agreement.revision && rangesOverlap({ start, end }, item.anchor))) throw new Error('This selection overlaps another open redline. Resolve it first.');
@@ -135,7 +147,7 @@ function anchoredSuggestion(agreement: Agreement, input: { originalText: string;
 }
 
 function replaceTurnDraft(agreement: Agreement, content: string, authorId: string, side: 'sender' | 'counterparty'): void {
-  assertActiveReviewSide(agreement, side);
+  assertTextAgreement(agreement); assertActiveReviewSide(agreement, side);
   const previous = agreement.suggestions.filter((item) => item.status === 'open' && item.reviewRound === agreement.reviewRound && item.authorSubjectId === authorId && item.anchor?.revision === agreement.revision);
   for (const item of previous) restoreCounteredParents(agreement, item);
   agreement.suggestions = agreement.suggestions.filter((item) => !previous.includes(item));
@@ -207,9 +219,18 @@ function materializePartyVariables(agreement: Agreement): boolean {
     agreement.parties.unshift({ id: senderPartyId, role: 'sender', status: 'ready', minimumSignatures: 1, entity: { id: `entity_sender_${agreement.id}`, externalId: null, legalName: config.TENANT_LEGAL_NAME, businessAddress: config.TENANT_BUSINESS_ADDRESS || null, registrationNumber: null, jurisdiction: null, verificationStatus: 'confirmed', proposedDetails: null } });
     const creator = agreement.participants.find((item) => item.id === agreement.createdByParticipantId); if (creator && !creator.partyId) creator.partyId = senderPartyId; changed = true;
   }
+  if (agreement.document) {
+    // Party details can still change during review, so fields are always filled from the original text. They are fixed once signing opens.
+    if (!['draft', 'in_review', 'ready_for_signature'].includes(agreement.status)) return changed;
+    const content = fillText(agreement.document.text, documentVariables(agreement)); const contentSha256 = hashAgreementContent({ content, document: agreement.document });
+    if (contentSha256 !== agreement.contentSha256) { agreement.content = content; agreement.contentSha256 = contentSha256; agreement.updatedAt = isoNow(); changed = true; }
+    return changed;
+  }
   const sender = agreement.parties.find((party) => party.role === 'sender')?.entity.legalName ?? config.TENANT_LEGAL_NAME;
   const senderEntity = agreement.parties.find((party) => party.role === 'sender')?.entity; const counterpartyEntity = agreement.parties.find((party) => party.role === 'counterparty')?.entity; const counterparty = counterpartyEntity?.legalName;
-  const next = agreement.content
+  // A text agreement is edited directly, so its custom fields are filled once.
+  const custom = ['draft', 'in_review'].includes(agreement.status) ? Object.fromEntries(Object.entries(documentVariables(agreement)).filter(([field]) => field.startsWith('{{custom.'))) : {};
+  const next = fillText(agreement.content, custom)
     .replaceAll('{{party_one}}', sender).replaceAll('{{sender.legal_name}}', sender)
     .replaceAll('{{party_two}}', counterparty ?? '{{counterparty.legal_name}}')
     .replaceAll('Counterparty legal name pending', counterparty ?? '{{counterparty.legal_name}}');
@@ -244,8 +265,11 @@ function resolveSuggestionDecision(agreement: Agreement, suggestion: Suggestion,
 function openSigningRevision(agreement: Agreement, completingReviewSide: 'sender' | 'counterparty' = 'sender'): void {
   assertReadyForSignature(agreement, completingReviewSide);
   if (agreement.status === 'draft' || agreement.status === 'in_review') transition(agreement, 'ready_for_signature');
-  transition(agreement, 'out_for_signature'); agreement.parties.forEach((party) => { party.status = 'signing'; }); materializePartyVariables(agreement);
+  materializePartyVariables(agreement);
+  transition(agreement, 'out_for_signature'); agreement.parties.forEach((party) => { party.status = 'signing'; });
 }
+// Converts before anything is saved, so a failed conversion leaves the agreement in review.
+async function prepareSigningDocument(repository: Repository, agreement: Agreement): Promise<void> { if (agreement.document) await renderDocumentPdf(repository, agreement); }
 
 export function createApp(repository: Repository): Hono {
   const app = new Hono();
@@ -398,7 +422,7 @@ export function createApp(repository: Repository): Hono {
         }
         if (created) {
           const sourceTemplate = (await repository.listTemplates('bytecrunch')).filter((item) => item.key === 'mutual-nda').sort((a, b) => b.version - a.version)[0];
-          if (sourceTemplate) await repository.createTemplate(entity.id, { key: sourceTemplate.key, name: sourceTemplate.name, description: sourceTemplate.description, content: sourceTemplate.content });
+          if (sourceTemplate) await copyTemplate(repository, 'bytecrunch', sourceTemplate, entity.id);
         }
       }
       const roles = bootstrapAdmins.includes(email) ? ['administrator'] as const : ['contract_manager', 'signatory'] as const;
@@ -518,6 +542,10 @@ export function createApp(repository: Repository): Hono {
     const session = currentExternalSession(context);
     return context.json(await externalView(repository, session));
   });
+  app.get('/public/session/preview', rateLimit(repository, { namespace: 'document-preview', limit: 120, windowSeconds: 900 }), externalSessionMiddleware(), async (context) => {
+    const session = currentExternalSession(context); await externalView(repository, session);
+    return fileResponse(await agreementPdf(repository, await requiredAgreement(repository, session.tenantId, session.agreementId), 'counterparty'), 'application/pdf', 'preview.pdf');
+  });
   app.get('/public/session/artifacts', externalSessionMiddleware(), async (context) => {
     const session = currentExternalSession(context); await requiredAgreement(repository, session.tenantId, session.agreementId);
     return context.json((await repository.listAgreementArtifacts(session.tenantId, session.agreementId)).map(publicArtifact));
@@ -631,7 +659,7 @@ export function createApp(repository: Repository): Hono {
     if (agreement.reviewAssignedTo !== 'counterparty') throw new Error('This review is not assigned to you.');
     const actorId = participant.personId ?? participant.id; const hasDraftWork = agreement.suggestions.some((item) => item.status === 'open' && item.reviewRound === agreement.reviewRound && item.authorSubjectId === actorId) || agreement.documentComments.some((item) => item.status === 'open' && item.reviewRound === agreement.reviewRound && item.authorId === actorId);
     if (hasDraftWork) throw new Error('Send your changes for review before signing.');
-    openSigningRevision(agreement, 'counterparty'); await emitAgreementEvent(repository, 'agreement.ready_for_signature', agreement); await ensureSigningSnapshot(repository, agreement); return context.json(await externalView(repository, session));
+    openSigningRevision(agreement, 'counterparty'); await prepareSigningDocument(repository, agreement); await emitAgreementEvent(repository, 'agreement.ready_for_signature', agreement); await ensureSigningSnapshot(repository, agreement); return context.json(await externalView(repository, session));
   });
 
   app.post('/public/session/reopen-review', externalSessionMiddleware(), async (context) => {
@@ -693,13 +721,21 @@ export function createApp(repository: Repository): Hono {
   app.get('/v1/templates', async (context) => context.json(await repository.listTemplates(currentUser(context).tenantId)));
   app.post('/v1/templates', async (context) => {
     const input = CreateTemplateSchema.parse(await context.req.json());
-    return context.json(await repository.createTemplate(currentUser(context).tenantId, input), 201);
+    return context.json(await createTemplate(repository, currentUser(context).tenantId, input), 201);
+  });
+  app.get('/v1/templates/:templateId/document', async (context) => {
+    const { tenantId } = currentUser(context); const template = (await repository.listTemplates(tenantId)).find((item) => item.id === context.req.param('templateId'));
+    if (!template?.document) return context.json({ error: 'not_found', message: 'This template has no Word document.' }, 404);
+    return fileResponse(await readWordDocument(repository, tenantId, template.document), DOCX_MEDIA_TYPE, template.document.fileName);
   });
 
   app.get('/v1/agreements', async (context) => { const agreements = await repository.listAgreements(currentUser(context).tenantId); await Promise.all(agreements.map(async (agreement) => { if (materializePartyVariables(agreement)) await repository.saveAgreement(agreement); })); return context.json(agreements.map((agreement) => agreementForReviewSide(agreement, 'sender'))); });
   app.post('/v1/agreements', async (context) => {
     const input = CreateAgreementSchema.parse(await context.req.json());
-    const user = currentUser(context); const agreement = await repository.createAgreement(user.tenantId, input);
+    const user = currentUser(context);
+    const template = (await repository.listTemplates(user.tenantId)).filter((item) => item.key === input.templateKey).sort((a, b) => b.version - a.version)[0];
+    if (template?.document) assertDocumentConverter();
+    const agreement = await repository.createAgreement(user.tenantId, input);
     if (agreement.parties.some((party) => party.role === 'counterparty')) {
       const senderEntity = await repository.getCustomerEntity(user.tenantId);
       if (!senderEntity) throw new Error('The active customer entity could not be found.');
@@ -716,6 +752,37 @@ export function createApp(repository: Repository): Hono {
   app.get('/v1/agreements/:agreementId', async (context) => {
     const agreement = await repository.getAgreement(currentUser(context).tenantId, context.req.param('agreementId'));
     return agreement ? context.json(agreementForReviewSide(AgreementSchema.parse(agreement), 'sender')) : context.json({ error: 'not_found', message: 'Agreement not found.' }, 404);
+  });
+  app.get('/v1/agreements/:agreementId/document', async (context) => {
+    const { tenantId } = currentUser(context); const agreement = await requiredAgreement(repository, tenantId, context.req.param('agreementId')); const document = agreement.documentDraft ?? agreement.document;
+    if (!document) return context.json({ error: 'not_found', message: 'This agreement has no Word document.' }, 404);
+    return fileResponse(await readWordDocument(repository, tenantId, document), DOCX_MEDIA_TYPE, document.fileName);
+  });
+  app.put('/v1/agreements/:agreementId/document', async (context) => {
+    const input = UploadWordDocumentSchema.parse(await context.req.json()); const { tenantId } = currentUser(context); const agreement = await requiredAgreement(repository, tenantId, context.req.param('agreementId'));
+    if (!agreement.document) throw new Error('This agreement does not use a Word document.');
+    if (agreement.status !== 'draft') assertActiveReviewSide(agreement, 'sender');
+    const document = await storeWordDocument(repository, tenantId, input);
+    if (agreement.status === 'draft') { if (document.sha256 !== agreement.document.sha256) { agreement.document = document; agreement.revision += 1; materializePartyVariables(agreement); } }
+    else agreement.documentDraft = document.sha256 === agreement.document.sha256 ? null : document;
+    agreement.updatedAt = isoNow(); await repository.saveAgreement(agreement); return context.json(agreement);
+  });
+  app.delete('/v1/agreements/:agreementId/document/draft', async (context) => {
+    const agreement = await requiredAgreement(repository, currentUser(context).tenantId, context.req.param('agreementId')); assertActiveReviewSide(agreement, 'sender');
+    agreement.documentDraft = agreement.fieldsDraft = null; agreement.updatedAt = isoNow(); await repository.saveAgreement(agreement); return context.json(agreement);
+  });
+  app.put('/v1/agreements/:agreementId/fields', async (context) => {
+    const input = UpdateAgreementFieldsSchema.parse(await context.req.json()); const agreement = await requiredAgreement(repository, currentUser(context).tenantId, context.req.param('agreementId'));
+    if (!agreement.document) throw new Error('This agreement does not use a Word document. Edit its text instead.');
+    if (agreement.status !== 'draft') assertActiveReviewSide(agreement, 'sender');
+    const fields = knownFields((agreement.documentDraft ?? agreement.document).text, input.fields); const changed = !isDeepStrictEqual(fields, agreement.fields);
+    if (agreement.status !== 'draft') agreement.fieldsDraft = changed ? fields : null;
+    else if (changed) { agreement.fields = fields; agreement.revision += 1; materializePartyVariables(agreement); }
+    agreement.updatedAt = isoNow(); await repository.saveAgreement(agreement); return context.json(agreement);
+  });
+  app.get('/v1/agreements/:agreementId/preview', async (context) => {
+    const agreement = await requiredAgreement(repository, currentUser(context).tenantId, context.req.param('agreementId'));
+    return fileResponse(await agreementPdf(repository, agreement, 'sender'), 'application/pdf', 'preview.pdf');
   });
   app.get('/v1/agreements/:agreementId/audit-events', async (context) => {
     const user = currentUser(context); await requiredAgreement(repository, user.tenantId, context.req.param('agreementId'));
@@ -746,7 +813,7 @@ export function createApp(repository: Repository): Hono {
   app.post('/v1/agreements/:agreementId/send-review', async (context) => {
     const input = SendReviewSchema.parse(await context.req.json()); const user = currentUser(context); const agreement = await requiredAgreement(repository, user.tenantId, context.req.param('agreementId'));
     assertActiveReviewSide(agreement, 'sender'); assertIncomingSuggestionsResolved(agreement);
-    const redlineCount = agreement.suggestions.filter((item) => item.status === 'open').length; const commentCount = agreement.documentComments.filter((item) => item.status === 'open').length; assignReview(agreement, 'counterparty', user.name, input.message); await emitAgreementEvent(repository, 'agreement.sent_for_review', agreement); await notifyParticipants(repository, agreement, { type: 'review.assigned', actorName: user.name, actorParticipantId: agreement.createdByParticipantId ?? undefined, recipientParticipantIds: counterpartyRecipients(agreement), title: `Review ready: ${agreement.title}`, body: `${user.name} handed the agreement back for your next review. ${redlineCount} redline${redlineCount === 1 ? '' : 's'} and ${commentCount} general comment${commentCount === 1 ? '' : 's'} remain open.${input.message ? ` ${input.message}` : ''}` }); return context.json(agreement);
+    const documentChanged = agreement.documentDraft !== null || agreement.fieldsDraft !== null; const redlineCount = agreement.suggestions.filter((item) => item.status === 'open').length; const commentCount = agreement.documentComments.filter((item) => item.status === 'open').length; assignReview(agreement, 'counterparty', user.name, input.message); await emitAgreementEvent(repository, 'agreement.sent_for_review', agreement); await notifyParticipants(repository, agreement, { type: 'review.assigned', actorName: user.name, actorParticipantId: agreement.createdByParticipantId ?? undefined, recipientParticipantIds: counterpartyRecipients(agreement), title: `Review ready: ${agreement.title}`, body: `${user.name} handed the agreement back for your next review. ${redlineCount} redline${redlineCount === 1 ? '' : 's'} and ${commentCount} general comment${commentCount === 1 ? '' : 's'} remain open.${documentChanged ? ' The Word document was updated.' : ''}${input.message ? ` ${input.message}` : ''}` }); return context.json(agreement);
   });
 
   app.get('/v1/agreements/:agreementId/invitations', async (context) => {
@@ -829,6 +896,7 @@ export function createApp(repository: Repository): Hono {
     const agreement = await requiredAgreement(repository, currentUser(context).tenantId, context.req.param('agreementId'));
     if (['draft', 'in_review'].includes(agreement.status)) openSigningRevision(agreement);
     else if (!['out_for_signature', 'partially_signed'].includes(agreement.status)) throw new Error('This agreement cannot request signatures in its current state.');
+    await prepareSigningDocument(repository, agreement);
     agreement.signatureNotificationsSentAt = isoNow();
     await emitAgreementEvent(repository, 'agreement.ready_for_signature', agreement);
     await ensureSigningSnapshot(repository, agreement);
@@ -837,7 +905,7 @@ export function createApp(repository: Repository): Hono {
   });
 
   app.post('/v1/agreements/:agreementId/prepare-for-signature', async (context) => {
-    const agreement = await requiredAgreement(repository, currentUser(context).tenantId, context.req.param('agreementId')); openSigningRevision(agreement); await repository.saveAgreement(agreement); await ensureSigningSnapshot(repository, agreement); return context.json(agreement);
+    const agreement = await requiredAgreement(repository, currentUser(context).tenantId, context.req.param('agreementId')); openSigningRevision(agreement); await prepareSigningDocument(repository, agreement); await repository.saveAgreement(agreement); await ensureSigningSnapshot(repository, agreement); return context.json(agreement);
   });
 
   app.post('/v1/agreements/:agreementId/parties/:partyId/accept-entity', async (context) => {
@@ -897,6 +965,11 @@ export async function migrateTenantAgreements(repository: Repository, tenantId: 
   const agreements = await repository.listAgreements(tenantId); let updated = 0;
   for (const agreement of agreements) if (materializePartyVariables(agreement)) { await repository.saveAgreement(agreement); updated++; }
   return updated;
+}
+
+function fileResponse(bytes: Uint8Array, mediaType: string, fileName: string): Response {
+  const ascii = fileName.replace(/[^\x20-\x7e]|["\\]/g, '_');
+  return new Response(Uint8Array.from(bytes), { headers: { 'content-type': mediaType, 'content-disposition': `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(fileName)}`, 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' } });
 }
 
 async function requiredAgreement(repository: Repository, tenantId: string, id: string): Promise<Agreement> {
@@ -1002,6 +1075,7 @@ async function externalView(repository: Repository, session: { tenantId: string;
 }
 
 function agreementForReviewSide(agreement: Agreement, viewerSide: 'sender' | 'counterparty'): Agreement {
+  if (viewerSide === 'counterparty') agreement = { ...agreement, documentDraft: null, fieldsDraft: null };
   if (agreement.status !== 'in_review' || agreement.reviewAssignedTo === viewerSide) return agreement;
   const visible = AgreementSchema.parse(agreement);
   const hiddenSuggestionIds = new Set(visible.suggestions.filter((item) => item.reviewRound === visible.reviewRound).map((item) => item.id));

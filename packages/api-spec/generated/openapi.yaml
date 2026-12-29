@@ -563,6 +563,26 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/OnboardParticipant'
+  /public/session/preview:
+    get:
+      operationId: ExternalParticipantOperations_sessionPreview
+      description: The current PDF of a Word agreement.
+      parameters: []
+      responses:
+        '200':
+          description: The request has succeeded.
+          headers:
+            content-disposition:
+              required: true
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+            '*/*':
+              schema:
+                contentMediaType: '*/*'
   /public/session/reopen-review:
     post:
       operationId: ExternalParticipantOperations_reopenReview
@@ -1098,6 +1118,129 @@ paths:
             - templates:read
             - templates:write
             - webhooks:manage
+  /v1/agreements/{agreementId}/document:
+    get:
+      operationId: AgreementOperations_document
+      description: The unfilled Word file, including the sender's unsent edits.
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+        - name: agreementId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The request has succeeded.
+          headers:
+            content-disposition:
+              required: true
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+            '*/*':
+              schema:
+                contentMediaType: '*/*'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+    put:
+      operationId: AgreementOperations_saveDocument
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+        - name: agreementId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/Agreement'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UploadWordDocument'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+  /v1/agreements/{agreementId}/document/draft:
+    delete:
+      operationId: AgreementOperations_discardDocumentDraft
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+        - name: agreementId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/Agreement'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+  /v1/agreements/{agreementId}/fields:
+    put:
+      operationId: AgreementOperations_saveFields
+      description: Replaces the custom field values of a Word agreement. During review the change stays private until it is sent.
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+        - name: agreementId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/Agreement'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateAgreementFields'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
   /v1/agreements/{agreementId}/finalize:
     post:
       operationId: AgreementOperations_finalize
@@ -1227,6 +1370,39 @@ paths:
                 anyOf:
                   - $ref: '#/components/schemas/Agreement'
                   - $ref: '#/components/schemas/ErrorResponse'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+  /v1/agreements/{agreementId}/preview:
+    get:
+      operationId: AgreementOperations_preview
+      description: The current PDF of a Word agreement.
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+        - name: agreementId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The request has succeeded.
+          headers:
+            content-disposition:
+              required: true
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+            '*/*':
+              schema:
+                contentMediaType: '*/*'
       security:
         - ContractsOAuth2:
             - agreements:read
@@ -2352,6 +2528,38 @@ paths:
             - templates:read
             - templates:write
             - webhooks:manage
+  /v1/templates/{templateId}/document:
+    get:
+      operationId: TemplateOperations_document
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+        - name: templateId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The request has succeeded.
+          headers:
+            content-disposition:
+              required: true
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+            '*/*':
+              schema:
+                contentMediaType: '*/*'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
   /v1/webhook-deliveries:
     get:
       operationId: WebhookDeliveryOperations_list
@@ -2498,6 +2706,10 @@ components:
         - revision
         - content
         - contentSha256
+        - document
+        - documentDraft
+        - fields
+        - fieldsDraft
         - participants
         - parties
         - suggestions
@@ -2540,6 +2752,27 @@ components:
           type: string
         contentSha256:
           type: string
+        document:
+          anyOf:
+            - $ref: '#/components/schemas/AgreementDocument'
+            - type: 'null'
+        documentDraft:
+          anyOf:
+            - $ref: '#/components/schemas/AgreementDocument'
+            - type: 'null'
+          description: The sender's unsent edits. Always null for a counterparty.
+        fields:
+          type: object
+          additionalProperties:
+            type: string
+          description: "Values for the template's own fields, by name: `buyer` fills `{{custom.buyer}}`."
+        fieldsDraft:
+          anyOf:
+            - type: object
+              additionalProperties:
+                type: string
+            - type: 'null'
+          description: The sender's unsent changes to the fields. Always null for a counterparty.
         participants:
           type: array
           items:
@@ -2710,6 +2943,24 @@ components:
       enum:
         - subject_signed
         - agreement_executed
+    AgreementDocument:
+      type: object
+      required:
+        - sha256
+        - fileName
+        - sizeBytes
+        - text
+      properties:
+        sha256:
+          type: string
+        fileName:
+          type: string
+        sizeBytes:
+          type: integer
+          format: int32
+        text:
+          type: string
+      description: The text keeps its unfilled fields.
     AgreementParty:
       type: object
       required:
@@ -2841,6 +3092,10 @@ components:
           type: object
           additionalProperties:
             type: string
+        fields:
+          type: object
+          additionalProperties:
+            type: string
     CreateAgreementParty:
       type: object
       required:
@@ -2942,6 +3197,10 @@ components:
           type: object
           additionalProperties:
             type: string
+        fields:
+          type: object
+          additionalProperties:
+            type: string
     CreateLegalEntity:
       type: object
       properties:
@@ -3008,7 +3267,6 @@ components:
       required:
         - key
         - name
-        - content
       properties:
         key:
           type: string
@@ -3018,6 +3276,9 @@ components:
           type: string
         content:
           type: string
+          description: Send either content or document.
+        document:
+          $ref: '#/components/schemas/UploadWordDocument'
     CreateWebhook:
       type: object
       required:
@@ -4994,6 +5255,7 @@ components:
         - version
         - description
         - content
+        - document
         - createdAt
       properties:
         id:
@@ -5009,6 +5271,11 @@ components:
           type: string
         content:
           type: string
+          description: For a Word template, the text of the document.
+        document:
+          anyOf:
+            - $ref: '#/components/schemas/WordDocument'
+            - type: 'null'
         createdAt:
           type: string
           format: date-time
@@ -5044,6 +5311,15 @@ components:
       properties:
         body:
           type: string
+    UpdateAgreementFields:
+      type: object
+      required:
+        - fields
+      properties:
+        fields:
+          type: object
+          additionalProperties:
+            type: string
     UpdateDocumentComment:
       type: object
       required:
@@ -5140,6 +5416,17 @@ components:
           type: string
         comment:
           type: string
+    UploadWordDocument:
+      type: object
+      required:
+        - fileName
+        - contentBase64
+      properties:
+        fileName:
+          type: string
+        contentBase64:
+          type: string
+      description: An unencrypted .docx file without macros or tracked changes, 15 MB at most.
     VerifyPasskey:
       type: object
       required:
@@ -5245,6 +5532,20 @@ components:
         createdAt:
           type: string
           format: date-time
+    WordDocument:
+      type: object
+      required:
+        - sha256
+        - fileName
+        - sizeBytes
+      properties:
+        sha256:
+          type: string
+        fileName:
+          type: string
+        sizeBytes:
+          type: integer
+          format: int32
   securitySchemes:
     ContractsOAuth2:
       type: oauth2

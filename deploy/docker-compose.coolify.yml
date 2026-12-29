@@ -121,6 +121,7 @@ services:
       PDF_SEAL_NAME: ${PDF_SEAL_NAME:?}
       PDF_SEAL_LOCATION: ${PDF_SEAL_LOCATION:?}
       PDF_SEAL_CONTACT: ${OWNER_EMAIL:?}
+      DOCUMENT_CONVERTER_URL: http://converter:3000
       ARTIFACT_STORAGE_DRIVER: filesystem
       ARTIFACT_STORAGE_PATH: /var/lib/bytecrunch/artifacts
       WEBAUTHN_RP_ID: ${WEB_HOST:?}
@@ -128,13 +129,31 @@ services:
     volumes:
       - artifact-data:/var/lib/bytecrunch/artifacts
       - seal:/seal:ro
+    networks:
+      - default
+      - converter
     depends_on:
+      converter:
+        condition: service_started
       postgres:
         condition: service_healthy
       seal:
         condition: service_completed_successfully
       keycloak:
         condition: service_started
+
+  # Turns Word documents into PDFs. It parses uploaded files, so it gets its own network with
+  # the API and LibreOffice is told to fetch nothing.
+  converter:
+    image: gotenberg/gotenberg:8.40.0-libreoffice
+    restart: unless-stopped
+    environment:
+      API_DISABLE_DOWNLOAD_FROM: "true"
+      WEBHOOK_DISABLE: "true"
+      LIBREOFFICE_DENY_PRIVATE_IPS: "true"
+      LIBREOFFICE_DENY_PUBLIC_IPS: "true"
+    networks:
+      - converter
 
   web:
     build:
@@ -165,6 +184,10 @@ services:
     depends_on:
       - api
       - keycloak
+
+networks:
+  converter:
+    internal: true
 
 volumes:
   postgres-data:

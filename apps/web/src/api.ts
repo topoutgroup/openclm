@@ -23,8 +23,10 @@ import {
   RecipientInboxItemSchema,
   RequiredEntityFieldSchema,
   type Agreement,
+  type AgreementFields,
   type CreateAgreement,
   type CreateTemplate,
+  type UploadWordDocument,
   type CreateSuggestion,
   type SignatureInput,
   type EntityBranding,
@@ -147,7 +149,7 @@ async function request<T>(
   return schema.parse(data);
 }
 
-async function download(path: string): Promise<void> {
+async function fetchFile(path: string): Promise<{ blob: Blob; fileName?: string }> {
   const activeEntityId = localStorage.getItem("bc-contracts-active-entity");
   const response = await fetch(`${API_URL}${path}`, {
     credentials: "include",
@@ -163,16 +165,28 @@ async function download(path: string): Promise<void> {
         : `Download failed with ${response.status}`,
     );
   }
-  const blob = await response.blob();
-  const disposition = response.headers.get("content-disposition");
-  const fileName =
-    disposition?.match(/filename="([^"]+)"/)?.[1] ?? "agreement-artifact";
+  const fileName = response.headers.get("content-disposition")?.match(/filename="([^"]+)"/)?.[1];
+  return { blob: await response.blob(), ...(fileName ? { fileName } : {}) };
+}
+
+async function download(path: string): Promise<void> {
+  const { blob, fileName = "agreement-artifact" } = await fetchFile(path);
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
   link.download = fileName;
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
+export async function toWordUpload(document: Blob, fileName: string): Promise<UploadWordDocument> {
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as string);
+    reader.onerror = () => reject(new Error("The file could not be read."));
+    reader.readAsDataURL(document);
+  });
+  return { fileName, contentBase64: dataUrl.slice(dataUrl.indexOf(",") + 1) };
 }
 
 export const api = {
@@ -332,6 +346,16 @@ export const api = {
   agreement: (id: string) => request(`/v1/agreements/${id}`, AgreementSchema),
   agreementArtifacts: (id: string) =>
     request(`/v1/agreements/${id}/artifacts`, z.array(AgreementArtifactSchema)),
+  templateDocument: async (templateId: string) => (await fetchFile(`/v1/templates/${templateId}/document`)).blob,
+  agreementDocument: async (agreementId: string) => (await fetchFile(`/v1/agreements/${agreementId}/document`)).blob,
+  agreementPreview: async (agreementId: string) => (await fetchFile(`/v1/agreements/${agreementId}/preview`)).blob,
+  saveAgreementDocument: (agreementId: string, document: UploadWordDocument) =>
+    request(`/v1/agreements/${agreementId}/document`, AgreementSchema, { method: "PUT", body: JSON.stringify(document) }),
+  saveAgreementFields: (agreementId: string, fields: AgreementFields) =>
+    request(`/v1/agreements/${agreementId}/fields`, AgreementSchema, { method: "PUT", body: JSON.stringify({ fields }) }),
+  discardAgreementDocumentDraft: (agreementId: string) =>
+    request(`/v1/agreements/${agreementId}/document/draft`, AgreementSchema, { method: "DELETE" }),
+  externalPreview: async () => (await fetchFile("/public/session/preview")).blob,
   downloadAgreementArtifact: (agreementId: string, artifactId: string) =>
     download(`/v1/agreements/${agreementId}/artifacts/${artifactId}/content`),
   downloadSigningPdf: async (agreementId: string) => {

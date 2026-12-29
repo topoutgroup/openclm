@@ -4,6 +4,8 @@ Agreement evidence uses the `ArtifactStorage` capability in `apps/api/src/artifa
 
 Each executed revision retains a signing snapshot, frozen signing PDF, sealed executed PDF, validation report, standalone completion certificate, and completion manifest. The repository enforces one canonical record per agreement/kind/revision/content hash; concurrent finalization callers receive that canonical record rather than creating alternate evidence sets.
 
+Word files for templates and agreements use the same storage under `<entity>/documents/<sha256>.docx`, with their keys in the `documents` table. Back them up with the evidence: an agreement in review cannot be previewed or signed without its file.
+
 ## Built-in adapters
 
 - `database` stores base64 content in the artifact metadata record. It is convenient for tests and local development and is rejected by production configuration.
