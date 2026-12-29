@@ -31,7 +31,7 @@ async function setup() {
   await repository.grantEntityMembership(victim.id, 'target', ['administrator'], permissionsForEntityRoles(['administrator']));
   const source = (await repository.listTemplates('bytecrunch')).find((item) => item.key === 'mutual-nda')!;
   await repository.createTemplate('target', { key: source.key, name: source.name, description: source.description, content: source.content });
-  await repository.createAgreement('target', CreateAgreementSchema.parse({ title: 'Target NDA', templateKey: source.key, participants: [{ email: victimEmail, name: 'Victim', role: 'signatory' }] }));
+  await repository.createAgreement('target', CreateAgreementSchema.parse({ title: 'Target NDA', templateKey: source.key, participants: [{ email: victimEmail, name: 'Victim', role: 'signatory', required: true }] }));
   const spoofed = await cookie({ email: victimEmail, issuer: config.OIDC_ISSUER_URL, tenantId: 'attacker' }, 'victim-platform-subject');
   return { app, repository, platform, spoofed };
 }
