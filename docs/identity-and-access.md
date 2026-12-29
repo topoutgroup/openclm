@@ -35,7 +35,9 @@ A verified SSO user with no memberships can create their first independent custo
 
 The first administrator uses the deployment's platform identity provider to create the entity, apply branding, and optionally configure enterprise OIDC. Enterprise OIDC is then reached through `/auth/sso/{entity-slug}`. Its issuer, client, endpoint overrides, encrypted client secret, and allowed verified-email domains belong to that entity. A successful entity callback grants contract-manager and signatory roles when needed; it never grants administrator. The original platform identity remains a recovery path if the customer provider is unavailable.
 
-Templates, agreements, sender details, members, and policies follow the active entity. The template library therefore shows and versions only templates owned by the selected customer entity; publishing an edit creates a new immutable version rather than changing agreements already in progress. The personal action inbox spans memberships so an entity switch cannot hide a required signature.
+Company administrators control their own OIDC issuer and signing keys, so the email address and issuer it asserts are trusted only inside that company. A company SSO session therefore reaches one entity only: it cannot switch to the account's other entities, see their work in the action inbox, accept their invitations, create another entity, use the bootstrap rules, or open the Installation page. Its `AuthIdentity` is keyed by the entity as well as issuer and subject. A member of several entities signs in with the platform identity provider to move between them.
+
+Templates, agreements, sender details, members, and policies follow the active entity. The template library therefore shows and versions only templates owned by the selected customer entity; publishing an edit creates a new immutable version rather than changing agreements already in progress. For platform sign-ins, the personal action inbox spans memberships so an entity switch cannot hide a required signature.
 
 ## Customer-entity invitation flow
 

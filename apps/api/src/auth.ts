@@ -16,7 +16,8 @@ export interface AuthUser {
   authIssuer: string;
   // True only for the deployment's own identity provider. Company SSO is
   // configured by company administrators, including its issuer and signing keys,
-  // so neither its issuer nor its email claims may grant installation access.
+  // so neither its issuer nor its email claims may grant installation access or
+  // reach any company other than the one it belongs to (see session-scope.ts).
   platformIdentity: boolean;
   email: string;
   emailVerified: boolean;
@@ -74,6 +75,9 @@ async function signPayload(payload: Record<string, unknown>, expiresIn: string |
 
 async function readSession(token: string): Promise<AuthUser> {
   const { payload } = await jwtVerify(token, secret, { algorithms: ['HS256'] });
+  // Company SSO sessions always carry their issuer. A session with neither marker
+  // predates them, so its origin is unknown and the person must sign in again.
+  if (payload.platformIdentity !== true && typeof payload.issuer !== 'string') throw new Error('The session does not state how it was authenticated');
   return {
     id: String(payload.sub),
     authSubjectId: String(payload.sub),
