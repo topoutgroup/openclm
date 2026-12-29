@@ -10,7 +10,9 @@ export const ClientMetadataSchema = z.object({
   redirect_uris: z.array(z.string().max(500)).min(1).max(20),
 });
 export type ClientMetadata = z.infer<typeof ClientMetadataSchema>;
-export type MetadataFetcher = (url: URL) => Promise<unknown>;
+/** The host is always one from our own list; only the path comes from the caller. */
+export interface MetadataTarget { host: string; path: string }
+export type MetadataFetcher = (target: MetadataTarget) => Promise<unknown>;
 
 const MAX_BYTES = 16_000;
 /** Assistants that publish a metadata document. Others register dynamically, or the operator adds them. */
@@ -32,7 +34,7 @@ export function isPublicAddress(address: string): boolean {
   return false;
 }
 
-export function metadataUrl(clientId: string, extraHosts: string[] = []): URL | undefined {
+export function metadataTarget(clientId: string, extraHosts: string[] = []): MetadataTarget | undefined {
   if (!clientId.startsWith('https://') || clientId.length > 500) return undefined;
   try {
     const url = new URL(clientId);
@@ -40,7 +42,7 @@ export function metadataUrl(clientId: string, extraHosts: string[] = []): URL | 
     // The request is built on a host from our own list, never on the one the caller typed.
     const host = [...KNOWN_HOSTS, ...extraHosts].find((item) => item === url.hostname);
     if (!host) return undefined;
-    return new URL(`${url.pathname}${url.search}`, `https://${host}`);
+    return { host, path: `${url.pathname}${url.search}` };
   } catch {
     return undefined;
   }
@@ -56,8 +58,8 @@ const publicOnly: LookupFunction = (hostname, options, callback) => {
   });
 };
 
-export const fetchMetadata: MetadataFetcher = (url) => new Promise((resolve, reject) => {
-  const call = request(url, { lookup: publicOnly, headers: { accept: 'application/json' }, signal: AbortSignal.timeout(5_000) }, (response) => {
+export const fetchMetadata: MetadataFetcher = ({ host, path }) => new Promise((resolve, reject) => {
+  const call = request({ hostname: host, port: 443, path, lookup: publicOnly, headers: { accept: 'application/json' }, signal: AbortSignal.timeout(5_000) }, (response) => {
     // Redirects are not followed: the document must live at the client id itself.
     if (response.statusCode !== 200) { response.resume(); return reject(new Error('The client metadata could not be fetched.')); }
     const chunks: Buffer[] = [];

@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../api/src/app.js';
 import { MemoryRepository } from '../../api/src/repository.js';
 import type { Fetch } from './api.js';
-import { isPublicAddress, metadataUrl } from './client/cimd.js';
+import { isPublicAddress, metadataTarget } from './client/cimd.js';
 import { redirectAllowed, redirectMatches } from './client/redirects.js';
 import { loadConfig } from './config.js';
 import { createHttpServer } from './http.js';
@@ -32,7 +32,7 @@ beforeEach(async () => {
     if (url.endsWith('/recipient-auth/request')) emailedCode = ((await response.clone().json()) as { developmentCode?: string }).developmentCode ?? '';
     return response;
   };
-  server = createHttpServer(config, { fetcher, fetchMetadata: async (url) => ({ client_id: url.href, client_name: 'Some Assistant', redirect_uris: [CALLBACK] }) });
+  server = createHttpServer(config, { fetcher, fetchMetadata: async ({ host, path }) => ({ client_id: `https://${host}${path}`, client_name: 'Some Assistant', redirect_uris: [CALLBACK] }) });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
 });
@@ -143,9 +143,11 @@ describe('counterparty sign-in', () => {
     expect(redirectMatches(['http://localhost/callback'], 'http://localhost:5123/other')).toBe(false);
     for (const address of ['127.0.0.1', '10.1.2.3', '169.254.169.254', '::1', '::ffff:127.0.0.1', 'fd00::1', '2002:7f00:1::']) expect(isPublicAddress(address), address).toBe(false);
     expect(isPublicAddress('8.8.8.8')).toBe(true);
-    expect(metadataUrl('https://chatgpt.com/oauth/client.json')?.href).toBe('https://chatgpt.com/oauth/client.json');
-    for (const id of ['https://evil.test/c.json', 'https://chatgpt.com.evil.test/c.json', 'https://claude.ai:8443/c.json']) expect(metadataUrl(id), id).toBeUndefined();
-    for (const id of ['http://a.test/c.json', 'https://127.0.0.1/c.json', 'https://a.test/', 'https://u:p@a.test/c.json']) expect(metadataUrl(id), id).toBeUndefined();
+    expect(metadataTarget('https://chatgpt.com/oauth/client.json')).toEqual({ host: 'chatgpt.com', path: '/oauth/client.json' });
+    // A path that looks like another site stays a path on the listed one.
+    expect(metadataTarget('https://claude.ai//evil.test/c.json')).toEqual({ host: 'claude.ai', path: '//evil.test/c.json' });
+    for (const id of ['https://evil.test/c.json', 'https://chatgpt.com.evil.test/c.json', 'https://claude.ai:8443/c.json']) expect(metadataTarget(id), id).toBeUndefined();
+    for (const id of ['http://a.test/c.json', 'https://127.0.0.1/c.json', 'https://a.test/', 'https://u:p@a.test/c.json']) expect(metadataTarget(id), id).toBeUndefined();
   });
 });
 

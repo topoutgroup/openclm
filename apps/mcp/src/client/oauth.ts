@@ -4,7 +4,7 @@ import { decodeJwt, EncryptJWT, jwtDecrypt, type JWTPayload } from 'jose';
 import { z } from 'zod';
 import { ApiError, type Fetch } from '../api.js';
 import type { Config } from '../config.js';
-import { ClientMetadataSchema, fetchMetadata, metadataUrl, type MetadataFetcher } from './cimd.js';
+import { ClientMetadataSchema, fetchMetadata, metadataTarget, type MetadataFetcher } from './cimd.js';
 import { signIn } from './recipient.js';
 import { redirectAllowed, redirectMatches } from './redirects.js';
 
@@ -67,11 +67,11 @@ export function createClientOAuth(config: Config, options: OAuthOptions = {}) {
   const unseal = async (kind: string, value: string) => (await jwtDecrypt(value, key, { issuer, audience: kind })).payload;
 
   async function clientInfo(clientId: string): Promise<{ name: string; redirectUris: string[] }> {
-    const url = metadataUrl(clientId, config.clientMetadataHosts);
-    if (url) {
-      const document = ClientMetadataSchema.parse(await (options.fetchMetadata ?? fetchMetadata)(url));
+    const target = metadataTarget(clientId, config.clientMetadataHosts);
+    if (target) {
+      const document = ClientMetadataSchema.parse(await (options.fetchMetadata ?? fetchMetadata)(target));
       if (document.client_id !== clientId) throw new Error('The client metadata names a different client.');
-      return { name: document.client_name ?? url.hostname, redirectUris: document.redirect_uris };
+      return { name: document.client_name ?? target.host, redirectUris: document.redirect_uris };
     }
     const registered = await unseal('client', clientId);
     return { name: String(registered.name), redirectUris: registered.redirect_uris as string[] };
