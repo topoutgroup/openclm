@@ -19,8 +19,9 @@ services:
       retries: 20
 
   keycloak:
-    image: quay.io/keycloak/keycloak:26.3
-    command: ["start-dev", "--import-realm"]
+    image: quay.io/keycloak/keycloak:26.8.4
+    # cimd (experimental in Keycloak) lets AI assistants identify themselves by URL. See apps/mcp/README.md.
+    command: ["start-dev", "--import-realm", "--features=cimd"]
     environment:
       KC_DB: postgres
       KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
@@ -39,6 +40,19 @@ services:
       postgres:
         condition: service_healthy
 
+  # One-off: lets MCP clients sign staff in (CIMD and DCR). Safe to run again.
+  keycloak-mcp:
+    image: node:22-alpine
+    command: ["node", "/setup/enable-mcp.mjs"]
+    environment:
+      KEYCLOAK_URL: http://keycloak:8080
+      KEYCLOAK_ADMIN: admin
+      KEYCLOAK_ADMIN_PASSWORD: admin
+    volumes:
+      - ./infra/keycloak/enable-mcp.mjs:/setup/enable-mcp.mjs:ro
+    depends_on:
+      - keycloak
+
   mailpit:
     image: axllent/mailpit:v1.27
     ports:
@@ -55,6 +69,7 @@ services:
       WEB_URL: http://localhost:3000
       DATABASE_URL: postgresql://contracts:contracts@postgres:5432/contracts
       AUTH_MODE: oidc
+      INSTALLATION_OWNER_EMAILS: ${INSTALLATION_OWNER_EMAILS:-admin@bytecrunch.local}
       TENANT_LEGAL_NAME: ${TENANT_LEGAL_NAME:-ByteCrunch ApS}
       TENANT_BUSINESS_ADDRESS: ${TENANT_BUSINESS_ADDRESS:-}
       OIDC_ISSUER_URL: http://localhost:8080/realms/bytecrunch
@@ -68,6 +83,7 @@ services:
       ARTIFACT_STORAGE_DRIVER: filesystem
       ARTIFACT_STORAGE_PATH: /var/lib/bytecrunch/artifacts
       ARTIFACT_RETENTION_DAYS: 2555
+      DOCUMENT_CONVERTER_URL: http://converter:3000
       RATE_LIMIT_SECRET: local-compose-rate-limit-secret-change-in-production
       TRUST_PROXY: "false"
       METRICS_TOKEN: local-compose-metrics-token-change-in-production
@@ -78,11 +94,28 @@ services:
       - "3001:3001"
     volumes:
       - artifact-data:/var/lib/bytecrunch/artifacts
+    networks:
+      - default
+      - converter
     depends_on:
+      converter:
+        condition: service_started
       postgres:
         condition: service_healthy
       keycloak:
         condition: service_started
+
+  # Turns Word documents into PDFs. It parses uploaded files, so it has no route
+  # to the internet or to any service other than the API.
+  converter:
+    image: gotenberg/gotenberg:8.40.0-libreoffice
+    environment:
+      API_DISABLE_DOWNLOAD_FROM: "true"
+      WEBHOOK_DISABLE: "true"
+      LIBREOFFICE_DENY_PRIVATE_IPS: "true"
+      LIBREOFFICE_DENY_PUBLIC_IPS: "true"
+    networks:
+      - converter
 
   web:
     build:
@@ -94,6 +127,10 @@ services:
       - "3000:3000"
     depends_on:
       - api
+
+networks:
+  converter:
+    internal: true
 
 volumes:
   postgres-data:

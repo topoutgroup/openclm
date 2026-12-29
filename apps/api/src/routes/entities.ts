@@ -6,27 +6,27 @@ import {
   InviteEntityMemberSchema,
   UpdateEntityMemberSchema,
   UpdateEntityBrandingSchema,
+  UpdateEntityProfileSchema,
   permissionsForEntityRoles,
   type EntityMemberInvitation,
   type EntityMembership,
   type RecipientInboxItem,
 } from "@bytecrunch/contracts-domain";
-import { currentUser } from "../auth.js";
+import { currentUser, type AuthUser } from "../auth.js";
 import { config } from "../config.js";
+import { isInstallationOwner } from "../installation.js";
 import { sendMemberInvitationEmail } from "../email.js";
 import {
   createInvitationToken,
   hashInvitationToken,
 } from "../external-auth.js";
+import { copyTemplate } from "../documents.js";
 import type { Repository } from "../repository.js";
+import { sessionCanReachEntity } from "../session-scope.js";
 
 type EntityRouteServices = {
   now: () => string;
-  personalInbox: (
-    accountId: string,
-    email: string,
-    accessOnly: boolean,
-  ) => Promise<RecipientInboxItem[]>;
+  personalInbox: (user: AuthUser) => Promise<RecipientInboxItem[]>;
   publicInvitation: (
     invitation: EntityMemberInvitation,
   ) => Omit<EntityMemberInvitation, "tokenHash">;
@@ -44,7 +44,11 @@ export function registerEntityRoutes(
     const entities = (
       await Promise.all(
         memberships
-          .filter((item) => item.status === "active")
+          .filter(
+            (item) =>
+              item.status === "active" &&
+              sessionCanReachEntity(user, item.entityId),
+          )
           .map(async (membership) => {
             const entity = await repository.getCustomerEntity(
               membership.entityId,
@@ -53,6 +57,7 @@ export function registerEntityRoutes(
           }),
       )
     ).filter((item) => item !== undefined);
+    const installation = await repository.getInstallation();
     return context.json({
       id: user.id,
       email: user.email,
@@ -62,13 +67,13 @@ export function registerEntityRoutes(
         : (entities[0]?.entityId ?? null),
       entities,
       scopes: user.scopes,
+      installationOwner: isInstallationOwner(user, installation),
+      setupRequired: isInstallationOwner(user, installation) && !installation.setupCompletedAt,
     });
   });
   app.get("/v1/my-work", async (context) => {
     const user = currentUser(context);
-    return context.json(
-      await services.personalInbox(user.id, user.email, false),
-    );
+    return context.json(await services.personalInbox(user));
   });
 
   app.post("/v1/entities", async (context) => {
@@ -90,13 +95,18 @@ export function registerEntityRoutes(
       .filter((item) => item.key === "mutual-nda")
       .sort((a, b) => b.version - a.version)[0];
     if (sourceTemplate)
-      await repository.createTemplate(entity.id, {
-        key: sourceTemplate.key,
-        name: sourceTemplate.name,
-        description: sourceTemplate.description,
-        content: sourceTemplate.content,
-      });
+      await copyTemplate(repository, "bytecrunch", sourceTemplate, entity.id);
     return context.json(entity, 201);
+  });
+
+  app.put("/v1/entity/profile", async (context) => {
+    const user = currentUser(context);
+    const profile = UpdateEntityProfileSchema.parse(await context.req.json());
+    const entity = await repository.getCustomerEntity(user.tenantId);
+    if (!entity) throw new Error("The active customer entity could not be found.");
+    const updated = { ...entity, ...profile };
+    await repository.saveCustomerEntity(updated);
+    return context.json(updated);
   });
 
   app.put("/v1/entity/branding", async (context) => {
@@ -137,7 +147,7 @@ export function registerEntityRoutes(
     const existingAccounts = await Promise.all(
       existingMembers.map((item) => repository.getAccount(item.accountId)),
     );
-    if (existingAccounts.some((account) => account?.email === email))
+    if (existingAccounts.some((account) => account?.email === email && !account.companySsoEntityId))
       return context.json(
         {
           error: "already_member",
@@ -172,7 +182,7 @@ export function registerEntityRoutes(
     });
     await repository.createEntityMemberInvitation(invitation);
     const invitationUrl = `${config.WEB_URL}/membership?token=${encodeURIComponent(token)}`;
-    await sendMemberInvitationEmail({
+    await sendMemberInvitationEmail(repository, {
       email,
       inviterName: user.name,
       entityName: entity.legalName,
@@ -245,6 +255,15 @@ export function registerEntityRoutes(
           message: "This membership invitation is no longer active.",
         },
         410,
+      );
+    if (!sessionCanReachEntity(user, invitation.entityId))
+      return context.json(
+        {
+          error: "company_sso_scope",
+          message:
+            "This invitation is from another company. Sign in without company SSO to accept it.",
+        },
+        403,
       );
     if (new Date(invitation.expiresAt).getTime() <= Date.now()) {
       invitation.status = "expired";

@@ -129,6 +129,17 @@ paths:
                 anyOf:
                   - $ref: '#/components/schemas/EntityMemberInvitationPreview'
                   - $ref: '#/components/schemas/ErrorResponse'
+  /public/installation:
+    get:
+      operationId: ExternalParticipantOperations_installation
+      parameters: []
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PublicInstallation'
   /public/integration-sessions/exchange:
     post:
       operationId: ExternalParticipantOperations_exchangeIntegration
@@ -552,6 +563,26 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/OnboardParticipant'
+  /public/session/preview:
+    get:
+      operationId: ExternalParticipantOperations_sessionPreview
+      description: The current PDF of a Word agreement.
+      parameters: []
+      responses:
+        '200':
+          description: The request has succeeded.
+          headers:
+            content-disposition:
+              required: true
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+            '*/*':
+              schema:
+                contentMediaType: '*/*'
   /public/session/reopen-review:
     post:
       operationId: ExternalParticipantOperations_reopenReview
@@ -1087,6 +1118,129 @@ paths:
             - templates:read
             - templates:write
             - webhooks:manage
+  /v1/agreements/{agreementId}/document:
+    get:
+      operationId: AgreementOperations_document
+      description: The unfilled Word file, including the sender's unsent edits.
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+        - name: agreementId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The request has succeeded.
+          headers:
+            content-disposition:
+              required: true
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+            '*/*':
+              schema:
+                contentMediaType: '*/*'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+    put:
+      operationId: AgreementOperations_saveDocument
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+        - name: agreementId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/Agreement'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UploadWordDocument'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+  /v1/agreements/{agreementId}/document/draft:
+    delete:
+      operationId: AgreementOperations_discardDocumentDraft
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+        - name: agreementId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/Agreement'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+  /v1/agreements/{agreementId}/fields:
+    put:
+      operationId: AgreementOperations_saveFields
+      description: Replaces the custom field values of a Word agreement. During review the change stays private until it is sent.
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+        - name: agreementId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/Agreement'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateAgreementFields'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
   /v1/agreements/{agreementId}/finalize:
     post:
       operationId: AgreementOperations_finalize
@@ -1216,6 +1370,39 @@ paths:
                 anyOf:
                   - $ref: '#/components/schemas/Agreement'
                   - $ref: '#/components/schemas/ErrorResponse'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+  /v1/agreements/{agreementId}/preview:
+    get:
+      operationId: AgreementOperations_preview
+      description: The current PDF of a Word agreement.
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+        - name: agreementId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The request has succeeded.
+          headers:
+            content-disposition:
+              required: true
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+            '*/*':
+              schema:
+                contentMediaType: '*/*'
       security:
         - ContractsOAuth2:
             - agreements:read
@@ -1726,6 +1913,197 @@ paths:
             - templates:read
             - templates:write
             - webhooks:manage
+  /v1/installation:
+    get:
+      operationId: InstallationOperations_get
+      parameters: []
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/Installation'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+  /v1/installation/email:
+    put:
+      operationId: InstallationOperations_updateEmail
+      parameters: []
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/Installation'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateEmailSettings'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+    delete:
+      operationId: InstallationOperations_removeEmail
+      parameters: []
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/Installation'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+  /v1/installation/email/test:
+    post:
+      operationId: InstallationOperations_testEmail
+      parameters: []
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - type: object
+                    properties:
+                      sentTo:
+                        type: string
+                    required:
+                      - sentTo
+                  - $ref: '#/components/schemas/ErrorResponse'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+  /v1/installation/owners:
+    post:
+      operationId: InstallationOperations_addOwner
+      parameters: []
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '201':
+          description: The request has succeeded and a new resource has been created as a result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Installation'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AddInstallationOwner'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+  /v1/installation/owners/{email}:
+    delete:
+      operationId: InstallationOperations_removeOwner
+      parameters:
+        - name: email
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/Installation'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+  /v1/installation/settings:
+    put:
+      operationId: InstallationOperations_updateSettings
+      parameters: []
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/Installation'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateInstallationSettings'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+  /v1/installation/setup/complete:
+    post:
+      operationId: InstallationOperations_completeSetup
+      parameters: []
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/Installation'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
   /v1/integrations:
     get:
       operationId: IntegrationOperations_list
@@ -2150,6 +2528,38 @@ paths:
             - templates:read
             - templates:write
             - webhooks:manage
+  /v1/templates/{templateId}/document:
+    get:
+      operationId: TemplateOperations_document
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+        - name: templateId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The request has succeeded.
+          headers:
+            content-disposition:
+              required: true
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+            '*/*':
+              schema:
+                contentMediaType: '*/*'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
   /v1/webhook-deliveries:
     get:
       operationId: WebhookDeliveryOperations_list
@@ -2273,6 +2683,16 @@ components:
         createdAt:
           type: string
           format: date-time
+        companySsoEntityId:
+          type: string
+          description: Set when only this company's SSO vouches for the email.
+    AddInstallationOwner:
+      type: object
+      required:
+        - email
+      properties:
+        email:
+          type: string
     Agreement:
       type: object
       required:
@@ -2286,6 +2706,10 @@ components:
         - revision
         - content
         - contentSha256
+        - document
+        - documentDraft
+        - fields
+        - fieldsDraft
         - participants
         - parties
         - suggestions
@@ -2328,6 +2752,27 @@ components:
           type: string
         contentSha256:
           type: string
+        document:
+          anyOf:
+            - $ref: '#/components/schemas/AgreementDocument'
+            - type: 'null'
+        documentDraft:
+          anyOf:
+            - $ref: '#/components/schemas/AgreementDocument'
+            - type: 'null'
+          description: The sender's unsent edits. Always null for a counterparty.
+        fields:
+          type: object
+          additionalProperties:
+            type: string
+          description: "Values for the template's own fields, by name: `buyer` fills `{{custom.buyer}}`."
+        fieldsDraft:
+          anyOf:
+            - type: object
+              additionalProperties:
+                type: string
+            - type: 'null'
+          description: The sender's unsent changes to the fields. Always null for a counterparty.
         participants:
           type: array
           items:
@@ -2498,6 +2943,24 @@ components:
       enum:
         - subject_signed
         - agreement_executed
+    AgreementDocument:
+      type: object
+      required:
+        - sha256
+        - fileName
+        - sizeBytes
+        - text
+      properties:
+        sha256:
+          type: string
+        fileName:
+          type: string
+        sizeBytes:
+          type: integer
+          format: int32
+        text:
+          type: string
+      description: The text keeps its unfilled fields.
     AgreementParty:
       type: object
       required:
@@ -2629,6 +3092,10 @@ components:
           type: object
           additionalProperties:
             type: string
+        fields:
+          type: object
+          additionalProperties:
+            type: string
     CreateAgreementParty:
       type: object
       required:
@@ -2730,6 +3197,10 @@ components:
           type: object
           additionalProperties:
             type: string
+        fields:
+          type: object
+          additionalProperties:
+            type: string
     CreateLegalEntity:
       type: object
       properties:
@@ -2796,7 +3267,6 @@ components:
       required:
         - key
         - name
-        - content
       properties:
         key:
           type: string
@@ -2806,6 +3276,9 @@ components:
           type: string
         content:
           type: string
+          description: Send either content or document.
+        document:
+          $ref: '#/components/schemas/UploadWordDocument'
     CreateWebhook:
       type: object
       required:
@@ -2828,6 +3301,8 @@ components:
         - activeEntityId
         - entities
         - scopes
+        - installationOwner
+        - setupRequired
       properties:
         id:
           type: string
@@ -2847,6 +3322,12 @@ components:
           type: array
           items:
             type: string
+        installationOwner:
+          type: boolean
+          description: Whether this account may manage installation settings.
+        setupRequired:
+          type: boolean
+          description: True for an installation owner until first-run setup is finished.
     CustomerEntity:
       type: object
       required:
@@ -2928,6 +3409,57 @@ components:
             - type: string
               format: date-time
             - type: 'null'
+    EmailSettings:
+      type: object
+      required:
+        - host
+        - port
+        - security
+        - username
+        - from
+      properties:
+        host:
+          type: string
+        port:
+          type: integer
+          format: int32
+        security:
+          type: string
+          enum:
+            - starttls
+            - tls
+            - none
+        username:
+          type: string
+        from:
+          type: string
+    EmailSettingsView:
+      type: object
+      required:
+        - host
+        - port
+        - security
+        - username
+        - from
+        - passwordSet
+      properties:
+        host:
+          type: string
+        port:
+          type: integer
+          format: int32
+        security:
+          type: string
+          enum:
+            - starttls
+            - tls
+            - none
+        username:
+          type: string
+        from:
+          type: string
+        passwordSet:
+          type: boolean
     EntityBranding:
       type: object
       required:
@@ -3295,6 +3827,128 @@ components:
           enum:
             - memory
             - postgres
+    Installation:
+      type: object
+      required:
+        - settings
+        - owners
+        - history
+        - email
+        - emailFromServer
+        - setupCompletedAt
+      properties:
+        settings:
+          $ref: '#/components/schemas/InstallationSettings'
+        owners:
+          type: array
+          items:
+            $ref: '#/components/schemas/InstallationOwner'
+        history:
+          type: array
+          items:
+            $ref: '#/components/schemas/InstallationAuditEvent'
+        email:
+          anyOf:
+            - $ref: '#/components/schemas/EmailSettingsView'
+            - type: 'null'
+        emailFromServer:
+          type: boolean
+        setupCompletedAt:
+          anyOf:
+            - type: string
+              format: date-time
+            - type: 'null'
+    InstallationAuditEvent:
+      type: object
+      required:
+        - id
+        - type
+        - actorAccountId
+        - actorEmail
+        - changes
+        - createdAt
+      properties:
+        id:
+          type: string
+        type:
+          type: string
+          enum:
+            - settings.updated
+            - owner.added
+            - owner.removed
+            - email.updated
+            - setup.completed
+        actorAccountId:
+          type: string
+        actorEmail:
+          type: string
+        changes:
+          type: array
+          items:
+            $ref: '#/components/schemas/InstallationChange'
+        createdAt:
+          type: string
+          format: date-time
+    InstallationChange:
+      type: object
+      required:
+        - field
+        - before
+        - after
+      properties:
+        field:
+          type: string
+        before:
+          anyOf:
+            - type: string
+            - type: 'null'
+        after:
+          anyOf:
+            - type: string
+            - type: 'null'
+    InstallationOwner:
+      type: object
+      required:
+        - email
+        - source
+        - addedBy
+        - addedAt
+      properties:
+        email:
+          type: string
+        source:
+          type: string
+          enum:
+            - server
+            - app
+          description: Owners set on the server cannot be removed through the API.
+        addedBy:
+          anyOf:
+            - type: string
+            - type: 'null'
+        addedAt:
+          anyOf:
+            - type: string
+              format: date-time
+            - type: 'null'
+    InstallationSettings:
+      type: object
+      required:
+        - productName
+        - logoDataUrl
+        - accentColor
+      properties:
+        productName:
+          type: string
+          minLength: 1
+          maxLength: 60
+          description: Shown wherever a company has not set its own name.
+        logoDataUrl:
+          anyOf:
+            - type: string
+            - type: 'null'
+        accentColor:
+          type: string
     Integration:
       type: object
       required:
@@ -3536,9 +4190,6 @@ components:
             - type: string
               format: date-time
             - type: 'null'
-        invitationUrl:
-          type: string
-          format: uri
     InviteEntityMember:
       type: object
       required:
@@ -4025,6 +4676,32 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/PluginField'
+    PublicInstallation:
+      type: object
+      required:
+        - productName
+        - logoDataUrl
+        - accentColor
+        - environment
+      properties:
+        productName:
+          type: string
+          minLength: 1
+          maxLength: 60
+          description: Shown wherever a company has not set its own name.
+        logoDataUrl:
+          anyOf:
+            - type: string
+            - type: 'null'
+        accentColor:
+          type: string
+        environment:
+          type: string
+          enum:
+            - development
+            - test
+            - staging
+            - production
     PublicVerification:
       type: object
       required:
@@ -4578,6 +5255,7 @@ components:
         - version
         - description
         - content
+        - document
         - createdAt
       properties:
         id:
@@ -4593,6 +5271,11 @@ components:
           type: string
         content:
           type: string
+          description: For a Word template, the text of the document.
+        document:
+          anyOf:
+            - $ref: '#/components/schemas/WordDocument'
+            - type: 'null'
         createdAt:
           type: string
           format: date-time
@@ -4628,6 +5311,15 @@ components:
       properties:
         body:
           type: string
+    UpdateAgreementFields:
+      type: object
+      required:
+        - fields
+      properties:
+        fields:
+          type: object
+          additionalProperties:
+            type: string
     UpdateDocumentComment:
       type: object
       required:
@@ -4635,6 +5327,33 @@ components:
       properties:
         body:
           type: string
+    UpdateEmailSettings:
+      type: object
+      required:
+        - host
+        - port
+        - security
+        - username
+        - from
+      properties:
+        host:
+          type: string
+        port:
+          type: integer
+          format: int32
+        security:
+          type: string
+          enum:
+            - starttls
+            - tls
+            - none
+        username:
+          type: string
+        from:
+          type: string
+        password:
+          type: string
+          description: Omit to keep the saved password for the same server and user.
     UpdateEntityMember:
       type: object
       required:
@@ -4644,6 +5363,43 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/EntityRole'
+    UpdateEntityProfile:
+      type: object
+      required:
+        - legalName
+        - businessAddress
+        - registrationNumber
+        - jurisdiction
+      properties:
+        legalName:
+          type: string
+        businessAddress:
+          anyOf:
+            - type: string
+            - type: 'null'
+        registrationNumber:
+          anyOf:
+            - type: string
+            - type: 'null'
+        jurisdiction:
+          anyOf:
+            - type: string
+            - type: 'null'
+    UpdateInstallationSettings:
+      type: object
+      required:
+        - productName
+      properties:
+        productName:
+          type: string
+          minLength: 1
+          maxLength: 60
+        logoDataUrl:
+          anyOf:
+            - type: string
+            - type: 'null'
+        accentColor:
+          type: string
     UpdateReviewDraft:
       type: object
       required:
@@ -4660,6 +5416,17 @@ components:
           type: string
         comment:
           type: string
+    UploadWordDocument:
+      type: object
+      required:
+        - fileName
+        - contentBase64
+      properties:
+        fileName:
+          type: string
+        contentBase64:
+          type: string
+      description: An unencrypted .docx file without macros or tracked changes, 15 MB at most.
     VerifyPasskey:
       type: object
       required:
@@ -4765,6 +5532,20 @@ components:
         createdAt:
           type: string
           format: date-time
+    WordDocument:
+      type: object
+      required:
+        - sha256
+        - fileName
+        - sizeBytes
+      properties:
+        sha256:
+          type: string
+        fileName:
+          type: string
+        sizeBytes:
+          type: integer
+          format: int32
   securitySchemes:
     ContractsOAuth2:
       type: oauth2

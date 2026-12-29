@@ -17,8 +17,8 @@ export const DOCUMENT_PRESENTATION = Object.freeze({
 });
 
 export function formatDocumentDate(value: string): string {
-  return new Intl.DateTimeFormat('en-GB', {
-    day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'UTC',
+  return new Intl.DateTimeFormat('en-US', {
+    day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC',
   }).format(new Date(value));
 }
 
@@ -180,12 +180,91 @@ export const CustomerEntitySchema = z.object({
   createdAt: z.string().datetime(),
 });
 export type CustomerEntity = z.infer<typeof CustomerEntitySchema>;
+
+export const DEFAULT_PRODUCT_NAME = 'ByteCrunch Contracts';
+export const InstallationSettingsSchema = z.object({
+  productName: z.string().trim().min(1).max(60).default(DEFAULT_PRODUCT_NAME),
+  logoDataUrl: BrandImageDataUrlSchema.default(null),
+  accentColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).default('#ed650f'),
+});
+export type InstallationSettings = z.infer<typeof InstallationSettingsSchema>;
+export const UpdateInstallationSettingsSchema = z.strictObject({
+  productName: z.string().trim().min(1).max(60),
+  logoDataUrl: BrandImageDataUrlSchema.optional(),
+  accentColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+});
+const emailFields = {
+  host: z.string().trim().min(1).max(255),
+  port: z.number().int().min(1).max(65535),
+  security: z.enum(['starttls', 'tls', 'none']),
+  username: z.string().trim().max(320),
+  from: z.string().trim().min(3).max(320).regex(/^[^\r\n]+$/),
+};
+export const UpdateEmailSettingsSchema = z.strictObject({ ...emailFields, password: z.string().max(500).optional() });
+export type UpdateEmailSettings = z.infer<typeof UpdateEmailSettingsSchema>;
+export const StoredEmailSettingsSchema = z.object({ ...emailFields, passwordCiphertext: z.string().nullable() });
+export type StoredEmailSettings = z.infer<typeof StoredEmailSettingsSchema>;
+export const EmailSettingsViewSchema = z.object({ ...emailFields, passwordSet: z.boolean() });
+export const PublicInstallationSchema = InstallationSettingsSchema.extend({
+  /** What the server is running as, so the app can mark anything that is not the live one. */
+  environment: z.enum(['development', 'test', 'staging', 'production']),
+});
+export const InstallationOwnerSchema = z.object({
+  email: z.string().email(),
+  addedBy: z.string().email(),
+  addedAt: z.string().datetime(),
+});
+export const AddInstallationOwnerSchema = z.strictObject({ email: z.string().trim().toLowerCase().pipe(z.string().email()) });
+export const InstallationRecordSchema = z.object({
+  settings: InstallationSettingsSchema.prefault({}),
+  owners: z.array(InstallationOwnerSchema).default([]),
+  email: StoredEmailSettingsSchema.nullable().default(null),
+  setupCompletedAt: z.string().datetime().nullable().default(null),
+});
+export type InstallationRecord = z.infer<typeof InstallationRecordSchema>;
+export const InstallationAuditEventSchema = z.object({
+  id: z.string().min(1),
+  type: z.enum(['settings.updated', 'owner.added', 'owner.removed', 'email.updated', 'setup.completed']),
+  actorAccountId: z.string().min(1),
+  actorEmail: z.string().email(),
+  changes: z.array(z.object({ field: z.string().min(1), before: z.string().nullable(), after: z.string().nullable() })),
+  createdAt: z.string().datetime(),
+});
+export type InstallationAuditEvent = z.infer<typeof InstallationAuditEventSchema>;
+export const InstallationViewSchema = z.object({
+  settings: InstallationSettingsSchema,
+  owners: z.array(z.object({
+    email: z.string().email(),
+    // Owners named on the server cannot be removed in the app, which keeps a
+    // recovery path when every owner added in the app has left.
+    source: z.enum(['server', 'app']),
+    addedBy: z.string().email().nullable(),
+    addedAt: z.string().datetime().nullable(),
+  })),
+  history: z.array(InstallationAuditEventSchema),
+  email: EmailSettingsViewSchema.nullable(),
+  /** True when the server's own SMTP variables are used because nothing is saved in the app. */
+  emailFromServer: z.boolean(),
+  setupCompletedAt: z.string().datetime().nullable(),
+});
+export type InstallationView = z.infer<typeof InstallationViewSchema>;
 export const CreateCustomerEntitySchema = CustomerEntitySchema.pick({
   slug: true, legalName: true, businessAddress: true, registrationNumber: true, jurisdiction: true,
 }).partial({ businessAddress: true, registrationNumber: true, jurisdiction: true });
 
+export const UpdateEntityProfileSchema = z.strictObject({
+  legalName: CustomerEntitySchema.shape.legalName,
+  businessAddress: CustomerEntitySchema.shape.businessAddress,
+  registrationNumber: CustomerEntitySchema.shape.registrationNumber,
+  jurisdiction: CustomerEntitySchema.shape.jurisdiction,
+});
+export type UpdateEntityProfile = z.infer<typeof UpdateEntityProfileSchema>;
+
 export const AccountSchema = z.object({
   id: z.string().min(1), email: z.string().email(), displayName: z.string().min(1).max(160), createdAt: z.string().datetime(),
+  // Set when only this company's SSO vouches for the email. Such an account is
+  // separate from the installation-wide account with the same address.
+  companySsoEntityId: z.string().min(1).optional(),
 });
 export type Account = z.infer<typeof AccountSchema>;
 export const AuthIdentitySchema = z.object({
@@ -259,16 +338,79 @@ export const AgreementPartySchema = z.object({
 });
 export type AgreementParty = z.infer<typeof AgreementPartySchema>;
 
+// A stored Word file. Bytes live in the document store, addressed by digest.
+export const WordDocumentSchema = z.object({
+  sha256: z.string().regex(/^[a-f0-9]{64}$/),
+  fileName: z.string().min(1).max(255),
+  sizeBytes: z.number().int().positive(),
+});
+export type WordDocument = z.infer<typeof WordDocumentSchema>;
+
+export const MAX_WORD_DOCUMENT_BYTES = 15 * 1024 * 1024;
+export const UploadWordDocumentSchema = z.object({
+  fileName: z.string().min(1).max(255).regex(/\.docx$/i, 'Upload a Word document in .docx format.'),
+  contentBase64: z.base64().min(1).max(Math.ceil(MAX_WORD_DOCUMENT_BYTES / 3) * 4),
+});
+export type UploadWordDocument = z.infer<typeof UploadWordDocumentSchema>;
+
+export const TEMPLATE_VARIABLES = [
+  '{{sender.legal_name}}', '{{sender.business_address}}', '{{counterparty.legal_name}}', '{{counterparty.business_address}}', '{{signature_blocks}}',
+] as const;
+
+/** Fields for documents that have their own signature lines. Only Word documents support them. */
+export const WORD_SIGNATURE_VARIABLES = [
+  '{{sender.signature}}', '{{sender.signatory_name}}', '{{sender.signatory_title}}', '{{sender.signatory_email}}', '{{sender.signature_date}}',
+  '{{counterparty.signature}}', '{{counterparty.signatory_name}}', '{{counterparty.signatory_title}}', '{{counterparty.signatory_email}}', '{{counterparty.signature_date}}',
+] as const;
+
 export const TemplateSchema = z.object({
   id: z.string().min(1),
   key: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
   name: z.string().min(1).max(160),
   version: z.number().int().positive(),
   description: z.string().max(500).default(''),
+  // For Word templates this is the text extracted from the document.
   content: z.string().min(1),
+  document: WordDocumentSchema.nullable().default(null),
   createdAt: z.string().datetime(),
 });
 export type Template = z.infer<typeof TemplateSchema>;
+
+export const CUSTOM_FIELD = /\{\{custom\.([a-z0-9_]{1,80})\}\}/g;
+export const AgreementFieldsSchema = z.record(z.string().regex(/^[a-z0-9_]{1,80}$/), z.string().max(4000));
+export type AgreementFields = z.infer<typeof AgreementFieldsSchema>;
+export const UpdateAgreementFieldsSchema = z.object({ fields: AgreementFieldsSchema });
+
+/** Turns a name such as "Proposal due date" into the field `{{custom.proposal_due_date}}`. */
+export function customFieldFor(name: string): string | null {
+  const key = name.normalize('NFKD').replace(/['’\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+/, '').slice(0, 80).replace(/_+$/, '');
+  return key ? `{{custom.${key}}}` : null;
+}
+
+/** The template's own fields, in the order they appear. */
+export function customFieldsIn(text: string): Array<{ key: string; label: string }> {
+  return [...new Set([...text.matchAll(CUSTOM_FIELD)].map((match) => match[1]!))].map((key) => {
+    const label = key.replaceAll('_', ' ').trim();
+    return { key, label: label ? label[0]!.toUpperCase() + label.slice(1) : key };
+  });
+}
+
+/** Names what is still blank: custom fields without a value, and lines left to fill in by hand. */
+export function findBlanks(text: string, fields: AgreementFields = {}): string[] {
+  const blanks = customFieldsIn(text).filter(({ key }) => !fields[key]?.trim()).map(({ label }) => label);
+  for (const line of text.split('\n')) {
+    // A line of nothing but underscores is a divider.
+    if (/^[\s_]*$/.test(line)) continue;
+    let end = 0;
+    for (const match of line.matchAll(/_{4,}/g)) {
+      const label = line.slice(end, match.index).trim().replace(/[\s:]+$/, '').split(/[.,;:]\s+/).at(-1)!.split(/\s+/).slice(-8).join(' ');
+      // Signature lines are meant to be blank until someone signs.
+      if (end > 0 || !/^(?:signed|signature|by|(?:printed? )?name|title|date)$/i.test(label)) blanks.push(label.replace(/^[^\p{L}\p{N}]+/u, '') || 'Unnamed blank');
+      end = match.index + match[0].length;
+    }
+  }
+  return blanks;
+}
 
 export const RequiredEntityFieldSchema = z.enum(['businessAddress']);
 export type RequiredEntityField = z.infer<typeof RequiredEntityFieldSchema>;
@@ -364,6 +506,7 @@ export type IntegrationSession = z.infer<typeof IntegrationSessionSchema>;
 export const CreateIntegrationSessionSchema = z.object({
   integrationKey: z.string().min(1), subject: z.string().min(1).max(255), email: z.string().email(), displayName: z.string().min(1).max(160).optional(),
   templateKey: z.string().min(1), title: z.string().min(1).max(200).optional(), returnUrl: z.string().url(), metadata: z.record(z.string(), z.string()).default({}),
+  fields: AgreementFieldsSchema.default({}),
 });
 
 export const SuggestionSchema = z.object({
@@ -402,6 +545,10 @@ export const ReviewTurnSchema = z.object({
   message: z.string().max(2000).default(''), sentAt: z.string().datetime(), returnedAt: z.string().datetime().nullable(),
 });
 
+// `text` keeps the unfilled placeholders so party details can be applied again.
+export const AgreementDocumentSchema = WordDocumentSchema.extend({ text: z.string().min(1) });
+export type AgreementDocument = z.infer<typeof AgreementDocumentSchema>;
+
 export const AgreementSchema = z.object({
   id: z.string().min(1),
   tenantId: z.string().min(1),
@@ -413,6 +560,12 @@ export const AgreementSchema = z.object({
   revision: z.number().int().positive(),
   content: z.string().min(1),
   contentSha256: z.string().length(64),
+  document: AgreementDocumentSchema.nullable().default(null),
+  // The sender's unsent edits. The counterparty never sees these.
+  documentDraft: AgreementDocumentSchema.nullable().default(null),
+  // Values for the template's custom fields, and the sender's unsent changes to them.
+  fields: AgreementFieldsSchema.default({}),
+  fieldsDraft: AgreementFieldsSchema.nullable().default(null),
   participants: z.array(ParticipantSchema),
   parties: z.array(AgreementPartySchema).default([]),
   suggestions: z.array(SuggestionSchema),
@@ -439,9 +592,13 @@ export const CreateTemplateSchema = TemplateSchema.pick({
   key: true,
   name: true,
   description: true,
-  content: true,
+}).extend({
+  content: z.string().min(1).optional(),
+  document: UploadWordDocumentSchema.optional(),
+}).refine((value) => (value.content === undefined) !== (value.document === undefined), {
+  message: 'Provide either document text or a Word document.',
 });
-export type CreateTemplate = z.infer<typeof CreateTemplateSchema>;
+export type CreateTemplate = z.input<typeof CreateTemplateSchema>;
 
 export const CreateParticipantSchema = z.object({
   email: z.string().email(),
@@ -480,6 +637,7 @@ export const CreateAgreementSchema = z.object({
   participants: z.array(CreateParticipantSchema).default([]),
   parties: z.array(CreateAgreementPartySchema).default([]),
   metadata: z.record(z.string(), z.string()).default({}),
+  fields: AgreementFieldsSchema.default({}),
 }).refine((value) => value.participants.length > 0 || value.parties.length > 0, {
   message: 'At least one participant or legal party is required.',
 });
@@ -645,6 +803,7 @@ export function canTransition(from: AgreementStatus, to: AgreementStatus): boole
 }
 
 export function assertReadyForSignature(agreement: Agreement, completingReviewSide: 'sender' | 'counterparty' = 'sender'): void {
+  if (agreement.documentDraft || agreement.fieldsDraft) throw new Error('Send your document changes to the counterparty before signing can begin.');
   if (agreement.suggestions.some((suggestion) => suggestion.status === 'open')) {
     throw new Error('All suggestions must be resolved before signing can begin.');
   }

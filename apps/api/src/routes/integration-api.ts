@@ -53,7 +53,7 @@ export function registerIntegrationApiRoutes(app: Hono, repository: Repository, 
     }
     const agreement = await repository.createAgreement(integration.tenantId, {
       title: input.title ?? `${input.templateKey} agreement`, templateKey: input.templateKey, participants: [],
-      parties: [{ role: 'counterparty', entity: {}, minimumSignatures: 1, participants: [{ email: input.email, name: input.displayName, role: 'signatory', required: true }] }], metadata: input.metadata,
+      parties: [{ role: 'counterparty', entity: {}, minimumSignatures: 1, participants: [{ email: input.email, name: input.displayName, role: 'signatory', required: true }] }], metadata: input.metadata, fields: input.fields,
     });
     const participant = agreement.participants[0]!; participant.personId = person.id; participant.externalPrincipalId = principal?.id ?? null;
     agreement.integrationContext = { integrationId: integration.id, integrationKey: integration.key, identityIssuer: identity.issuer, externalSubject: input.subject, externalPrincipalId: principal?.id ?? null, personId: person.id, returnUrl: input.returnUrl };

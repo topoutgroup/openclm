@@ -76,13 +76,33 @@ model ReadinessResponse {
   };
 }
 
+model WordDocument {
+  sha256: string;
+  fileName: string;
+  sizeBytes: int32;
+}
+
+/** The text keeps its unfilled fields. */
+model AgreementDocument {
+  ...WordDocument;
+  text: string;
+}
+
+/** An unencrypted .docx file without macros or tracked changes, 15 MB at most. */
+model UploadWordDocument {
+  fileName: string;
+  contentBase64: string;
+}
+
 model Template {
   id: string;
   key: string;
   name: string;
   version: int32;
   description: string;
+  /** For a Word template, the text of the document. */
   content: string;
+  document: WordDocument | null;
   createdAt: utcDateTime;
 }
 
@@ -90,7 +110,9 @@ model CreateTemplate {
   key: string;
   name: string;
   description?: string;
-  content: string;
+  /** Send either content or document. */
+  content?: string;
+  document?: UploadWordDocument;
 }
 
 model Participant {
@@ -216,6 +238,13 @@ model Agreement {
   revision: int32;
   content: string;
   contentSha256: string;
+  document: AgreementDocument | null;
+  /** The sender's unsent edits. Always null for a counterparty. */
+  documentDraft: AgreementDocument | null;
+  /** Values for the template's own fields, by name: `buyer` fills `{{custom.buyer}}`. */
+  fields: Record<string>;
+  /** The sender's unsent changes to the fields. Always null for a counterparty. */
+  fieldsDraft: Record<string> | null;
   participants: Participant[];
   parties: AgreementParty[];
   suggestions: Suggestion[];
@@ -242,7 +271,10 @@ model CreateAgreement {
   participants?: CreateParticipant[];
   parties?: CreateAgreementParty[];
   metadata?: Record<string>;
+  fields?: Record<string>;
 }
+
+model UpdateAgreementFields { fields: Record<string>; }
 
 model CreateSuggestion {
   authorSubjectId: string;
@@ -371,6 +403,11 @@ model AgreementArtifact {
   createdAt: utcDateTime;
 }
 
+model FileContentResponse {
+  @header("content-type") contentType: string;
+  @header("content-disposition") contentDisposition: string;
+  @body body: bytes;
+}
 model ArtifactContentResponse {
   @header("content-type") contentType: string;
   @header("content-disposition") contentDisposition: string;
@@ -397,7 +434,6 @@ model Invitation {
   acceptedAt: utcDateTime | null;
   acceptedByAccountId: string | null;
   recoverySentAt: utcDateTime | null;
-  invitationUrl?: url;
 }
 
 model ExchangeInvitation { token: string; }
@@ -423,9 +459,21 @@ model PluginInstallation { id: string; entityId: string; pluginKey: PluginKey; s
 model ConfigurePluginInstallation { configuration: Record<unknown>; enabled?: boolean; }
 model EntityMembershipRecord { id: string; accountId: string; entityId: string; roles: EntityRole[]; permissions: EntityPermission[]; status: "invited" | "active" | "suspended"; createdAt: utcDateTime; }
 model EntityMembership is EntityMembershipRecord { entity: CustomerEntity; }
-model CurrentAccount { id: string; email: string; name: string; activeEntityId: string | null; entities: EntityMembership[]; scopes: string[]; }
+model CurrentAccount { id: string; email: string; name: string; activeEntityId: string | null; entities: EntityMembership[]; scopes: string[]; @doc("Whether this account may manage installation settings.") installationOwner: boolean; @doc("True for an installation owner until first-run setup is finished.") setupRequired: boolean; }
+model InstallationSettings { @doc("Shown wherever a company has not set its own name.") @minLength(1) @maxLength(60) productName: string; logoDataUrl: string | null; accentColor: string; }
+model PublicInstallation { ...InstallationSettings; environment: "development" | "test" | "staging" | "production"; }
+model UpdateInstallationSettings { @minLength(1) @maxLength(60) productName: string; logoDataUrl?: string | null; accentColor?: string; }
+model EmailSettings { host: string; port: int32; security: "starttls" | "tls" | "none"; username: string; from: string; }
+model EmailSettingsView { ...EmailSettings; passwordSet: boolean; }
+model UpdateEmailSettings { ...EmailSettings; @doc("Omit to keep the saved password for the same server and user.") password?: string; }
+model UpdateEntityProfile { legalName: string; businessAddress: string | null; registrationNumber: string | null; jurisdiction: string | null; }
+model InstallationOwner { email: string; @doc("Owners set on the server cannot be removed through the API.") source: "server" | "app"; addedBy: string | null; addedAt: utcDateTime | null; }
+model InstallationChange { field: string; before: string | null; after: string | null; }
+model InstallationAuditEvent { id: string; type: "settings.updated" | "owner.added" | "owner.removed" | "email.updated" | "setup.completed"; actorAccountId: string; actorEmail: string; changes: InstallationChange[]; createdAt: utcDateTime; }
+model Installation { settings: InstallationSettings; owners: InstallationOwner[]; history: InstallationAuditEvent[]; email: EmailSettingsView | null; emailFromServer: boolean; setupCompletedAt: utcDateTime | null; }
+model AddInstallationOwner { email: string; }
 model EntityContext { @header("x-bytecrunch-entity-id") entityId?: string; }
-model AccountSummary { id: string; email: string; displayName: string; createdAt: utcDateTime; }
+model AccountSummary { id: string; email: string; displayName: string; createdAt: utcDateTime; @doc("Set when only this company's SSO vouches for the email.") companySsoEntityId?: string; }
 model EntityMember { membership: EntityMembershipRecord; account: AccountSummary; }
 model EntityMemberInvitation { id: string; entityId: string; email: string; roles: EntityRole[]; status: "pending" | "accepted" | "revoked" | "expired"; invitedByAccountId: string; acceptedByAccountId: string | null; expiresAt: utcDateTime; createdAt: utcDateTime; acceptedAt: utcDateTime | null; invitationUrl?: url; }
 model EntityMemberList { members: EntityMember[]; invitations: EntityMemberInvitation[]; }
@@ -476,7 +524,7 @@ model IntegrationTokenRequest { grant_type: "client_credentials"; scope?: string
 model IntegrationTokenResponse { access_token: string; token_type: "Bearer"; expires_in: int32; scope: string; }
 model CreateIntegrationSession {
   integrationKey: string; subject: string; email: string; displayName?: string; templateKey: string;
-  title?: string; returnUrl: url; metadata?: Record<string>;
+  title?: string; returnUrl: url; metadata?: Record<string>; fields?: Record<string>;
 }
 model IntegrationSessionResult { agreementId: string; expiresAt: utcDateTime; handoffUrl: url; }
 model ExchangeIntegrationResult { accepted: true; returnUrl: url; }
@@ -517,6 +565,19 @@ interface EntityOperations { @post create(@body body: CreateCustomerEntity): Cus
 @useAuth(ContractsOAuth2)
 interface EntityBrandingOperations { @put update(...EntityContext, @body body: EntityBranding): CustomerEntity | ErrorResponse; }
 
+@route("/v1/installation")
+@useAuth(ContractsOAuth2)
+interface InstallationOperations {
+  @get get(): Installation | ErrorResponse;
+  @put @route("/settings") updateSettings(@body body: UpdateInstallationSettings): Installation | ErrorResponse;
+  @put @route("/email") updateEmail(@body body: UpdateEmailSettings): Installation | ErrorResponse;
+  @delete @route("/email") removeEmail(): Installation | ErrorResponse;
+  @post @route("/email/test") testEmail(): { sentTo: string; } | ErrorResponse;
+  @post @route("/setup/complete") completeSetup(): Installation | ErrorResponse;
+  @post @route("/owners") addOwner(@body body: AddInstallationOwner): { @statusCode statusCode: 201; @body installation: Installation; } | ErrorResponse;
+  @delete @route("/owners/{email}") removeOwner(@path email: string): Installation | ErrorResponse;
+}
+
 @route("/v1/plugin-catalog")
 @useAuth(ContractsOAuth2)
 interface PluginCatalogOperations { @get list(...EntityContext): PluginManifest[] | ErrorResponse; }
@@ -548,6 +609,9 @@ interface EntityMemberInvitationOperations { @post @route("/accept") accept(@bod
 interface TemplateOperations {
   @get list(...EntityContext): Template[];
   @post create(...EntityContext, @body body: CreateTemplate): Template | ErrorResponse;
+
+  @get @route("/{templateId}/document")
+  document(...EntityContext, @path templateId: string): FileContentResponse | ErrorResponse;
 }
 
 @route("/v1/agreements")
@@ -567,6 +631,24 @@ interface AgreementOperations {
 
   @get @route("/{agreementId}/artifacts/{artifactId}/content")
   artifactContent(...EntityContext, @path agreementId: string, @path artifactId: string): ArtifactContentResponse | ErrorResponse;
+
+  /** The unfilled Word file, including the sender's unsent edits. */
+  @get @route("/{agreementId}/document")
+  document(...EntityContext, @path agreementId: string): FileContentResponse | ErrorResponse;
+
+  @put @route("/{agreementId}/document")
+  saveDocument(...EntityContext, @path agreementId: string, @body body: UploadWordDocument): Agreement | ErrorResponse;
+
+  @delete @route("/{agreementId}/document/draft")
+  discardDocumentDraft(...EntityContext, @path agreementId: string): Agreement | ErrorResponse;
+
+  /** Replaces the custom field values of a Word agreement. During review the change stays private until it is sent. */
+  @put @route("/{agreementId}/fields")
+  saveFields(...EntityContext, @path agreementId: string, @body body: UpdateAgreementFields): Agreement | ErrorResponse;
+
+  /** The current PDF of a Word agreement. */
+  @get @route("/{agreementId}/preview")
+  preview(...EntityContext, @path agreementId: string): FileContentResponse | ErrorResponse;
 
   @post @route("/{agreementId}/finalize")
   finalize(...EntityContext, @path agreementId: string): Agreement | ErrorResponse;
@@ -718,6 +800,9 @@ interface ExternalParticipantOperations {
   @post @route("/recipient/logout")
   logoutRecipient(): { ok: true; } | ErrorResponse;
 
+  @get @route("/installation")
+  installation(): PublicInstallation;
+
   @get @route("/entity-member-invitations/preview")
   previewEntityMemberInvitation(@query token: string): EntityMemberInvitationPreview | ErrorResponse;
 
@@ -732,6 +817,10 @@ interface ExternalParticipantOperations {
 
   @get @route("/session")
   session(): ExternalView | ErrorResponse;
+
+  /** The current PDF of a Word agreement. */
+  @get @route("/session/preview")
+  sessionPreview(): FileContentResponse | ErrorResponse;
 
   @get @route("/session/artifacts")
   sessionArtifacts(): AgreementArtifact[] | ErrorResponse;

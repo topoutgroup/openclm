@@ -7,7 +7,9 @@ import { config } from "./config.js";
 export interface RecipientSession {
   accountId: string;
   email: string;
-  authenticationMethod: "invitation" | "email_code" | "passkey";
+  // An invitation link is not enough: the sender can copy it, so it does not
+  // prove control of the recipient's email address.
+  authenticationMethod: "email_code" | "passkey";
 }
 
 declare module "hono" {
@@ -82,18 +84,15 @@ export function recipientSessionMiddleware(): MiddlewareHandler {
       });
       if (
         payload.kind !== "recipient-account" ||
-        typeof payload.email !== "string"
+        typeof payload.email !== "string" ||
+        (payload.authenticationMethod !== "passkey" &&
+          payload.authenticationMethod !== "email_code")
       )
         throw new Error("Wrong session type");
       context.set("recipientSession", {
         accountId: String(payload.sub),
         email: payload.email,
-        authenticationMethod:
-          payload.authenticationMethod === "passkey"
-            ? "passkey"
-            : payload.authenticationMethod === "invitation"
-              ? "invitation"
-              : "email_code",
+        authenticationMethod: payload.authenticationMethod,
       });
       return next();
     } catch {

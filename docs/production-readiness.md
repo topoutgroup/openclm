@@ -2,6 +2,10 @@
 
 Bytecrunch Contracts has a production-oriented application boundary and an ordinary electronic-signature implementation. Enabling that implementation remains an operator release decision: accept the intended assurance level, procure and protect the platform seal, and complete the relevant cases in the signing test plan. Treat review/collaboration, ordinary electronic signing, and any future advanced/qualified signing as separate release gates.
 
+## Live install
+
+Use `deploy/docker-compose.production.yml` with the variables in `deploy/production.env.example`. It runs every part in production mode, creates no demo accounts, and makes its own PDF seal on first start.
+
 ## Implemented safeguards
 
 - Production configuration fails closed unless PostgreSQL, OIDC, HTTPS URLs, SMTP, and non-development secrets are configured.

@@ -1,0 +1,44 @@
+{
+  "realm": "bytecrunch",
+  "enabled": true,
+  "displayName": "Contracts",
+  "registrationAllowed": false,
+  "loginWithEmailAllowed": true,
+  "duplicateEmailsAllowed": false,
+  "resetPasswordAllowed": true,
+  "bruteForceProtected": true,
+  "sslRequired": "external",
+  "clients": [
+    {
+      "clientId": "bytecrunch-contracts",
+      "name": "Contracts",
+      "enabled": true,
+      "clientAuthenticatorType": "client-secret",
+      "secret": "${OIDC_CLIENT_SECRET}",
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true,
+      "publicClient": false,
+      "redirectUris": ["${API_URL}/auth/callback", "${API_URL}/auth/entity-callback"],
+      "webOrigins": ["${WEB_URL}"],
+      "protocol": "openid-connect",
+      "attributes": { "pkce.code.challenge.method": "S256" },
+      "protocolMappers": [
+        { "name": "contracts audience", "protocol": "openid-connect", "protocolMapper": "oidc-audience-mapper", "config": { "included.client.audience": "bytecrunch-contracts", "id.token.claim": "true", "access.token.claim": "true" } },
+        { "name": "tenant", "protocol": "openid-connect", "protocolMapper": "oidc-hardcoded-claim-mapper", "config": { "claim.name": "tenant_id", "claim.value": "bytecrunch", "jsonType.label": "String", "id.token.claim": "true", "access.token.claim": "true" } }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "username": "${OWNER_EMAIL}",
+      "email": "${OWNER_EMAIL}",
+      "emailVerified": true,
+      "enabled": true,
+      "firstName": "${OWNER_FIRST_NAME}",
+      "lastName": "${OWNER_LAST_NAME}",
+      "requiredActions": ["UPDATE_PASSWORD"],
+      "credentials": [{ "type": "password", "value": "${OWNER_INITIAL_PASSWORD}", "temporary": true }]
+    }
+  ]
+}

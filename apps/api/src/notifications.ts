@@ -23,7 +23,7 @@ export function participantsForMentions(agreement: Agreement, mentions: Array<{ 
 export async function deliverNotificationOutbox(repository: Repository): Promise<number> {
   const items = await repository.claimPendingOutbox(25); let delivered = 0;
   for (const item of items) {
-    try { await sendNotificationEmail({ email: item.recipientEmail, subject: item.subject, body: item.body, actionUrl: item.actionUrl }); item.status = 'delivered'; item.deliveredAt = now(); item.lastError = null; delivered += 1; }
+    try { await sendNotificationEmail(repository, { email: item.recipientEmail, subject: item.subject, body: item.body, actionUrl: item.actionUrl }); item.status = 'delivered'; item.deliveredAt = now(); item.lastError = null; delivered += 1; }
     catch (error) { item.status = item.attempts >= config.DELIVERY_MAX_ATTEMPTS ? 'dead_letter' : 'failed'; item.lastError = error instanceof Error ? error.message : 'Delivery failed'; item.nextAttemptAt = new Date(Date.now() + Math.min(60, 2 ** item.attempts) * 60_000).toISOString(); }
     await repository.saveOutbox(item);
   }
