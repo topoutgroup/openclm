@@ -356,8 +356,15 @@ model WebhookEndpoint {
   id: string;
   url: url;
   events: string[];
+  @doc("A paused endpoint receives nothing, including retries.") enabled: boolean;
+  @doc("False for endpoints made before each had its own signing secret. Rotate the secret to give it one.") hasOwnSecret: boolean;
   createdAt: utcDateTime;
 }
+
+@doc("Events are signed as HMAC-SHA256 of `{x-bytecrunch-timestamp}.{body}`, sent as `v1=<hex>` in x-bytecrunch-signature. The secret is shown only here.")
+model WebhookEndpointWithSecret { ...WebhookEndpoint; signingSecret: string; }
+
+model UpdateWebhook { url: url; events: string[]; enabled: boolean; }
 
 model WebhookDelivery {
   id: string;
@@ -750,7 +757,11 @@ interface NotificationDeliveryOperations {
 @useAuth(ContractsOAuth2)
 interface WebhookOperations {
   @get list(): WebhookEndpoint[];
-  @post create(@body body: CreateWebhook): WebhookEndpoint | ErrorResponse;
+  @post create(@body body: CreateWebhook): { @statusCode statusCode: 201; @body endpoint: WebhookEndpointWithSecret; } | ErrorResponse;
+  @put @route("/{webhookId}") update(@path webhookId: string, @body body: UpdateWebhook): WebhookEndpoint | ErrorResponse;
+  @delete @route("/{webhookId}") remove(@path webhookId: string): { removed: true; } | ErrorResponse;
+  @post @route("/{webhookId}/rotate-secret") rotateSecret(@path webhookId: string): WebhookEndpointWithSecret | ErrorResponse;
+  @doc("Queues a webhook.test event for this endpoint.") @post @route("/{webhookId}/test") test(@path webhookId: string): WebhookDelivery | ErrorResponse;
 }
 
 @route("/v1/webhook-deliveries")

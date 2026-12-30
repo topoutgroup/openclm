@@ -1,8 +1,9 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import type { Hono } from "hono";
+import type { Context, Hono } from "hono";
 import {
   CreateIntegrationSchema,
   CreateWebhookSchema,
+  UpdateWebhookSchema,
   PublicIntegrationSchema,
   type Agreement,
   type AgreementStatus,
@@ -11,7 +12,7 @@ import { currentUser } from "../auth.js";
 import { hashIntegrationSecret } from "../integration-oauth.js";
 import { replayNotificationDelivery } from "../notifications.js";
 import type { Repository } from "../repository.js";
-import { assertWebhookUrlAllowed, replayWebhookDelivery } from "../webhooks.js";
+import { assertWebhookUrlAllowed, newWebhookSecret, publicWebhook, queueTestEvent, replayWebhookDelivery } from "../webhooks.js";
 
 type ConditionResult = {
   kind: "subject_signed" | "agreement_executed";
@@ -159,19 +160,47 @@ export function registerPlatformRoutes(
   });
 
   app.get("/v1/webhooks", async (context) =>
-    context.json(await repository.listWebhooks(currentUser(context).tenantId)),
+    context.json((await repository.listWebhooks(currentUser(context).tenantId)).map(publicWebhook)),
   );
   app.post("/v1/webhooks", async (context) => {
     const input = CreateWebhookSchema.parse(await context.req.json());
     await assertWebhookUrlAllowed(input.url);
-    return context.json(
-      await repository.createWebhook(
-        currentUser(context).tenantId,
-        input.url,
-        input.events,
-      ),
-      201,
-    );
+    const { signingSecret, secretCiphertext } = newWebhookSecret();
+    const endpoint = await repository.createWebhook(currentUser(context).tenantId, { ...input, secretCiphertext });
+    return context.json({ ...publicWebhook(endpoint), signingSecret }, 201);
+  });
+
+  const findWebhook = (context: Context) =>
+    repository.getWebhook(currentUser(context).tenantId, context.req.param("webhookId")!);
+  const webhookNotFound = (context: Context) => context.json({ error: "not_found", message: "Webhook not found." }, 404);
+  app.put("/v1/webhooks/:webhookId", async (context) => {
+    const input = UpdateWebhookSchema.parse(await context.req.json());
+    const existing = await findWebhook(context);
+    if (!existing) return webhookNotFound(context);
+    const endpoint = { ...existing, ...input };
+    await assertWebhookUrlAllowed(input.url);
+    await repository.saveWebhook(endpoint);
+    return context.json(publicWebhook(endpoint));
+  });
+  app.delete("/v1/webhooks/:webhookId", async (context) => {
+    const endpoint = await findWebhook(context);
+    if (!endpoint) return webhookNotFound(context);
+    await repository.deleteWebhook(endpoint.tenantId, endpoint.id);
+    return context.json({ removed: true });
+  });
+  app.post("/v1/webhooks/:webhookId/rotate-secret", async (context) => {
+    const existing = await findWebhook(context);
+    if (!existing) return webhookNotFound(context);
+    const { signingSecret, secretCiphertext } = newWebhookSecret();
+    const endpoint = { ...existing, secretCiphertext };
+    await repository.saveWebhook(endpoint);
+    return context.json({ ...publicWebhook(endpoint), signingSecret });
+  });
+  app.post("/v1/webhooks/:webhookId/test", async (context) => {
+    const endpoint = await findWebhook(context);
+    if (!endpoint) return webhookNotFound(context);
+    if (endpoint.enabled === false) return context.json({ error: "webhook_paused", message: "Turn this webhook on before sending a test." }, 409);
+    return context.json(await queueTestEvent(repository, endpoint));
   });
 
   app.get("/v1/webhook-deliveries", async (context) => {

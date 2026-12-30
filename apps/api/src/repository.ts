@@ -66,6 +66,9 @@ export interface WebhookEndpoint {
   tenantId: string;
   url: string;
   events: string[];
+  /** Absent on endpoints made before these existed: they are active and use the server's shared secret. */
+  enabled?: boolean;
+  secretCiphertext?: string;
   createdAt: string;
 }
 
@@ -105,7 +108,10 @@ export interface Repository {
   createAgreement(tenantId: string, input: CreateAgreement): Promise<Agreement>;
   saveAgreement(agreement: Agreement): Promise<void>;
   listWebhooks(tenantId: string): Promise<WebhookEndpoint[]>;
-  createWebhook(tenantId: string, url: string, events: string[]): Promise<WebhookEndpoint>;
+  getWebhook(tenantId: string, id: string): Promise<WebhookEndpoint | undefined>;
+  createWebhook(tenantId: string, input: Pick<WebhookEndpoint, 'url' | 'events' | 'secretCiphertext'>): Promise<WebhookEndpoint>;
+  saveWebhook(endpoint: WebhookEndpoint): Promise<void>;
+  deleteWebhook(tenantId: string, id: string): Promise<void>;
   createWebhookDeliveries(deliveries: WebhookDelivery[]): Promise<void>;
   listWebhookDeliveries(tenantId: string, limit: number): Promise<WebhookDelivery[]>;
   getWebhookDelivery(tenantId: string, id: string): Promise<WebhookDelivery | undefined>;
@@ -344,10 +350,25 @@ export class MemoryRepository implements Repository {
     return this.webhooks.filter((item) => item.tenantId === tenantId).map((item) => structuredClone(item));
   }
 
-  async createWebhook(tenantId: string, url: string, events: string[]): Promise<WebhookEndpoint> {
-    const endpoint = { id: `wh_${randomUUID()}`, tenantId, url, events, createdAt: now() };
+  async createWebhook(tenantId: string, input: Pick<WebhookEndpoint, 'url' | 'events' | 'secretCiphertext'>): Promise<WebhookEndpoint> {
+    const endpoint: WebhookEndpoint = { id: `wh_${randomUUID()}`, tenantId, enabled: true, createdAt: now(), ...input };
     this.webhooks.push(endpoint);
     return structuredClone(endpoint);
+  }
+
+  async getWebhook(tenantId: string, id: string): Promise<WebhookEndpoint | undefined> {
+    const endpoint = this.webhooks.find((item) => item.tenantId === tenantId && item.id === id);
+    return endpoint ? structuredClone(endpoint) : undefined;
+  }
+
+  async saveWebhook(endpoint: WebhookEndpoint): Promise<void> {
+    const index = this.webhooks.findIndex((item) => item.tenantId === endpoint.tenantId && item.id === endpoint.id);
+    if (index < 0) throw new Error('Webhook not found.');
+    this.webhooks[index] = structuredClone(endpoint);
+  }
+
+  async deleteWebhook(tenantId: string, id: string): Promise<void> {
+    this.webhooks = this.webhooks.filter((item) => item.tenantId !== tenantId || item.id !== id);
   }
 
   async createWebhookDeliveries(deliveries: WebhookDelivery[]): Promise<void> {
@@ -737,10 +758,24 @@ export class PostgresRepository extends MemoryRepository {
     return result.rows.map((row) => row.payload as WebhookEndpoint);
   }
 
-  override async createWebhook(tenantId: string, url: string, events: string[]): Promise<WebhookEndpoint> {
-    const endpoint = { id: `wh_${randomUUID()}`, tenantId, url, events, createdAt: now() };
+  override async createWebhook(tenantId: string, input: Pick<WebhookEndpoint, 'url' | 'events' | 'secretCiphertext'>): Promise<WebhookEndpoint> {
+    const endpoint: WebhookEndpoint = { id: `wh_${randomUUID()}`, tenantId, enabled: true, createdAt: now(), ...input };
     await this.pool.query('INSERT INTO webhook_endpoints (id, tenant_id, payload) VALUES ($1, $2, $3)', [endpoint.id, tenantId, JSON.stringify(endpoint)]);
     return endpoint;
+  }
+
+  override async getWebhook(tenantId: string, id: string): Promise<WebhookEndpoint | undefined> {
+    const result = await this.pool.query('SELECT payload FROM webhook_endpoints WHERE tenant_id=$1 AND id=$2', [tenantId, id]);
+    return result.rows[0]?.payload as WebhookEndpoint | undefined;
+  }
+
+  override async saveWebhook(endpoint: WebhookEndpoint): Promise<void> {
+    const result = await this.pool.query('UPDATE webhook_endpoints SET payload=$1 WHERE tenant_id=$2 AND id=$3', [JSON.stringify(endpoint), endpoint.tenantId, endpoint.id]);
+    if (result.rowCount === 0) throw new Error('Webhook not found.');
+  }
+
+  override async deleteWebhook(tenantId: string, id: string): Promise<void> {
+    await this.pool.query('DELETE FROM webhook_endpoints WHERE tenant_id=$1 AND id=$2', [tenantId, id]);
   }
 
   override async createWebhookDeliveries(deliveries: WebhookDelivery[]): Promise<void> {

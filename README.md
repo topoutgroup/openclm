@@ -42,7 +42,7 @@ It is designed to work as a standalone product first. Each customer legal entity
 
 - TypeSpec source with generated OpenAPI 3.1
 - Zod validation at domain, API-input, and browser-response boundaries
-- Entity-owned OAuth2 client credentials with one-time secret display, rotation, short-lived scoped tokens, and signed lifecycle webhooks
+- Entity-owned OAuth2 client credentials with one-time secret display, rotation, short-lived scoped tokens, and signed lifecycle webhooks managed in Settings, each with its own signing secret
 - External principals keyed by verified OIDC `issuer + subject`, plus short-lived signing handoffs
 - Generic integration-scoped `subject_signed` and `agreement_executed` condition evaluation
 - Append-only lifecycle events and durable, retryable, replayable webhook deliveries

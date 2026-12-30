@@ -47,7 +47,7 @@ Run the drill before launch and at least quarterly. A backup is not accepted unt
 
 Store secrets in the deployment platform's managed secret facility. Restrict access and audit reads. Rotate OIDC, SMTP, metrics, rate-limit, session, webhook, signing-provider, and storage credentials independently.
 
-Rotating `SESSION_SECRET` invalidates active staff and recipient sessions. Plan a maintenance notice. Webhook-secret rotation requires a dual-key verification window in consumers; the application currently has one active webhook key, so coordinate the cutover. Never log invitation tokens, login codes, session cookies, or artifact content in production.
+Rotating `SESSION_SECRET` invalidates active staff and recipient sessions. Plan a maintenance notice. Each webhook has its own signing secret, encrypted with `PLUGIN_ENCRYPTION_KEY`. A company administrator replaces it under Settings, Developers; the new secret applies to the next delivery, so update the receiving system straight after. `WEBHOOK_SIGNING_SECRET` signs only webhooks created before per-webhook secrets existed, until each is given its own. Never log invitation tokens, login codes, session cookies, or artifact content in production.
 
 Rotate the PDF seal before expiry and retain old public certificates for historical validation. Mount the replacement PKCS#12 credential through the secret manager, restart the API, execute a synthetic agreement, and verify it in the built-in verifier plus the chosen independent PDF validator. Rotation changes only new seals; immutable historical PDFs are never re-signed.
 

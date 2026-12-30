@@ -2641,6 +2641,41 @@ paths:
           content:
             application/json:
               schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '201':
+          description: The request has succeeded and a new resource has been created as a result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookEndpointWithSecret'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateWebhook'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+  /v1/webhooks/{webhookId}:
+    put:
+      operationId: WebhookOperations_update
+      parameters:
+        - name: webhookId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
                 anyOf:
                   - $ref: '#/components/schemas/WebhookEndpoint'
                   - $ref: '#/components/schemas/ErrorResponse'
@@ -2649,7 +2684,89 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/CreateWebhook'
+              $ref: '#/components/schemas/UpdateWebhook'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+    delete:
+      operationId: WebhookOperations_remove
+      parameters:
+        - name: webhookId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - type: object
+                    properties:
+                      removed:
+                        type: boolean
+                        enum:
+                          - true
+                    required:
+                      - removed
+                  - $ref: '#/components/schemas/ErrorResponse'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+  /v1/webhooks/{webhookId}/rotate-secret:
+    post:
+      operationId: WebhookOperations_rotateSecret
+      parameters:
+        - name: webhookId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/WebhookEndpointWithSecret'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+  /v1/webhooks/{webhookId}/test:
+    post:
+      operationId: WebhookOperations_test
+      description: Queues a webhook.test event for this endpoint.
+      parameters:
+        - name: webhookId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/WebhookDelivery'
+                  - $ref: '#/components/schemas/ErrorResponse'
       security:
         - ContractsOAuth2:
             - agreements:read
@@ -5503,6 +5620,22 @@ components:
           type: string
         comment:
           type: string
+    UpdateWebhook:
+      type: object
+      required:
+        - url
+        - events
+        - enabled
+      properties:
+        url:
+          type: string
+          format: uri
+        events:
+          type: array
+          items:
+            type: string
+        enabled:
+          type: boolean
     UploadWordDocument:
       type: object
       required:
@@ -5605,6 +5738,8 @@ components:
         - id
         - url
         - events
+        - enabled
+        - hasOwnSecret
         - createdAt
       properties:
         id:
@@ -5616,9 +5751,47 @@ components:
           type: array
           items:
             type: string
+        enabled:
+          type: boolean
+          description: A paused endpoint receives nothing, including retries.
+        hasOwnSecret:
+          type: boolean
+          description: False for endpoints made before each had its own signing secret. Rotate the secret to give it one.
         createdAt:
           type: string
           format: date-time
+    WebhookEndpointWithSecret:
+      type: object
+      required:
+        - id
+        - url
+        - events
+        - enabled
+        - hasOwnSecret
+        - createdAt
+        - signingSecret
+      properties:
+        id:
+          type: string
+        url:
+          type: string
+          format: uri
+        events:
+          type: array
+          items:
+            type: string
+        enabled:
+          type: boolean
+          description: A paused endpoint receives nothing, including retries.
+        hasOwnSecret:
+          type: boolean
+          description: False for endpoints made before each had its own signing secret. Rotate the secret to give it one.
+        createdAt:
+          type: string
+          format: date-time
+        signingSecret:
+          type: string
+      description: Events are signed as HMAC-SHA256 of `{x-bytecrunch-timestamp}.{body}`, sent as `v1=<hex>` in x-bytecrunch-signature. The secret is shown only here.
     WordDocument:
       type: object
       required:

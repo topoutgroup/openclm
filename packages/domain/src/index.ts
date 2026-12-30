@@ -816,6 +816,17 @@ export const CreateWebhookSchema = z.object({
     'agreement.voided',
   ])).min(1),
 });
+export type CreateWebhook = z.infer<typeof CreateWebhookSchema>;
+export const UpdateWebhookSchema = z.strictObject({ ...CreateWebhookSchema.shape, enabled: z.boolean() });
+export type UpdateWebhook = z.infer<typeof UpdateWebhookSchema>;
+export const WebhookEndpointSchema = z.object({
+  id: z.string().min(1), url: z.string().url(), events: z.array(z.string()), enabled: z.boolean(), createdAt: z.string().datetime(),
+  /** False for endpoints made before each had its own secret; those are signed with the server's shared one. */
+  hasOwnSecret: z.boolean(),
+});
+export type PublicWebhookEndpoint = z.infer<typeof WebhookEndpointSchema>;
+/** Returned when the signing secret is made or replaced, and never again. */
+export const WebhookEndpointWithSecretSchema = WebhookEndpointSchema.extend({ signingSecret: z.string().min(1) });
 
 export function canTransition(from: AgreementStatus, to: AgreementStatus): boolean {
   const transitions: Record<AgreementStatus, AgreementStatus[]> = {

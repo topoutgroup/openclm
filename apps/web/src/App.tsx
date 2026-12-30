@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import {
   browserSupportsWebAuthn,
   startAuthentication,
@@ -40,7 +40,6 @@ import {
   ShieldCheck,
   UserPlus,
   UsersRound,
-  Webhook,
   X,
 } from "lucide-react";
 import {
@@ -76,6 +75,8 @@ import ExternalPortal from "./ExternalPortal";
 import { ProductLogo, useBrandColors, useInstallation } from "./installation";
 import { SetupWizard } from "./SetupWizard";
 import { InstallationSettings } from "./InstallationSettings";
+import { CompanyDetails } from "./CompanyDetails";
+import { WebhookManager } from "./WebhookManager";
 import { WordEditorDialog } from "./WordEditorDialog";
 import { AgreementFieldsDialog, BlanksDialog, FieldInputs, fieldValues } from "./AgreementFields";
 import {
@@ -433,7 +434,7 @@ function AdminApp() {
               className="button button-accent"
               onClick={() => setCreating(true)}
             >
-              <Plus /> New agreement
+              <Plus /> <span className="new-agreement-label">New agreement</span>
             </button>
           </div>
         </header>
@@ -541,7 +542,8 @@ function AdminApp() {
           />
         )}
         {view === "settings" && activeMembership && (
-          <IntegrationSettings
+          <CompanySettings
+            key={activeMembership.entityId}
             entity={activeMembership.entity}
             canManage={activeMembership.permissions.includes("entity.manage")}
             onSaved={(entity) => setUser((current) => current ? {
@@ -3716,14 +3718,16 @@ function OnboardingIntegrationSetup({ entity, onError, onComplete, error }: { en
 
 type IntegrationSetupPath = 'standalone' | 'workforce' | 'embedded' | 'export';
 
-function IntegrationSetupGuide({ entity, refreshKey, compact = false }: { entity: CustomerEntity; refreshKey: number; compact?: boolean }) {
+const scrollToSection = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+
+function IntegrationSetupGuide({ entity, refreshKey, compact = false, onNavigate }: { entity: CustomerEntity; refreshKey: number; compact?: boolean; onNavigate?: (id: string) => void }) {
   const [path, setPath] = useState<IntegrationSetupPath>('standalone'); const [installations, setInstallations] = useState<PluginInstallation[]>([]); const [clients, setClients] = useState<Integration[]>([]); const [loading, setLoading] = useState(true); const [loadError, setLoadError] = useState<string>(); const [copied, setCopied] = useState(false);
   useEffect(() => { setLoading(true); setLoadError(undefined); Promise.all([api.pluginInstallations(), api.integrations()]).then(([nextInstallations, nextClients]) => { setInstallations(nextInstallations); setClients(nextClients); }).catch((cause) => setLoadError(cause instanceof Error ? cause.message : 'Readiness could not be loaded.')).finally(() => setLoading(false)); }, [entity.id, refreshKey]);
   const configured = (key: PluginManifest['key']) => installations.some((item) => item.pluginKey === key && ['configured', 'enabled'].includes(item.status)); const tested = (key: PluginManifest['key']) => installations.some((item) => item.pluginKey === key && item.status === 'enabled' && item.lastCheckedAt !== null && item.lastError === null); const sharedClient = clients.find((item) => item.mappingStrategy === 'shared_oidc');
   const participantCallback = api.participantOidcCallbackUrl(); const workforceCallback = new URL('/auth/entity-callback', api.entitySsoUrl(entity.slug)).toString();
   const backendExample = `# Exchange the entity-owned credentials on your backend only\ncurl -u '${sharedClient?.clientId ?? '<client-id>'}:$BYTECRUNCH_CLIENT_SECRET' \\\n  -H 'Content-Type: application/x-www-form-urlencoded' \\\n  --data 'grant_type=client_credentials&scope=conditions%3Aread%20signing_sessions%3Awrite' \\\n  '${new URL('/oauth/token', participantCallback).toString()}'\n\n# Ask for contract facts using sub from your verified OIDC session\ncurl -H 'Authorization: Bearer <access-token>' \\\n  -H 'Content-Type: application/json' \\\n  --data '{"integrationKey":"${sharedClient?.key ?? '<integration-key>'}","subject":"<oidc-sub>","operator":"all","conditions":[{"kind":"agreement_executed","templateKey":"mutual-nda","minimumVersion":1}]}' \\\n  '${new URL('/integration/v1/conditions/evaluate', participantCallback).toString()}'`;
   const copyExample = async () => { await navigator.clipboard.writeText(backendExample); setCopied(true); window.setTimeout(() => setCopied(false), 1800); };
-  const scrollTo = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  const scrollTo = onNavigate ?? scrollToSection;
   const pathReady = path === 'standalone' || path === 'workforce' && tested('enterprise-oidc') || path === 'embedded' && tested('participant-oidc') && Boolean(sharedClient) || path === 'export' && tested('google-drive');
   return <section className={`integration-setup-guide ${compact ? 'compact' : ''}`}>
     <div className="setup-guide-heading"><div><span className="bc-eyebrow bc-text-orange">// GUIDED SETUP</span><h2>What do you want to connect?</h2><p>Choose a path and we’ll show only the identity boundary, callback, and credentials that use case needs.</p></div><span className={`setup-readiness ${pathReady ? 'ready' : ''}`}>{loading ? 'checking…' : pathReady ? 'ready' : 'setup needed'}</span></div>
@@ -3747,10 +3751,26 @@ function SetupStep({ number, complete, title, children }: { number: string; comp
   return <article className={complete ? 'complete' : ''}><div className="setup-step-number">{complete ? <Check /> : number}</div><div><h3>{title}</h3>{children}</div></article>;
 }
 
-function IntegrationSettings({ entity, canManage, onSaved, onError }: { entity: CustomerEntity; canManage: boolean; onSaved: (entity: CustomerEntity) => void; onError: (message: string) => void }) {
+const settingsTabs = [['company', 'Company'], ['brand', 'Brand'], ['integrations', 'Integrations'], ['developers', 'Developers']] as const;
+type SettingsTab = typeof settingsTabs[number][0];
+
+function CompanySettings({ entity, canManage, onSaved, onError }: { entity: CustomerEntity; canManage: boolean; onSaved: (entity: CustomerEntity) => void; onError: (message: string | undefined) => void }) {
   const [branding, setBranding] = useState<EntityBranding>(entity.branding);
   const [busy, setBusy] = useState(false);
   const [integrationRevision, setIntegrationRevision] = useState(0);
+  const [tab, setTab] = useState<SettingsTab>('company');
+  const [target, setTarget] = useState<string>();
+  const tabs = settingsTabs.filter(([key]) => canManage || key === 'company' || key === 'brand');
+  const navigate = (id: string) => { setTab(id === 'api-clients' ? 'developers' : 'integrations'); setTarget(id); };
+  // Runs after the new tab is shown: a hidden section cannot be scrolled to.
+  useEffect(() => { if (target) { scrollToSection(target); setTarget(undefined); } }, [target]);
+  const moveTab = (event: ReactKeyboardEvent<HTMLButtonElement>, index: number) => {
+    const next = { ArrowRight: index + 1, ArrowLeft: index - 1 + tabs.length, Home: 0, End: tabs.length - 1 }[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    const key = tabs[next % tabs.length]![0]; setTab(key); document.getElementById(`settings-tab-${key}`)?.focus();
+  };
+  const panel = (key: SettingsTab) => ({ id: `settings-panel-${key}`, role: 'tabpanel', 'aria-labelledby': `settings-tab-${key}`, hidden: tab !== key });
   const readImage = (file: File, field: "logoDataUrl" | "markDataUrl") => {
     if (!['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml'].includes(file.type)) { onError('Use a PNG, JPEG, WebP, or SVG brand image.'); return; }
     if (file.size > 300_000) { onError('Brand images must be smaller than 300 KB.'); return; }
@@ -3769,14 +3789,13 @@ function IntegrationSettings({ entity, canManage, onSaved, onError }: { entity: 
       <div className="page-heading">
         <div>
           <span className="bc-eyebrow bc-text-blue">// ENTITY SETTINGS</span>
-          <h1>Identity here. Connections there.</h1>
-          <p>
-            OAuth2 clients create secure handoffs and evaluate contract
-            conditions. External subjects stay scoped to their integration; the
-            calling system decides what a satisfied condition enables.
-          </p>
+          <h1>Company settings</h1>
+          <p>These settings apply to {entity.legalName} only.</p>
         </div>
       </div>
+      <div className="settings-tabs" role="tablist" aria-label="Company settings">{tabs.map(([key, label], index) => <button key={key} type="button" role="tab" id={`settings-tab-${key}`} aria-controls={`settings-panel-${key}`} aria-selected={tab === key} tabIndex={tab === key ? 0 : -1} onKeyDown={(event) => moveTab(event, index)} onClick={() => setTab(key)}>{label}</button>)}</div>
+      <div {...panel('company')}><CompanyDetails entity={entity} canManage={canManage} onSaved={onSaved} onError={onError} /></div>
+      <div {...panel('brand')}>
       <form className="branding-settings" onSubmit={(event) => void save(event)}>
         <div className="branding-preview" style={{ '--preview-primary': branding.primaryColor, '--preview-secondary': branding.secondaryColor } as CSSProperties}>
           <div className="branding-preview-logo">{branding.logoDataUrl ? <img src={branding.logoDataUrl} alt="Square logo preview" /> : <ProductLogo compact />}</div>
@@ -3793,26 +3812,21 @@ function IntegrationSettings({ entity, canManage, onSaved, onError }: { entity: 
             <label>Secondary colour<input disabled={!canManage} type="color" value={branding.secondaryColor} onChange={(event) => setBranding((value) => ({ ...value, secondaryColor: event.target.value }))} /></label>
           </div>
           <div className="form-split">
-            <label>Logo<input disabled={!canManage} type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" onChange={(event) => { const file = event.target.files?.[0]; if (file) readImage(file, 'logoDataUrl'); }} /><small>Square company symbol, SVG or raster, up to 300 KB.</small></label>
-            <label>Logomark<input disabled={!canManage} type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" onChange={(event) => { const file = event.target.files?.[0]; if (file) readImage(file, 'markDataUrl'); }} /><small>Horizontal logo with company name, SVG or raster, up to 300 KB.</small></label>
+            <div className="installation-image"><label>Logo<input disabled={!canManage} type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" onChange={(event) => { const file = event.target.files?.[0]; if (file) readImage(file, 'logoDataUrl'); event.target.value = ''; }} /><small>Square company symbol, SVG or raster, up to 300 KB.</small></label>{branding.logoDataUrl && canManage && <div><img src={branding.logoDataUrl} alt="Logo preview" /><button type="button" className="button button-secondary button-small" onClick={() => setBranding((value) => ({ ...value, logoDataUrl: null }))}>Remove logo</button></div>}</div>
+            <div className="installation-image"><label>Logomark<input disabled={!canManage} type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" onChange={(event) => { const file = event.target.files?.[0]; if (file) readImage(file, 'markDataUrl'); event.target.value = ''; }} /><small>Horizontal logo with company name, SVG or raster, up to 300 KB.</small></label>{branding.markDataUrl && canManage && <div><img src={branding.markDataUrl} alt="Logomark preview" /><button type="button" className="button button-secondary button-small" onClick={() => setBranding((value) => ({ ...value, markDataUrl: null }))}>Remove logomark</button></div>}</div>
           </div>
           {canManage && <button className="button button-accent" disabled={busy}>{busy ? <><BusyMark /> Saving…</> : <><Save /> Save branding</>}</button>}
         </div>
       </form>
-      {canManage && <IntegrationSetupGuide entity={entity} refreshKey={integrationRevision} />}
-      {canManage && <PluginManager entity={entity} canManage onError={onError} onChanged={() => setIntegrationRevision((value) => value + 1)} />}
-      {canManage && <IntegrationClientManager entity={entity} onError={onError} onChanged={() => setIntegrationRevision((value) => value + 1)} />}
+      </div>
+      {canManage && <div {...panel('integrations')}>
+      <IntegrationSetupGuide entity={entity} refreshKey={integrationRevision} onNavigate={navigate} />
+      <PluginManager entity={entity} canManage onError={onError} onChanged={() => setIntegrationRevision((value) => value + 1)} />
+      </div>}
+      {canManage && <div {...panel('developers')}>
+      <IntegrationClientManager entity={entity} onError={onError} onChanged={() => setIntegrationRevision((value) => value + 1)} />
+      <WebhookManager onError={onError} />
       <div className="integration-grid">
-        <article>
-          <Webhook />
-          <span className="bc-eyebrow">// CALLBACKS</span>
-          <h3>Webhooks</h3>
-          <p>
-            Receive signed, idempotent events when agreements move through
-            review and execution.
-          </p>
-          <code>agreement.executed</code>
-        </article>
         <article>
           <ShieldCheck />
           <span className="bc-eyebrow">// SECURE HANDOFF</span>
@@ -3841,6 +3855,7 @@ function IntegrationSettings({ entity, canManage, onSaved, onError }: { entity: 
   }]
 }`}</pre>
       </div>
+      </div>}
     </div>
   );
 }
@@ -3856,7 +3871,7 @@ function IntegrationClientManager({ entity, onError, onChanged }: { entity: Cust
     <div className="plugin-manager-heading"><div><span className="bc-eyebrow bc-text-orange">// API CLIENTS</span><h2>Connect an entity-owned product.</h2><p>These credentials belong in the integrating backend only. A client can check contract conditions and create short-lived signing handoffs for stable user subjects.</p></div><button className="button button-accent" onClick={() => setCreating(true)}><Plus /> Add API client</button></div>
     <div className="plugin-catalog">{clients.length === 0 ? <article className="plugin-card"><div className="plugin-icon"><KeyRound /></div><h3>No API clients yet</h3><p>Create one when you are ready to connect a product backend. Ordinary standalone agreements do not need one.</p></article> : clients.map((client) => <article className="plugin-card" key={client.id}><div className="plugin-icon"><KeyRound /></div><span className="plugin-status enabled">active</span><h3>{client.name}</h3><p>{client.mappingStrategy === 'shared_oidc' ? 'Participants prove their identity directly with the configured customer OIDC provider.' : 'The trusted backend asserts participant identity. Use only when the integration owns the complete authentication boundary.'}</p><code>{client.clientId}</code><small>{client.scopes.join(' · ')}</small><div className="plugin-actions"><button className="button button-secondary button-small" disabled={Boolean(busy)} onClick={() => void rotate(client)}>{busy === `rotate-${client.key}` ? <><BusyMark /> Rotating…</> : 'Rotate secret'}</button></div></article>)}</div>
     {creating && <Dialog labelledBy="integration-client-heading" onClose={() => setCreating(false)} busy={Boolean(busy)}><header><div><span className="bc-eyebrow bc-text-orange">// MACHINE ACCESS</span><h2 id="integration-client-heading">Add API client</h2></div><IconButton label="Close API client form" onClick={() => setCreating(false)}><X /></IconButton></header><form onSubmit={(event) => void create(event)}><label>Name<input required value={name} onChange={(event) => { setName(event.target.value); if (!key) setKey(event.target.value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')); }} /><small>A recognisable name, such as FiftySixty website.</small></label><label>Key<input required pattern="[a-z0-9]+(?:-[a-z0-9]+)*" value={key} onChange={(event) => setKey(event.target.value)} /><small>A stable identifier used in API requests.</small></label><label>Participant identity<select value={strategy} onChange={(event) => setStrategy(event.target.value as typeof strategy)}><option value="shared_oidc">Customer OIDC — recommended</option><option value="host_asserted">Trusted backend assertion</option></select><small>Customer OIDC keeps Cognito or another provider as the source of truth and verifies the user before signing.</small></label><label>Allowed return URL<input required type="url" placeholder={`${window.location.origin}/contracts/complete`} value={redirectUri} onChange={(event) => setRedirectUri(event.target.value)} /><small>The exact URL to which a completed signing journey may return.</small></label>{strategy === 'shared_oidc' && <div className="inline-note"><strong>Prerequisite</strong><span>Enable Customer identity (OIDC) for this entity and register this callback with the provider:</span><code>{api.participantOidcCallbackUrl()}</code></div>}<footer><button type="button" className="button button-secondary" onClick={() => setCreating(false)}>Cancel</button><button className="button button-accent" disabled={Boolean(busy)}>{busy ? <><BusyMark /> Creating…</> : <><KeyRound /> Create client</>}</button></footer></form></Dialog>}
-    {revealed && <Dialog labelledBy="integration-secret-heading" onClose={() => setRevealed(undefined)}><header><div><span className="bc-eyebrow bc-text-orange">// SAVE THIS NOW</span><h2 id="integration-secret-heading">{revealed.name} credentials</h2></div><IconButton label="Close credentials" onClick={() => setRevealed(undefined)}><X /></IconButton></header><div className="inline-note"><strong>The client secret is shown once.</strong><span>Store it in the integrating backend’s secret manager. Never put it in browser code, logs, or source control.</span></div><label>Client ID<input readOnly value={revealed.clientId} onFocus={(event) => event.currentTarget.select()} /></label><label>Client secret<textarea readOnly rows={3} value={revealed.clientSecret} onFocus={(event) => event.currentTarget.select()} /></label><footer><button className="button button-accent" onClick={() => setRevealed(undefined)}><Check /> I have stored it</button></footer></Dialog>}
+    {revealed && <Dialog labelledBy="integration-secret-heading" onClose={() => setRevealed(undefined)}><header><div><span className="bc-eyebrow bc-text-orange">// SAVE THIS NOW</span><h2 id="integration-secret-heading">{revealed.name} credentials</h2></div><IconButton label="Close credentials" onClick={() => setRevealed(undefined)}><X /></IconButton></header><div className="modal-body"><div className="inline-note"><strong>The client secret is shown once.</strong><span>Store it in the integrating backend’s secret manager. Never put it in browser code, logs, or source control.</span></div><label>Client ID<input readOnly value={revealed.clientId} onFocus={(event) => event.currentTarget.select()} /></label><label>Client secret<textarea readOnly rows={3} value={revealed.clientSecret} onFocus={(event) => event.currentTarget.select()} /></label><footer><button className="button button-accent" onClick={() => setRevealed(undefined)}><Check /> I have stored it</button></footer></div></Dialog>}
   </section>;
 }
 
