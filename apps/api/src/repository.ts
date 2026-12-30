@@ -739,6 +739,10 @@ export class PostgresRepository extends MemoryRepository {
   constructor(connectionString: string) {
     super();
     this.pool = new Pool({ connectionString });
+    // Without these listeners Node quits when PostgreSQL goes away. The pool drops a dead connection and opens a new one
+    // for the next query. The pool only covers idle connections, so each client also needs one for a loss mid-transaction.
+    this.pool.on('connect', (client) => { client.on('error', (error) => console.error(`Database connection lost: ${error.message}`)); });
+    this.pool.on('error', () => undefined);
   }
 
   override async init(): Promise<void> {
