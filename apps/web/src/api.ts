@@ -489,6 +489,19 @@ export const api = {
     request(`/v1/agreements/${id}/send-for-signature`, AgreementSchema, {
       method: "POST",
     }),
+  voidAgreement: (id: string, reason: string) =>
+    request(`/v1/agreements/${id}/void`, AgreementSchema, {
+      method: "POST",
+      body: JSON.stringify(reason ? { reason } : {}),
+    }),
+  reopenAgreement: (id: string) =>
+    request(`/v1/agreements/${id}/reopen`, AgreementSchema, {
+      method: "POST",
+      body: JSON.stringify({
+        invalidateSignatures: true,
+        confirmation: "VOID_SIGNATURES_AND_REOPEN",
+      }),
+    }),
   prepareForSignature: (id: string) =>
     request(`/v1/agreements/${id}/prepare-for-signature`, AgreementSchema, {
       method: "POST",
@@ -646,6 +659,11 @@ export const api = {
         confirmation: "VOID_SIGNATURES_AND_REOPEN",
       }),
     }),
+  declineExternal: (reason: string) =>
+    request("/public/session/decline", ExternalViewSchema, {
+      method: "POST",
+      body: JSON.stringify(reason ? { reason } : {}),
+    }),
   externalSign: (signature: SignatureInput, passkey?: PasskeyProof) =>
     request("/public/session/sign", ExternalViewSchema, {
       method: "POST",
@@ -676,5 +694,6 @@ export const api = {
 };
 
 export function statusLabel(status: Agreement["status"]): string {
+  if (status === "voided") return "cancelled";
   return status.replaceAll("_", " ");
 }

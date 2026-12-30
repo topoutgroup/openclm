@@ -67,9 +67,12 @@ export const SignatureRecordSchema = z.object({
   consentVersion: z.string().min(1).max(40).default('2026-08-30'),
 });
 export type SignatureRecord = z.infer<typeof SignatureRecordSchema>;
+/** Why signatures stopped counting: the text was reopened, the sender cancelled, or the other side declined. */
+export const InvalidationReasonSchema = z.enum(['review_reopened', 'agreement_voided', 'agreement_declined']);
+export type InvalidationReason = z.infer<typeof InvalidationReasonSchema>;
 export const InvalidatedSignatureSchema = z.object({
   participantId: z.string().min(1), participantName: z.string().min(1).max(160), signature: SignatureRecordSchema,
-  invalidatedAt: z.string().datetime(), invalidatedByParticipantId: z.string().min(1), reason: z.literal('review_reopened'),
+  invalidatedAt: z.string().datetime(), invalidatedByParticipantId: z.string().min(1), reason: InvalidationReasonSchema,
 });
 export type InvalidatedSignature = z.infer<typeof InvalidatedSignatureSchema>;
 
@@ -79,7 +82,7 @@ export const SignatureEvidenceSchema = z.object({
   contentSha256: z.string().length(64), status: z.enum(['active', 'invalidated']), signature: SignatureRecordSchema,
   supersedesEvidenceId: z.string().min(1).nullable(),
   invalidatedAt: z.string().datetime().nullable(), invalidatedByParticipantId: z.string().min(1).nullable(),
-  invalidationReason: z.enum(['review_reopened']).nullable(), createdAt: z.string().datetime(),
+  invalidationReason: InvalidationReasonSchema.nullable(), createdAt: z.string().datetime(),
 });
 export type SignatureEvidence = z.infer<typeof SignatureEvidenceSchema>;
 
@@ -616,6 +619,13 @@ export type AgreementDocument = z.infer<typeof AgreementDocumentSchema>;
 export const KeyDatesSchema = z.object({ expiresOn: z.iso.date().nullable().default(null), renewsOn: z.iso.date().nullable().default(null) });
 export type KeyDates = z.infer<typeof KeyDatesSchema>;
 
+/** Who ended an agreement that will not be signed, and why. Both sides can see it. */
+export const AgreementClosureSchema = z.object({
+  side: z.enum(['sender', 'counterparty']), byName: z.string().min(1).max(160), reason: z.string().max(1000).nullable(), at: z.string().datetime(),
+});
+export type AgreementClosure = z.infer<typeof AgreementClosureSchema>;
+export const CloseAgreementSchema = z.object({ reason: z.string().trim().max(1000).optional() });
+
 export const AgreementSchema = z.object({
   id: z.string().min(1),
   tenantId: z.string().min(1),
@@ -653,6 +663,8 @@ export const AgreementSchema = z.object({
   signatureNotificationsSentAt: z.string().datetime().nullable().default(null),
   invalidatedSignatures: z.array(InvalidatedSignatureSchema).default([]),
   signingEnvelope: SigningEnvelopeSchema.nullable().default(null),
+  // Set when the sender cancelled the agreement or the other side declined it.
+  closure: AgreementClosureSchema.nullable().default(null),
   verificationCode: z.string().min(32).nullable().default(null),
 });
 export type Agreement = z.infer<typeof AgreementSchema>;
@@ -797,7 +809,7 @@ export const SendReviewSchema = z.object({ message: z.string().max(2000).default
 export const UpdateReviewDraftSchema = z.object({ content: z.string().min(1).max(500_000) });
 export const ReopenReviewSchema = z.object({ invalidateSignatures: z.literal(true), confirmation: z.literal('VOID_SIGNATURES_AND_REOPEN') });
 
-export const NotificationTypeSchema = z.enum(['review.assigned', 'review.returned', 'redline.created', 'redline.replied', 'redline.resolved', 'comment.created', 'participant.mentioned', 'signature.requested', 'signature.completed', 'signature.invalidated', 'agreement.executed']);
+export const NotificationTypeSchema = z.enum(['review.assigned', 'review.returned', 'redline.created', 'redline.replied', 'redline.resolved', 'comment.created', 'participant.mentioned', 'signature.requested', 'signature.completed', 'signature.invalidated', 'agreement.executed', 'agreement.voided', 'agreement.declined']);
 export type NotificationType = z.infer<typeof NotificationTypeSchema>;
 export const NotificationSchema = z.object({
   id: z.string().min(1), tenantId: z.string().min(1), recipientPersonId: z.string().min(1), recipientEmail: z.string().email(),
@@ -933,8 +945,8 @@ export function canTransition(from: AgreementStatus, to: AgreementStatus): boole
   const transitions: Record<AgreementStatus, AgreementStatus[]> = {
     draft: ['in_review', 'ready_for_signature', 'voided'],
     in_review: ['ready_for_signature', 'declined', 'voided'],
-    ready_for_signature: ['out_for_signature', 'in_review', 'voided'],
-    out_for_signature: ['partially_signed', 'executed', 'declined', 'voided', 'expired'],
+    ready_for_signature: ['out_for_signature', 'in_review', 'declined', 'voided'],
+    out_for_signature: ['partially_signed', 'in_review', 'executed', 'declined', 'voided', 'expired'],
     partially_signed: ['executed', 'in_review', 'declined', 'voided', 'expired'],
     executed: [],
     declined: [],

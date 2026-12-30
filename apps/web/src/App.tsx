@@ -85,6 +85,7 @@ import { WebhookManager } from "./WebhookManager";
 import { ExternalContractDetail, ExternalContractDialog, SignedElsewhereBadge } from "./ExternalContracts";
 import { KeyDateCell, KeyDatesPanel, UpcomingDates } from "./KeyDates";
 import { WordEditorDialog } from "./WordEditorDialog";
+import { EndAgreementDialog, closedMessage, type EndingAction } from "./AgreementLifecycle";
 import { AgreementFieldsDialog, BlanksDialog, FieldInputs, fieldValues } from "./AgreementFields";
 import {
   DirectContractEditor,
@@ -2194,6 +2195,7 @@ function AgreementDetail({
   const [busy, setBusy] = useState<string>();
   const [signing, setSigning] = useState(false);
   const [finishingReview, setFinishingReview] = useState(false);
+  const [ending, setEnding] = useState<EndingAction>();
   const [draftState, setDraftState] = useState<DraftSaveState>("saved");
   const [wordSource, setWordSource] = useState<Blob>();
   const [editingFields, setEditingFields] = useState(false);
@@ -2293,8 +2295,16 @@ function AgreementDetail({
     openSuggestions.length +
     (hasDraft ? 1 : 0) +
     agreement.documentComments.filter((item) => item.status === "open").length;
+  const closed = closedMessage(agreement);
+  const canCancel = canWrite && !["executed", "declined", "voided", "expired"].includes(agreement.status);
+  const canTakeBack =
+    canWrite &&
+    (["ready_for_signature", "out_for_signature", "partially_signed"].includes(agreement.status) ||
+      (agreement.status === "in_review" && agreement.reviewAssignedTo === "counterparty"));
   const nextBanner =
-    ownerCanSign && owner ? (
+    closed ? (
+      <NextActionBanner eyebrow="// CLOSED" waiting title={closed.title} body={closed.body} />
+    ) : ownerCanSign && owner ? (
       <NextActionBanner
         title="Your signature is required"
         body="The signing version is ready. You and the other required signatories may sign in any order."
@@ -2479,6 +2489,16 @@ function AgreementDetail({
                 )}
               </button>
             )}
+          {canCancel && (
+            <button disabled={Boolean(busy)} className="button button-secondary button-small" onClick={() => setEnding("cancel")}>
+              Cancel agreement
+            </button>
+          )}
+          {canTakeBack && (
+            <button disabled={Boolean(busy)} className="button button-secondary button-small" onClick={() => setEnding("take-back")}>
+              Take back to correct
+            </button>
+          )}
           {ownerCanSign && (
             <button
               disabled={Boolean(busy)}
@@ -2870,6 +2890,20 @@ function AgreementDetail({
             onUpdate(await api.saveAgreementDocument(agreement.id, await toUpload(document, wordFile.fileName)));
             setWordSource(undefined);
           }}
+        />
+      )}
+      {ending && (
+        <EndAgreementDialog
+          action={ending}
+          agreement={agreement}
+          busy={busy === "ending"}
+          onClose={() => setEnding(undefined)}
+          onConfirm={(reason) =>
+            void mutate(
+              () => ending === "take-back" ? api.reopenAgreement(agreement.id) : api.voidAgreement(agreement.id, reason),
+              "ending",
+            ).then(() => setEnding(undefined))
+          }
         />
       )}
       {finishingReview && (
