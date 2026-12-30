@@ -76,7 +76,7 @@ import {
   type Integration,
 } from "./api";
 import ExternalPortal from "./ExternalPortal";
-import { ProductLogo, useBrandColors, useInstallation } from "./installation";
+import { ProductLogo, usePageBrand, useInstallation } from "./installation";
 import { SetupWizard } from "./SetupWizard";
 import { InstallationSettings } from "./InstallationSettings";
 import { CompanyDetails } from "./CompanyDetails";
@@ -126,7 +126,7 @@ function App() {
 }
 
 function VerificationPage() {
-  useBrandColors();
+  usePageBrand();
   const code = decodeURIComponent(window.location.pathname.slice('/verify/'.length));
   const [result, setResult] = useState<PublicVerification>(); const [error, setError] = useState<string>(); const [busy, setBusy] = useState(false);
   useEffect(() => { if (!code) { setError('The verification code is missing.'); return; } void api.verifyAgreement(code).then(setResult).catch((cause) => setError(cause instanceof Error ? cause.message : 'Verification failed.')); }, [code]);
@@ -288,7 +288,7 @@ function AdminApp() {
   );
   const canWriteAgreements = Boolean(activeMembership?.permissions.includes("agreements.write"));
   const openedContract = externalContracts.find((item) => item.id === openContractId);
-  useBrandColors(activeMembership?.entity.branding);
+  usePageBrand(activeMembership?.entity.branding);
 
   if (!user && !loading) return <SignIn {...(error ? { error } : {})} />;
   // Offered to installation owners until it is finished, and again from the Installation page.
@@ -743,7 +743,7 @@ function EnvironmentLabel() {
 }
 
 function SignIn({ error }: { error?: string }) {
-  useBrandColors();
+  usePageBrand();
   const [companySlug, setCompanySlug] = useState('');
   return (
     <main className="signin">
@@ -819,7 +819,7 @@ function PersonalWork({
 }
 
 function RecipientInboxPage() {
-  useBrandColors();
+  usePageBrand();
   const { productName } = useInstallation();
   const [items, setItems] = useState<RecipientInboxItem[]>();
   const [passkeys, setPasskeys] = useState<Passkey[]>([]);
@@ -1333,7 +1333,7 @@ function CustomerEntityOnboarding({
         <span className="bc-eyebrow bc-text-blue">// COMPANY BRAND</span><h2>Make the workspace yours</h2>
         <label>Display name<input required value={branding.displayName ?? ''} onChange={(event) => setBranding((current) => ({ ...current, displayName: event.target.value }))} /></label>
         <div className="form-split"><label>Primary colour<input type="color" value={branding.primaryColor} onChange={(event) => setBranding((current) => ({ ...current, primaryColor: event.target.value }))} /></label><label>Secondary colour<input type="color" value={branding.secondaryColor} onChange={(event) => setBranding((current) => ({ ...current, secondaryColor: event.target.value }))} /></label></div>
-        <div className="form-split"><label>Logo<input type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" onChange={(event) => { const file = event.target.files?.[0]; if (file) readImage(file, 'logoDataUrl'); }} /><small>Square company symbol, SVG or raster, up to 300 KB.</small></label><label>Logomark<input type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" onChange={(event) => { const file = event.target.files?.[0]; if (file) readImage(file, 'markDataUrl'); }} /><small>Horizontal logo with company name, SVG or raster, up to 300 KB.</small></label></div>
+        <div className="form-split"><label>Square symbol<input type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" onChange={(event) => { const file = event.target.files?.[0]; if (file) readImage(file, 'logoDataUrl'); }} /><small>The symbol alone, without the company name. Used as the browser tab icon and in small spaces. SVG or raster, up to 300 KB.</small></label><label>Horizontal logo<input type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" onChange={(event) => { const file = event.target.files?.[0]; if (file) readImage(file, 'markDataUrl'); }} /><small>The full logo with the company name. Used in the workspace, in emails and on signed PDFs. SVG or raster, up to 300 KB.</small></label></div>
         <div className="onboarding-brand-preview" style={{ borderColor: branding.primaryColor }}><BrandIdentity branding={branding} /></div>
         {error && <div className="inline-error">{error}</div>}<footer><button type="button" className="button button-secondary" onClick={() => setStep(3)}>Skip for now</button><button disabled={busy} className="button button-accent">{busy ? <><BusyMark /> Saving…</> : <>Continue <ArrowRight /></>}</button></footer>
       </form>}
@@ -3934,8 +3934,8 @@ function CompanySettings({ entity, canManage, onSaved, onError }: { entity: Cust
       <div {...panel('brand')}>
       <form className="branding-settings" onSubmit={(event) => void save(event)}>
         <div className="branding-preview" style={{ '--preview-primary': branding.primaryColor, '--preview-secondary': branding.secondaryColor } as CSSProperties}>
-          <div className="branding-preview-logo">{branding.logoDataUrl ? <img src={branding.logoDataUrl} alt="Square logo preview" /> : <ProductLogo compact />}</div>
-          {branding.markDataUrl ? <img className="branding-preview-lockup" src={branding.markDataUrl} alt={`${branding.displayName ?? entity.legalName} logomark preview`} /> : <strong>{branding.displayName ?? entity.legalName}</strong>}
+          <div className="branding-preview-logo">{branding.logoDataUrl ? <img src={branding.logoDataUrl} alt="Square symbol preview" /> : <ProductLogo compact />}</div>
+          {branding.markDataUrl ? <img className="branding-preview-lockup" src={branding.markDataUrl} alt={`${branding.displayName ?? entity.legalName} horizontal logo preview`} /> : <strong>{branding.displayName ?? entity.legalName}</strong>}
           <span>CONTRACTS</span>
         </div>
         <div className="branding-fields">
@@ -3948,8 +3948,8 @@ function CompanySettings({ entity, canManage, onSaved, onError }: { entity: Cust
             <label>Secondary colour<input disabled={!canManage} type="color" value={branding.secondaryColor} onChange={(event) => setBranding((value) => ({ ...value, secondaryColor: event.target.value }))} /></label>
           </div>
           <div className="form-split">
-            <div className="installation-image"><label>Logo<input disabled={!canManage} type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" onChange={(event) => { const file = event.target.files?.[0]; if (file) readImage(file, 'logoDataUrl'); event.target.value = ''; }} /><small>Square company symbol, SVG or raster, up to 300 KB.</small></label>{branding.logoDataUrl && canManage && <div><img src={branding.logoDataUrl} alt="Logo preview" /><button type="button" className="button button-secondary button-small" onClick={() => setBranding((value) => ({ ...value, logoDataUrl: null }))}>Remove logo</button></div>}</div>
-            <div className="installation-image"><label>Logomark<input disabled={!canManage} type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" onChange={(event) => { const file = event.target.files?.[0]; if (file) readImage(file, 'markDataUrl'); event.target.value = ''; }} /><small>Horizontal logo with company name, SVG or raster, up to 300 KB.</small></label>{branding.markDataUrl && canManage && <div><img src={branding.markDataUrl} alt="Logomark preview" /><button type="button" className="button button-secondary button-small" onClick={() => setBranding((value) => ({ ...value, markDataUrl: null }))}>Remove logomark</button></div>}</div>
+            <div className="installation-image"><label>Square symbol<input disabled={!canManage} type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" onChange={(event) => { const file = event.target.files?.[0]; if (file) readImage(file, 'logoDataUrl'); event.target.value = ''; }} /><small>The symbol alone, without the company name. Used as the browser tab icon and in small spaces. SVG or raster, up to 300 KB.</small></label>{branding.logoDataUrl && canManage && <div><img src={branding.logoDataUrl} alt="Square symbol preview" /><button type="button" className="button button-secondary button-small" onClick={() => setBranding((value) => ({ ...value, logoDataUrl: null }))}>Remove symbol</button></div>}</div>
+            <div className="installation-image"><label>Horizontal logo<input disabled={!canManage} type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" onChange={(event) => { const file = event.target.files?.[0]; if (file) readImage(file, 'markDataUrl'); event.target.value = ''; }} /><small>The full logo with the company name. Used in the workspace, in emails and on signed PDFs. SVG or raster, up to 300 KB.</small></label>{branding.markDataUrl && canManage && <div><img src={branding.markDataUrl} alt="Horizontal logo preview" /><button type="button" className="button button-secondary button-small" onClick={() => setBranding((value) => ({ ...value, markDataUrl: null }))}>Remove logo</button></div>}</div>
           </div>
           {canManage && <button className="button button-accent" disabled={busy}>{busy ? <><BusyMark /> Saving…</> : <><Save /> Save branding</>}</button>}
         </div>

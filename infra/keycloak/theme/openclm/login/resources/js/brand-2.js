@@ -70,9 +70,15 @@
       root.style.setProperty('--brand-accent', value.accentColor);
       root.style.setProperty('--brand-on-accent', textOn(value.accentColor));
     }
-    var icon = value.iconDataUrl || value.logoDataUrl;
     var link = document.querySelector('link[rel~="icon"]');
-    if (icon && link) { link.removeAttribute('type'); link.href = icon; }
+    var tabIcon = function (icon) { if (link) { link.removeAttribute('type'); link.href = icon; } };
+    if (value.iconDataUrl) tabIcon(value.iconDataUrl);
+    else if (value.logoDataUrl) {
+      // A wide logo is unreadable in a browser tab: use it only when it is about square, otherwise show no icon.
+      var shape = new Image();
+      shape.onload = function () { var ratio = shape.naturalWidth / shape.naturalHeight; tabIcon(ratio >= 2 / 3 && ratio <= 3 / 2 ? value.logoDataUrl : 'data:,'); };
+      shape.src = value.logoDataUrl;
+    }
 
     var header = document.getElementById('kc-header-wrapper');
     if (!header) return;
