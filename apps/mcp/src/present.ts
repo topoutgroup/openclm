@@ -23,6 +23,7 @@ export function describeAgreement(agreement: Agreement, webUrl: string, contentO
   const end = Math.min(content.length, contentOffset + CONTENT_PAGE);
   return {
     ...summarizeAgreement(agreement),
+    format: rest.document ? 'word' : 'text',
     revision: rest.revision,
     templateKey: rest.templateKey,
     templateVersion: rest.templateVersion,
@@ -50,6 +51,23 @@ export function describeAgreement(agreement: Agreement, webUrl: string, contentO
     content: content.slice(contentOffset, end),
     contentLength: content.length,
     ...(end < content.length ? { nextContentOffset: end } : {}),
+  };
+}
+
+/** The template's own details, in the order they appear. */
+export function customFields(text: string): string[] {
+  return [...new Set([...text.matchAll(/\{\{custom\.([a-z0-9_]{1,80})\}\}/g)].map((match) => match[1]!))];
+}
+
+/** For the sender's side only: adds the values behind the text and changes the other side has not been sent. */
+export function describeOwnAgreement(agreement: Agreement, webUrl: string, contentOffset = 0) {
+  const fields = agreement.fieldsDraft ?? agreement.fields ?? {};
+  const document = agreement.documentDraft ?? agreement.document;
+  return {
+    ...describeAgreement(agreement, webUrl, contentOffset),
+    fields,
+    ...(document ? { missingFields: customFields(document.text).filter((key) => !fields[key]?.trim()) } : {}),
+    unsentDocumentChanges: Boolean(agreement.documentDraft || agreement.fieldsDraft),
   };
 }
 

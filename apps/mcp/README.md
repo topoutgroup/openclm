@@ -7,11 +7,13 @@ MCP server for OpenCLM with interactive views ([MCP Apps](https://github.com/mod
 | `/mcp` | Your staff: templates, agreements, redlines, comments, sending, signing, audit trail | Your identity provider (Keycloak) |
 | `/client/mcp` | The other party: read what was sent to them, redline, answer, confirm company details, sign, name a signatory | Code emailed to them |
 
-It uses standard MCP (Streamable HTTP, OAuth 2.1 with PKCE, CIMD and DCR) and nothing specific to one AI vendor.
+It uses standard MCP (Streamable HTTP, protocol 2026-07-28 with older clients still served, OAuth 2.1 with PKCE, CIMD and DCR) and nothing specific to one AI vendor.
 
 ## What the model can do, and what only you can
 
 The model can read, create templates and draft agreements, and draft redlines and comments on your turn. Drafts stay private to your side until sent.
+
+The model fills in a template's own details (`{{custom.name}}`) when it creates a draft, and is told which ones it forgot. In a Word agreement it can change them later with `set_agreement_fields`.
 
 The model can also list, add and edit records of contracts signed on other platforms, and set expiry and renewal dates. A PDF sent this way can be up to about 700 KB; add larger ones in the web app. Deleting a record is only possible in the web app or the API.
 
@@ -20,6 +22,19 @@ These are app-only tools, run by a button in the view after a second confirming 
 This depends on the host honoring app-only tool visibility and keeping `_meta` from the model.
 
 On the counterparty endpoint the app-only tools are: send back, accept or reject a redline, reply in a thread, confirm company details and authority, approve for signature, reopen review (voids signatures), sign, and nominate a signatory (sends email).
+
+## Skills
+
+The server hands every connected assistant step-by-step guidance for contract work. Nobody has to install or update anything: a new version of the server brings the new skills.
+
+| Staff | The other party |
+| --- | --- |
+| `draft-agreement`, `write-template`, `review-agreement`, `prepare-for-signature`, `record-signed-contract`, `contract-portfolio` | `review-received-agreement`, `sign-received-agreement` |
+
+- Assistants that support the [MCP Skills extension](https://modelcontextprotocol.io/extensions/skills/overview) (protocol 2026-07-28) load them by themselves when a task calls for one. Claude and Claude Code do. On Claude Team and Enterprise an owner may have to allow skills from MCP servers first.
+- Every other assistant gets the same text from the `get_skill` tool, which the server instructions point to.
+
+They are Markdown files in `skills/staff` and `skills/client`, read when the server starts. The two sides never see each other's. To change one, edit its `SKILL.md`; the folder name has to match `name` at the top. The server does not start with an invalid skill, and a test fails if a skill names a tool its server does not have.
 
 ## Assistants
 

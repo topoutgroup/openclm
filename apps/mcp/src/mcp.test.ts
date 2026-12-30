@@ -1,5 +1,5 @@
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { Client, InMemoryTransport, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { SkillsClient } from '@modelcontextprotocol/client/ext/skills';
 import { generateKeyPair, SignJWT } from 'jose';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from '../../api/src/app.js';
@@ -8,6 +8,7 @@ import { OpenClmClient, type Fetch } from './api.js';
 import { loadConfig } from './config.js';
 import { createHttpServer } from './http.js';
 import { createMcpServer } from './server.js';
+import { clientSkills, staffSkills } from './skills.js';
 import { fingerprint, Tickets } from './tickets.js';
 
 let fetcher: Fetch;
@@ -150,6 +151,61 @@ describe('tools', () => {
   });
 });
 
+describe('template details', () => {
+  const content = 'Services Agreement\n\nProject: {{custom.project_name}}\nFee: {{custom.monthly_fee}}';
+  const make = (fields?: Record<string, string>) => call('create_agreement', { title: 'Acme', templateKey: 'project', ...(fields ? { fields } : {}), counterparty: { legalName: 'Acme Ltd', people: [{ email: 'sam@acme.test' }] } });
+
+  it('asks for a forgotten detail instead of leaving a blank line', async () => {
+    await ok('create_template', { key: 'project', name: 'Project', content });
+    expect((await make({ project_name: 'Atlas' })).text).toContain('monthly_fee');
+    expect((await ok('list_agreements')).data).toHaveLength(0);
+    const filled = (await make({ project_name: 'Atlas', monthly_fee: '' })).data;
+    expect(filled.content).toMatch(/Project: Atlas\nFee: _{4,}/);
+    expect(filled).toMatchObject({ format: 'text', fields: { project_name: 'Atlas' } });
+  });
+
+  it('changes one detail of a Word agreement and keeps the rest', async () => {
+    await ok('create_template', { key: 'project', name: 'Project', content });
+    const agreement = (await make({ project_name: 'Atlas', monthly_fee: '' })).data;
+    expect((await call('set_agreement_fields', { agreementId: agreement.id, fields: { monthly_fee: '$500' } })).text).toContain('Word document');
+    const stored = (await repository.getAgreement('bytecrunch', agreement.id))!;
+    stored.document = { sha256: 'a'.repeat(64), fileName: 'project.docx', sizeBytes: 1, text: content };
+    await repository.saveAgreement(stored);
+    expect((await ok('get_agreement', { agreementId: agreement.id })).data).toMatchObject({ format: 'word', missingFields: ['monthly_fee'] });
+    const changed = (await ok('set_agreement_fields', { agreementId: agreement.id, fields: { monthly_fee: '$500' } })).data;
+    expect(changed).toMatchObject({ fields: { project_name: 'Atlas', monthly_fee: '$500' }, missingFields: [], unsentDocumentChanges: false });
+    expect(changed.content).toContain('Fee: $500');
+  });
+});
+
+describe('skills', () => {
+  it('name only tools their own server has', async () => {
+    const { tools } = await client.listTools();
+    const appOnly = (tool: (typeof tools)[number]) => (tool._meta as any)?.ui?.visibility?.join() === 'app';
+    const staff = new Set(tools.filter((tool) => !appOnly(tool)).map((tool) => tool.name));
+    const counterparty = new Set(['whoami', 'my_agreements', 'get_agreement', 'list_artifacts', 'download_artifact', 'add_redline', 'edit_redline', 'delete_redline', 'add_comment', 'edit_comment', 'delete_comment', 'show_agreements', 'review_agreement', 'get_skill']);
+    for (const [set, available] of [[staffSkills, staff], [clientSkills, counterparty]] as const) for (const skill of set.skills) for (const [file, text] of skill.files) {
+      const named = [...text.matchAll(/`([a-z]+(?:_[a-z]+)+)`/g)].map((match) => match[1]!).filter((name) => name !== 'in_review');
+      expect(named.filter((name) => !available.has(name)), `${skill.name}/${file}`).toEqual([]);
+      // Claude reads up to 100 KB a file and 1,536 characters of description.
+      expect(Buffer.byteLength(text)).toBeLessThan(100_000);
+      expect(skill.description.length).toBeLessThan(1_536);
+      for (const [, link] of text.matchAll(/\]\((references\/[^)]+)\)/g)) expect(skill.files.has(link!), link).toBe(true);
+      for (const [, other] of text.matchAll(/skill `([a-z-]+)`/g)) expect(set.skills.some((item) => item.name === other), other).toBe(true);
+    }
+  });
+
+  it('reach an assistant that cannot load skills through a tool', async () => {
+    const listed = (await ok('get_skill')).data;
+    expect(listed.map((item: any) => item.name)).toEqual(['contract-portfolio', 'draft-agreement', 'prepare-for-signature', 'record-signed-contract', 'review-agreement', 'write-template']);
+    expect((await ok('get_skill', { name: 'review-agreement' })).text).toContain('# Review, redline and negotiate');
+    expect((await ok('get_skill', { name: 'review-agreement', file: 'references/clauses.md' })).text).toContain('Liability');
+    expect((await call('get_skill', { name: 'review-agreement', file: '../../../package.json' })).isError).toBe(true);
+    expect((await call('get_skill', { name: 'review-received-agreement' })).isError).toBe(true);
+    expect(client.getInstructions()).toContain('get_skill');
+  });
+});
+
 describe('tickets', () => {
   it('expires and is tied to one person', () => {
     let now = 0;
@@ -187,7 +243,34 @@ describe('http', () => {
     expect((await post(await sign('another-app'))).status).toBe(401);
     const accepted = await post(await sign('bytecrunch-contracts'));
     expect(accepted.status).toBe(200);
-    expect(((await accepted.json()) as any).result.tools.length).toBeGreaterThan(20);
+    const event = (await accepted.text()).split('\n').find((line) => line.startsWith('data: {'))!;
+    expect(JSON.parse(event.slice(6)).result.tools.length).toBeGreaterThan(20);
     expect((await (await fetch(`${url}/.well-known/oauth-protected-resource/mcp`)).json() as any).authorization_servers).toEqual(['https://id.test/realms/x']);
+  });
+
+  it('delivers skills to a current assistant, with files that match their digests', async () => {
+    const server = createHttpServer(loadConfig({ MCP_ALLOW_UNAUTHENTICATED: 'true', OPENCLM_API_URL: 'http://api.test' }), { fetcher });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    close = () => { server.closeAllConnections(); server.close(); };
+    const connect = async (mode: 'auto' | 'legacy') => {
+      const assistant = new Client({ name: 'test', version: '1' }, { versionNegotiation: { mode } });
+      await assistant.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${(server.address() as any).port}/mcp`)));
+      return assistant;
+    };
+    const assistant = await connect('auto');
+    const loader = new SkillsClient(assistant);
+    expect(loader.supported).toBe(true);
+    const { skills } = await loader.list();
+    expect(skills).toHaveLength(6);
+    for (const skill of skills) for (const { uri } of skill.resources as Array<{ uri: string }>) {
+      const folder = skill.uri.slice(0, -'SKILL.md'.length);
+      const file = await loader.read(skill, uri.slice(folder.length));
+      expect(JSON.stringify(file).length).toBeGreaterThan(200);
+    }
+    // Older assistants still get every tool.
+    const older = await connect('legacy');
+    expect((await older.listTools()).tools.length).toBe((await assistant.listTools()).tools.length);
+    expect(((await older.callTool({ name: 'get_skill', arguments: { name: 'draft-agreement' } })) as any).content[0].text).toContain('# Draft an agreement');
+    await Promise.all([assistant.close(), older.close()]);
   });
 });

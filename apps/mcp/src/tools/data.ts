@@ -1,8 +1,7 @@
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import type { CallToolResult, ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
+import type { CallToolResult, McpServer, ToolAnnotations } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { segment } from '../api.js';
-import { describeAgreement, locate, summarizeAgreement } from '../present.js';
+import { customFields, describeAgreement, describeOwnAgreement, locate, summarizeAgreement } from '../present.js';
 import type { Session } from '../server.js';
 import type { Agreement, ExternalContract, Me, Template } from '../types.js';
 import { entityId, guarded, id, json } from './shared.js';
@@ -29,9 +28,9 @@ const given = (values: Record<string, unknown>) => Object.fromEntries(Object.ent
 
 export function registerDataTools(server: McpServer, session: Session): void {
   const api = (entity: string | undefined) => session.client.forEntity(entity);
-  const agreementResult = (agreement: Agreement) => json(describeAgreement(agreement, session.config.webUrl));
+  const agreementResult = (agreement: Agreement) => json(describeOwnAgreement(agreement, session.config.webUrl));
   /** Registers a tool whose result is one updated agreement, addressed by a path under it. */
-  const onAgreement = <Shape extends z.ZodRawShape>(
+  const onAgreement = <Shape extends Record<string, z.ZodType>>(
     name: string, description: string, annotations: ToolAnnotations, shape: Shape,
     run: (args: Record<string, any>, base: string, client: Session['client']) => Promise<Agreement>,
   ) => {
@@ -62,7 +61,7 @@ export function registerDataTools(server: McpServer, session: Session): void {
   server.registerTool('get_agreement', {
     description: 'One agreement: text, parties, participants, redlines and comments. Long text is paged with contentOffset.', annotations: READ,
     inputSchema: { agreementId: id, contentOffset: z.number().int().nonnegative().optional(), entityId },
-  }, async (args) => guarded(async () => json(describeAgreement(await api(args.entityId).agreement(args.agreementId), session.config.webUrl, args.contentOffset))));
+  }, async (args) => guarded(async () => json(describeOwnAgreement(await api(args.entityId).agreement(args.agreementId), session.config.webUrl, args.contentOffset))));
 
   server.registerTool('get_audit_trail', { description: 'The recorded history of an agreement.', annotations: READ, inputSchema: { agreementId: id, entityId } },
     async (args) => guarded(async () => json(await api(args.entityId).get(`/v1/agreements/${segment(args.agreementId)}/audit-events`))));
@@ -101,7 +100,7 @@ export function registerDataTools(server: McpServer, session: Session): void {
     async (args) => guarded(async () => json(await api(args.entityId).post('/v1/notifications/read-all'))));
 
   server.registerTool('create_template', {
-    description: 'Save a new template, or a new version of an existing key. Variables such as {{counterparty.legal_name}} are filled in per agreement.', annotations: WRITE,
+    description: 'Save a new template, or a new version of an existing key. Variables such as {{counterparty.legal_name}} are filled in per agreement, and {{custom.project_name}} asks for a detail of its own.', annotations: WRITE,
     inputSchema: { key: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/), name: z.string().min(1).max(160), description: z.string().max(500).default(''), content: z.string().min(1), entityId },
   }, async ({ entityId: entity, ...template }) => guarded(async () => json(await api(entity).post('/v1/templates', template))));
 
@@ -110,6 +109,7 @@ export function registerDataTools(server: McpServer, session: Session): void {
     inputSchema: {
       title: z.string().min(1).max(200),
       templateKey: z.string(),
+      fields: z.record(z.string(), z.string().max(4000)).default({}).describe('A value for each {{custom.name}} in the template, keyed by name. An empty value leaves a blank line on purpose.'),
       counterparty: z.object({
         legalName: z.string().min(1).max(240).optional(),
         businessAddress: z.string().max(500).optional(),
@@ -121,13 +121,24 @@ export function registerDataTools(server: McpServer, session: Session): void {
     },
   }, async (args) => guarded(async () => {
     const { people, ...entity } = args.counterparty;
+    // A text agreement takes these values only once, so a forgotten one must not become a blank line.
+    const template = (await api(args.entityId).get<Template[]>('/v1/templates')).filter((item) => item.key === args.templateKey).sort((a, b) => b.version - a.version)[0];
+    const missing = customFields(template?.content ?? '').filter((key) => !(key in args.fields));
+    if (missing.length) throw new Error(`This template also needs: ${missing.join(', ')}. Ask the person for what you do not know, then pass each in "fields". An empty value leaves a blank line.`);
     const signers = people.filter((item) => item.role === 'signatory').length;
     const agreement = await api(args.entityId).post<Agreement>('/v1/agreements', {
-      title: args.title, templateKey: args.templateKey,
+      title: args.title, templateKey: args.templateKey, fields: args.fields,
       parties: [{ role: 'counterparty', entity: Object.fromEntries(Object.entries(entity).filter(([, value]) => value)), minimumSignatures: Math.min(1, signers), participants: people }],
     });
     return agreementResult(agreement);
   }));
+
+  onAgreement('set_agreement_fields', 'Fill in or change template details ({{custom.name}}) of a Word agreement, in a draft or on your review turn. Details you leave out stay as they are. During review the change stays private until the person sends it.', WRITE,
+    { fields: z.record(z.string(), z.string().max(4000)).describe('Values keyed by name, as listed in fields and missingFields of get_agreement') },
+    async (args, base, client) => {
+      const current = await client.agreement(args.agreementId);
+      return client.put(`${base}/fields`, { fields: { ...(current.fieldsDraft ?? current.fields), ...args.fields } });
+    });
 
   const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).describe('YYYY-MM-DD');
   const keyDates = { expiresOn: day.nullable().optional(), renewsOn: day.nullable().optional() };

@@ -20,6 +20,7 @@ RUN apk upgrade --no-cache && rm -rf /usr/local/lib/node_modules/npm /usr/local/
 COPY --chown=node:node --from=runtime-deps /app/node_modules ./node_modules
 COPY --chown=node:node --from=build /app/apps/mcp/package.json ./apps/mcp/package.json
 COPY --chown=node:node --from=build /app/apps/mcp/dist ./apps/mcp/dist
+COPY --chown=node:node --from=build /app/apps/mcp/skills ./apps/mcp/skills
 USER node
 EXPOSE 3005
 CMD ["node", "apps/mcp/dist/index.js"]

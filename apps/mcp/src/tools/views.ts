@@ -1,6 +1,5 @@
 import type { registerAppTool } from '@modelcontextprotocol/ext-apps/server';
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import type { CallToolResult, ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
+import type { CallToolResult, McpServer, ToolAnnotations } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { segment } from '../api.js';
 import { describeAgreement, summarizeAgreement } from '../present.js';
@@ -67,7 +66,7 @@ export function registerViewTools(server: McpServer, session: Session, register:
    * Actions for the view's buttons only. `visibility: ['app']` hides them from the model, and the
    * ticket check still refuses a host that ignores that.
    */
-  function action<Shape extends z.ZodRawShape>(
+  function action<Shape extends Record<string, z.ZodType>>(
     name: string, description: string, shape: Shape,
     run: (args: Record<string, any>, agreement: Agreement, base: string, client: Session['client']) => Promise<string>,
   ): void {
