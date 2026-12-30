@@ -4,7 +4,7 @@ import type { AuthenticatorTransportFuture, RegistrationResponseJSON } from '@si
 import { PasskeyCredentialSchema, PasskeyProofSchema, type PasskeyCredential, type PasskeyProof } from '@bytecrunch/contracts-domain';
 import { z } from 'zod';
 import { canSetUpAuthenticator, currentUser, type AuthUser } from '../auth.js';
-import { sendSecurityEmail } from '../email.js';
+import { sendQueued } from '../email-queue.js';
 import { isInstallationOwner } from '../installation.js';
 import type { Repository } from '../repository.js';
 import { acceptPasskeyProof, createPasskeyPrompt, memberPasskeys, newPasskeyChallenge, webauthnOrigin, webauthnRPID } from '../strong-signing.js';
@@ -22,7 +22,7 @@ export function registerStrongSigningRoutes(app: Hono, repository: Repository): 
   const overview = async (user: AuthUser) => ({ passkeys: (await manageable(user)).map(shown), canConfirm: user.strongSignIn || (await mine(user)).length > 0, strongSignIn: user.strongSignIn, canSetUpAuthenticator: user.platformIdentity && canSetUpAuthenticator(), signInAgainPath: await signInAgainPath(user) });
   const proven = async (user: AuthUser, proof: PasskeyProof | undefined) => user.strongSignIn || acceptPasskeyProof(repository, proof, await mine(user), confirmation(user));
   const refuse = (context: Context) => context.json({ error: 'confirmation_required', message: 'Confirm with your passkey, or sign in again with two factors, to change this.' }, 403);
-  const notify = (user: AuthUser, email: string, subject: string, body: string) => sendSecurityEmail(repository, { entityId: user.tenantId, email, subject, body })
+  const notify = (user: AuthUser, email: string, subject: string, body: string) => sendQueued(repository, { kind: 'security', input: { entityId: user.tenantId, email, subject, body } })
     .catch((error: unknown) => console.error('Could not send a security notice:', error instanceof Error ? error.message : error));
 
   // A token holder could answer with a key made in software, which proves nothing about the person.

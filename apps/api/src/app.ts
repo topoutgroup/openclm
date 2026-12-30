@@ -50,7 +50,9 @@ import {
 import { authMiddleware, currentUser, registerAuthRoutes } from './auth.js';
 import { identityIssuerKey, sessionCanReachEntity } from './session-scope.js';
 import { config } from './config.js';
-import { sendAccessEmail, sendInvitationEmail, sendRecipientLoginCode } from './email.js';
+import { assertEmailReady } from './email.js';
+import { sendQueued, withEmailStatus } from './email-queue.js';
+import { sendParticipantInvitation } from './participant-invitations.js';
 import { createInvitationToken, currentExternalSession, externalSessionMiddleware, hashInvitationToken, setExternalSession } from './external-auth.js';
 import { hashAgreementContent, hashContent, knownFields, type Repository } from './repository.js';
 import { emitAgreementEvent } from './webhooks.js';
@@ -67,7 +69,7 @@ import { artifactStorage } from './artifact-storage.js';
 import { fileResponse } from './file-response.js';
 import { DOCX_MEDIA_TYPE, agreementPdf, copyTemplate, createTemplate, fillText, documentVariables, readWordDocument, renderDocumentPdf, storeWordDocument } from './documents.js';
 import { assertDocumentConverter } from './document-converter.js';
-import { LOGO_PATH, registerSignInServerRoutes } from './routes/sign-in-server.js';
+import { LOGO_PATH, accountRequestState, registerSignInServerRoutes, signInServerCreatesAccounts } from './routes/sign-in-server.js';
 import { rateLimit } from './rate-limit.js';
 import { metricsMiddleware, renderMetrics } from './metrics.js';
 import { signingProvider } from './signing.js';
@@ -283,7 +285,9 @@ async function prepareSigningDocument(repository: Repository, agreement: Agreeme
 
 export function createApp(repository: Repository): Hono {
   const app = new Hono();
-  app.use('*', logger());
+  const requestLog = logger();
+  // The sign-in server asks for new accounts every few seconds, which would bury everything else.
+  app.use('*', (context, next) => context.req.path.startsWith('/internal/sign-in-server') ? next() : requestLog(context, next));
   app.use('*', metricsMiddleware);
   // Webmail shows the logo in Keycloak's emails from other addresses.
   app.use(LOGO_PATH, secureHeaders({ crossOriginResourcePolicy: 'cross-origin' }));
@@ -316,6 +320,7 @@ export function createApp(repository: Repository): Hono {
   app.use('/public/recipient-auth/verify', rateLimit(repository, { namespace: 'recipient-auth-verify', limit: 30, windowSeconds: 900 }));
   app.use('/public/recipient-auth/passkey/verify', rateLimit(repository, { namespace: 'passkey-verify', limit: 30, windowSeconds: 900 }));
   app.use('/public/invitations/exchange', rateLimit(repository, { namespace: 'invitation-exchange', limit: 60, windowSeconds: 900 }));
+  app.use('/public/entity-member-invitations/account', rateLimit(repository, { namespace: 'member-account', limit: 20, windowSeconds: 900 }));
   app.use('/public/verify/*', rateLimit(repository, { namespace: 'public-verification', limit: 60, windowSeconds: 900 }));
   registerPublicInstallationRoute(app, repository);
   registerSignInServerRoutes(app, repository);
@@ -344,7 +349,18 @@ export function createApp(repository: Repository): Hono {
     if (!invitation || invitation.status !== 'pending') return context.json({ error: 'invalid_invitation', message: 'This membership invitation is no longer active.' }, 410);
     if (new Date(invitation.expiresAt).getTime() <= Date.now()) { invitation.status = 'expired'; await repository.saveEntityMemberInvitation(invitation); return context.json({ error: 'invitation_expired', message: 'This membership invitation has expired.' }, 410); }
     const entity = await repository.getCustomerEntity(invitation.entityId); if (!entity) return context.json({ error: 'not_found', message: 'The customer entity no longer exists.' }, 404);
-    return context.json({ entityName: entity.legalName, emailHint: maskEmail(invitation.email), roles: invitation.roles, expiresAt: invitation.expiresAt });
+    return context.json({ entityName: entity.legalName, emailHint: maskEmail(invitation.email), roles: invitation.roles, expiresAt: invitation.expiresAt, canCreateAccount: signInServerCreatesAccounts(), accountRequest: accountRequestState(invitation) });
+  });
+  // Has the bundled sign-in server email the invited address a link to choose a password. The answer never says whether
+  // the address already has an account, because whoever sent the invitation can open its link too.
+  app.post('/public/entity-member-invitations/account', async (context) => {
+    const { token } = z.object({ token: z.string().min(20) }).parse(await context.req.json());
+    const invitation = await repository.getEntityMemberInvitationByTokenHash(hashInvitationToken(token));
+    if (!invitation || invitation.status !== 'pending' || invitation.expiresAt <= isoNow()) return context.json({ error: 'invalid_invitation', message: 'This membership invitation is no longer active.' }, 410);
+    if (!signInServerCreatesAccounts()) return context.json({ error: 'not_available', message: 'Accounts are managed by your sign-in provider. Ask your administrator for one.' }, 409);
+    const asked = invitation.signInAccount?.requestedAt;
+    if (!asked || Date.now() - Date.parse(asked) >= 60_000) { invitation.signInAccount = { status: 'requested', requestedAt: isoNow() }; await repository.saveEntityMemberInvitation(invitation); }
+    return context.json({ accountRequest: accountRequestState(invitation) }, 202);
   });
   app.post('/public/recipient-auth/request', async (context) => {
     const { email: rawEmail } = z.object({ email: z.string().email() }).parse(await context.req.json()); const email = rawEmail.toLowerCase(); const previous = await repository.listRecipientLoginChallenges(email); const recent = previous.find((item) => item.status === 'pending' && Date.now() - new Date(item.createdAt).getTime() < 60_000);
@@ -352,7 +368,7 @@ export function createApp(repository: Repository): Hono {
     if (previous.filter((item) => Date.now() - new Date(item.createdAt).getTime() < 15 * 60_000).length >= 5) return context.json({ accepted: true, requestId: `recipient_request_${randomUUID()}`, expiresAt: new Date(Date.now() + 10 * 60_000).toISOString() }, 202);
     await Promise.all(previous.filter((item) => item.status === 'pending').map(async (item) => { item.status = 'expired'; await repository.saveRecipientLoginChallenge(item); }));
     const account = await repository.findAccountByEmail(email); const id = `recipient_login_${randomUUID()}`; const { code, codeHash } = createRecipientLoginCode(id); const challenge = RecipientLoginChallengeSchema.parse({ id, accountId: account?.id ?? null, email, codeHash, status: 'pending', attempts: 0, expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(), createdAt: isoNow(), acceptedAt: null }); await repository.createRecipientLoginChallenge(challenge);
-    if (account && (await repository.listAgreementAccesses(account.id)).length > 0) await sendRecipientLoginCode(repository, { email, name: account.displayName, code }).catch((error: unknown) => console.error('Could not send a sign-in code:', error instanceof Error ? error.message : error));
+    if (account && (await repository.listAgreementAccesses(account.id)).length > 0) await sendQueued(repository, { kind: 'login_code', subjectId: id, expiresAt: challenge.expiresAt, input: { email, name: account.displayName, code } }).catch((error: unknown) => console.error('Could not send a sign-in code:', error instanceof Error ? error.message : error));
     return context.json({ accepted: true, requestId: id, expiresAt: challenge.expiresAt, ...(config.AUTH_MODE === 'dev' && account ? { developmentCode: code } : {}) }, 202);
   });
   app.post('/public/recipient-auth/verify', async (context) => {
@@ -478,7 +494,7 @@ export function createApp(repository: Repository): Hono {
       : path.startsWith('/v1/external-contracts') ? (method === 'GET' ? 'agreements.read' : method === 'DELETE' ? 'entity.manage' : 'agreements.write')
       : path.startsWith('/v1/notifications') ? 'agreements.read'
       : path === '/v1/entity/positions' ? (method === 'GET' ? 'agreements.read' : 'entity.manage')
-      : path === '/v1/entity/profile' || path === '/v1/entity/date-reminders' ? 'entity.manage'
+      : path === '/v1/entity/profile' || path === '/v1/entity/date-reminders' || path === '/v1/entity/signer-reminders' ? 'entity.manage'
       : path.startsWith('/v1/integrations') || path.startsWith('/v1/webhooks') || path.startsWith('/v1/webhook-deliveries') || path.startsWith('/v1/notification-deliveries') ? 'entity.manage'
       : path.startsWith('/v1/entity-members') ? 'members.manage'
       : path.startsWith('/v1/entity/branding') || path === '/v1/entity/signing' ? 'entity.manage'
@@ -855,13 +871,13 @@ export function createApp(repository: Repository): Hono {
   app.get('/v1/agreements/:agreementId/invitations', async (context) => {
     const user = currentUser(context); await requiredAgreement(repository, user.tenantId, context.req.param('agreementId'));
     const invitations = await repository.listInvitations(user.tenantId, context.req.param('agreementId'));
-    return context.json(invitations.map(publicInvitation));
+    return context.json(await withEmailStatus(repository, invitations.map(publicInvitation)));
   });
 
   app.post('/v1/agreements/:agreementId/participants/:participantId/invite', async (context) => {
     const user = currentUser(context);
     const agreement = await requiredAgreement(repository, user.tenantId, context.req.param('agreementId'));
-    if (agreement.status === 'draft' || agreement.reviewAssignedTo === null) assignReview(agreement, 'counterparty', user.name);
+    if (agreement.status === 'draft' || (agreement.reviewAssignedTo === null && !['out_for_signature', 'partially_signed'].includes(agreement.status))) assignReview(agreement, 'counterparty', user.name);
     const result = await createAndSendInvitation(repository, agreement, context.req.param('participantId'), user.name);
     return context.json(result, 201);
   });
@@ -1028,22 +1044,12 @@ function conditionResultByPerson(agreements: Agreement[], personId: string, cond
 async function createAndSendInvitation(repository: Repository, agreement: Agreement, participantId: string, inviterName: string) {
   const participant = agreement.participants.find((item) => item.id === participantId);
   if (!participant) throw new Error('Participant not found.');
-  const previousInvitations = await repository.listInvitations(agreement.tenantId, agreement.id);
-  await Promise.all(previousInvitations.filter((item) => item.participantId === participantId && item.status === 'pending').map(async (item) => {
-    item.status = 'revoked'; await repository.saveInvitation(item);
-  }));
-  const { token, tokenHash } = createInvitationToken();
-  const invitation = InvitationSchema.parse({
-    id: `inv_${randomUUID()}`, tenantId: agreement.tenantId, agreementId: agreement.id, participantId,
-    email: participant.email, tokenHash, status: 'pending', createdAt: isoNow(),
-    expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(), acceptedAt: null, acceptedByAccountId: null, recoverySentAt: null,
-  });
-  await repository.createInvitation(invitation);
-  if (participant.status === 'not_invited' || participant.status === 'invited') participant.status = 'invited'; agreement.updatedAt = isoNow(); await emitAgreementEvent(repository, 'agreement.sent_for_review', agreement);
-  const invitationUrl = `${config.WEB_URL}/invite?token=${encodeURIComponent(token)}`;
-  await sendInvitationEmail(repository, { entityId: agreement.tenantId, email: participant.email, name: participant.name, agreementTitle: agreement.title, inviterName, invitationUrl });
-  // The link is a signing credential for this participant, so only the email carries it.
-  return publicInvitation(invitation);
+  await assertEmailReady(repository);
+  const first = participant.status === 'not_invited'; if (first) participant.status = 'invited';
+  // Once it is out for signature, a new link changes nothing else about the agreement.
+  if (agreement.status === 'in_review') { agreement.updatedAt = isoNow(); await emitAgreementEvent(repository, 'agreement.sent_for_review', agreement); } else if (first) await repository.saveAgreement(agreement);
+  const sent = (await sendParticipantInvitation(repository, agreement, participant, inviterName))!;
+  return { ...publicInvitation(sent.invitation), emailStatus: sent.emailStatus };
 }
 
 async function issueAccessChallenge(repository: Repository, access: import('@bytecrunch/contracts-domain').AgreementAccess, email: string, name: string, agreementTitle: string, entityId: string) {
@@ -1051,7 +1057,7 @@ async function issueAccessChallenge(repository: Repository, access: import('@byt
   const challenge = AccessChallengeSchema.parse({ id: `challenge_${randomUUID()}`, accountId: access.accountId, agreementAccessId: access.id, tokenHash, status: 'pending', expiresAt: new Date(Date.now() + 15 * 60 * 1000).toISOString(), createdAt: isoNow(), acceptedAt: null });
   await repository.createAccessChallenge(challenge);
   const accessUrl = `${config.WEB_URL}/invite?accessToken=${encodeURIComponent(token)}`;
-  await sendAccessEmail(repository, { entityId, email, name, agreementTitle, accessUrl });
+  await sendQueued(repository, { kind: 'access', subjectId: challenge.id, expiresAt: challenge.expiresAt, input: { entityId, email, name, agreementTitle, accessUrl } });
   return accessUrl;
 }
 
@@ -1061,7 +1067,7 @@ function publicInvitation(invitation: import('@bytecrunch/contracts-domain').Inv
 }
 
 function publicEntityMemberInvitation(invitation: import('@bytecrunch/contracts-domain').EntityMemberInvitation) {
-  const { tokenHash: _, ...safe } = invitation; return safe;
+  const { tokenHash: _, signInAccount: __, ...safe } = invitation; return safe;
 }
 
 function publicPasskey(credential: import('@bytecrunch/contracts-domain').PasskeyCredential) { const { publicKey: _, ...safe } = credential; return safe; }

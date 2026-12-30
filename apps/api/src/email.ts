@@ -43,6 +43,9 @@ async function mailer(repository: Repository, entityId?: string | null) {
   return { ...brand, from: config.SMTP_FROM, transport: undefined };
 }
 
+/** Fails when no email could be sent at all, so that the person who asks for one can be told at once. */
+export async function assertEmailReady(repository: Repository): Promise<void> { await mailer(repository); }
+
 export async function sendTestEmail(repository: Repository, to: string): Promise<void> {
   const mail = await mailer(repository);
   if (!mail.transport) throw new Error('No email server is configured.');
@@ -69,15 +72,15 @@ function render(brand: Brand, input: { heading: string; body: string; action?: {
 
 const supportLine = (brand: Brand) => (brand.supportEmail ? `\n\nNeed help? ${brand.supportEmail}` : '');
 
-export async function sendInvitationEmail(repository: Repository, input: { entityId: string; email: string; name: string; agreementTitle: string; inviterName: string; invitationUrl: string }): Promise<void> {
+export async function sendInvitationEmail(repository: Repository, input: { entityId: string; email: string; name: string; agreementTitle: string; inviterName: string; invitationUrl: string; reminder?: string }): Promise<void> {
   const mail = await mailer(repository, input.entityId);
   if (!mail.transport) { console.log(`Invitation for ${input.email}: ${input.invitationUrl}`); return; }
   await mail.transport.sendMail({
-    from: mail.from, attachments: mail.attachments, to: input.email, subject: `${input.inviterName} invited you to review ${input.agreementTitle}`,
-    text: `${input.name},\n\n${input.inviterName} invited you to review and, if authorised, sign “${input.agreementTitle}”.\n\nOpen the secure invitation:\n${input.invitationUrl}\n\nThis link expires in 7 days.${supportLine(mail)}`,
+    from: mail.from, attachments: mail.attachments, to: input.email, subject: input.reminder ? `Reminder: ${input.agreementTitle} is waiting for your signature` : `${input.inviterName} invited you to review ${input.agreementTitle}`,
+    text: `${input.name},\n\n${input.inviterName} invited you to review and, if authorised, sign “${input.agreementTitle}”.${input.reminder ? ' It is waiting for your signature. This new link replaces the earlier one.' : ''}\n\nOpen the secure invitation:\n${input.invitationUrl}\n\nThis link expires in 7 days.${supportLine(mail)}`,
     html: render(mail, {
-      heading: 'You’re invited to review an agreement.',
-      body: `<p>${escapeHtml(input.name)},</p><p>${escapeHtml(input.inviterName)} invited you to review and, if authorised, sign <strong>${escapeHtml(input.agreementTitle)}</strong>.</p>`,
+      heading: input.reminder ? 'An agreement is waiting for your signature.' : 'You’re invited to review an agreement.',
+      body: `<p>${escapeHtml(input.name)},</p><p>${escapeHtml(input.inviterName)} invited you to review and, if authorised, sign <strong>${escapeHtml(input.agreementTitle)}</strong>.</p>${input.reminder ? '<p>This new link replaces the earlier one.</p>' : ''}`,
       action: { label: 'Review agreement', url: input.invitationUrl }, note: 'This one-time link expires in 7 days.',
     }),
   });

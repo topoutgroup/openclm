@@ -179,6 +179,11 @@ export const DateRemindersSchema = z.strictObject({
   roles: z.array(z.enum(['administrator', 'contract_manager'])).min(1).default(['administrator', 'contract_manager']).transform((roles) => [...new Set(roles)]),
 });
 export type DateReminders = z.infer<typeof DateRemindersSchema>;
+/** Emails to people who have not signed, counted from the day signatures were requested. No days means no reminders. */
+export const SignerRemindersSchema = z.strictObject({
+  daysAfter: z.array(z.number().int().min(1).max(90)).max(6).default([3, 7, 14]).transform((days) => [...new Set(days)].sort((a, b) => a - b)),
+});
+export type SignerReminders = z.infer<typeof SignerRemindersSchema>;
 export const CustomerEntitySchema = z.object({
   id: z.string().min(1),
   slug: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
@@ -190,6 +195,7 @@ export const CustomerEntitySchema = z.object({
   // The company's own members must confirm with a passkey, or have signed in with two factors, to sign.
   requireStrongSigning: z.boolean().default(false),
   dateReminders: DateRemindersSchema.prefault({}),
+  signerReminders: SignerRemindersSchema.prefault({}),
   createdAt: z.string().datetime(),
 });
 export type CustomerEntity = z.infer<typeof CustomerEntitySchema>;
@@ -349,6 +355,8 @@ export const EntityMemberInvitationSchema = z.object({
   tokenHash: z.string().length(64), status: z.enum(['pending', 'accepted', 'revoked', 'expired']),
   invitedByAccountId: z.string().min(1), acceptedByAccountId: z.string().min(1).nullable(),
   expiresAt: z.string().datetime(), createdAt: z.string().datetime(), acceptedAt: z.string().datetime().nullable(),
+  // The person asked for an account on the bundled sign-in server, which `infra/keycloak/enable-mcp.mjs` creates.
+  signInAccount: z.object({ status: z.enum(['requested', 'done']), requestedAt: z.string().datetime() }).optional(),
 });
 export type EntityMemberInvitation = z.infer<typeof EntityMemberInvitationSchema>;
 
@@ -804,7 +812,7 @@ export const SendReviewSchema = z.object({ message: z.string().max(2000).default
 export const UpdateReviewDraftSchema = z.object({ content: z.string().min(1).max(500_000) });
 export const ReopenReviewSchema = z.object({ invalidateSignatures: z.literal(true), confirmation: z.literal('VOID_SIGNATURES_AND_REOPEN') });
 
-export const NotificationTypeSchema = z.enum(['review.assigned', 'review.returned', 'redline.created', 'redline.replied', 'redline.resolved', 'comment.created', 'participant.mentioned', 'signature.requested', 'signature.completed', 'signature.invalidated', 'agreement.executed', 'contract.expiring', 'contract.renewing']);
+export const NotificationTypeSchema = z.enum(['review.assigned', 'review.returned', 'redline.created', 'redline.replied', 'redline.resolved', 'comment.created', 'participant.mentioned', 'signature.requested', 'signature.reminder', 'signature.completed', 'signature.invalidated', 'agreement.executed', 'contract.expiring', 'contract.renewing']);
 export type NotificationType = z.infer<typeof NotificationTypeSchema>;
 export const NotificationSchema = z.object({
   id: z.string().min(1), tenantId: z.string().min(1), recipientPersonId: z.string().min(1), recipientEmail: z.string().email(),
@@ -822,6 +830,21 @@ export const NotificationOutboxSchema = z.object({
   nextAttemptAt: z.string().datetime(), lastError: z.string().nullable(), createdAt: z.string().datetime(), deliveredAt: z.string().datetime().nullable(),
 });
 export type NotificationOutbox = z.infer<typeof NotificationOutboxSchema>;
+
+/** What the sender of an invitation is told about its email. */
+export const EmailStatusSchema = z.enum(['sending', 'retrying', 'sent', 'refused', 'failed']);
+export type EmailStatus = z.infer<typeof EmailStatusSchema>;
+export const EmailOutboxSchema = z.object({
+  id: z.string().min(1), kind: z.enum(['invitation', 'access', 'login_code', 'member_invitation', 'security']),
+  // The invitation or challenge the email is for. It is not sent once that is no longer open.
+  subjectId: z.string().min(1).nullable(),
+  // Links and codes are credentials, so they are encrypted here and removed once the email is sent or given up.
+  payloadCiphertext: z.string().min(1).nullable(),
+  status: z.enum(['pending', 'sending', 'delivered', 'failed', 'dead_letter', 'cancelled']), refused: z.boolean().default(false),
+  attempts: z.number().int().nonnegative(), nextAttemptAt: z.string().datetime(), expiresAt: z.string().datetime(),
+  lastError: z.string().nullable(), createdAt: z.string().datetime(), deliveredAt: z.string().datetime().nullable(),
+});
+export type EmailOutbox = z.infer<typeof EmailOutboxSchema>;
 
 export const WebhookDeliverySchema = z.object({
   id: z.string().min(1), tenantId: z.string().min(1), endpointId: z.string().min(1),

@@ -50,6 +50,8 @@ import {
   type EntityMembership,
   type AgreementAccess,
   type AccessChallenge,
+  EmailOutboxSchema,
+  type EmailOutbox,
   type EntityMemberInvitation,
   type RecipientLoginChallenge,
   type PasskeyCredential,
@@ -88,10 +90,11 @@ export interface StoredDocument {
 export interface DeliveryQueueStats {
   notification: { pending: number; failed: number; deadLetter: number; oldestQueuedAt: string | null };
   webhook: { pending: number; failed: number; deadLetter: number; oldestQueuedAt: string | null };
+  email: { pending: number; failed: number; deadLetter: number; oldestQueuedAt: string | null };
 }
 const noPositions: CompanyPositions = { positions: [], updatedBy: null, updatedAt: null };
 export type DatedContract = { source: 'agreement' | 'external'; id: string; title: string; counterparty: string | null; keyDates: KeyDates };
-type CreateCustomerEntityInput = Omit<CustomerEntity, 'id' | 'createdAt' | 'branding' | 'requireStrongSigning' | 'dateReminders'> & {
+type CreateCustomerEntityInput = Omit<CustomerEntity, 'id' | 'createdAt' | 'branding' | 'requireStrongSigning' | 'dateReminders' | 'signerReminders'> & {
   id?: string;
   branding?: CustomerEntity['branding'];
 };
@@ -174,6 +177,13 @@ export interface Repository {
   getNotificationDelivery(tenantId: string, id: string): Promise<NotificationOutbox | undefined>;
   claimPendingOutbox(limit: number): Promise<NotificationOutbox[]>;
   saveOutbox(item: NotificationOutbox): Promise<void>;
+  /** Does nothing and returns false when an email with this id already exists. */
+  createEmail(item: EmailOutbox): Promise<boolean>;
+  getEmail(id: string): Promise<EmailOutbox | undefined>;
+  listEmailsFor(subjectIds: string[]): Promise<EmailOutbox[]>;
+  claimEmails(limit: number): Promise<EmailOutbox[]>;
+  saveEmail(item: EmailOutbox): Promise<void>;
+  listAgreementsAwaitingSignature(tenantId: string): Promise<Agreement[]>;
   deliveryQueueStats(): Promise<DeliveryQueueStats>;
   findAccountByIdentity(provider: 'dev' | 'oidc', issuer: string, subject: string): Promise<Account | undefined>;
   findOrCreateAccountByIdentity(provider: 'dev' | 'oidc', issuer: string, subject: string, email: string, displayName: string, companySsoEntityId?: string): Promise<Account>;
@@ -205,6 +215,9 @@ export interface Repository {
   getEntityMemberInvitationByTokenHash(tokenHash: string): Promise<EntityMemberInvitation | undefined>;
   listEntityMemberInvitations(entityId: string): Promise<EntityMemberInvitation[]>;
   saveEntityMemberInvitation(invitation: EntityMemberInvitation): Promise<void>;
+  /** Pending invitations whose person asked for a sign-in account since the given time. */
+  listSignInAccountRequests(since: string): Promise<EntityMemberInvitation[]>;
+  getEntityMemberInvitation(id: string): Promise<EntityMemberInvitation | undefined>;
   createRecipientLoginChallenge(challenge: RecipientLoginChallenge): Promise<void>;
   getRecipientLoginChallenge(id: string): Promise<RecipientLoginChallenge | undefined>;
   listRecipientLoginChallenges(email: string): Promise<RecipientLoginChallenge[]>;
@@ -267,6 +280,7 @@ export class MemoryRepository implements Repository {
   protected agreementAccess: AgreementAccess[] = [];
   protected accessChallenges: AccessChallenge[] = [];
   protected entityMemberInvitations: EntityMemberInvitation[] = [];
+  protected emailOutbox: EmailOutbox[] = [];
   protected recipientLoginChallenges: RecipientLoginChallenge[] = [];
   protected passkeyCredentials: PasskeyCredential[] = [];
   protected passkeyChallenges: PasskeyChallenge[] = [];
@@ -530,6 +544,12 @@ export class MemoryRepository implements Repository {
   async getNotificationDelivery(tenantId: string, id: string) { const ids = new Set(this.notifications.filter((item) => item.tenantId === tenantId).map((item) => item.id)); const item = this.notificationOutbox.find((value) => value.id === id && ids.has(value.notificationId)); return item ? structuredClone(item) : undefined; }
   async claimPendingOutbox(limit: number) { const claimed = this.notificationOutbox.filter((item) => ['pending', 'failed', 'sending'].includes(item.status) && item.nextAttemptAt <= now()).sort((a, b) => a.nextAttemptAt.localeCompare(b.nextAttemptAt)).slice(0, limit); for (const item of claimed) { item.status = 'sending'; item.attempts += 1; item.nextAttemptAt = new Date(Date.now() + 60_000).toISOString(); } return claimed.map((item) => structuredClone(item)); }
   async saveOutbox(item: NotificationOutbox) { const index = this.notificationOutbox.findIndex((value) => value.id === item.id); if (index < 0) throw new Error('Outbox item not found.'); this.notificationOutbox[index] = NotificationOutboxSchema.parse(item); }
+  async createEmail(item: EmailOutbox) { if (this.emailOutbox.some((value) => value.id === item.id)) return false; this.emailOutbox.push(EmailOutboxSchema.parse(item)); return true; }
+  async getEmail(id: string) { const value = this.emailOutbox.find((item) => item.id === id); return value ? structuredClone(value) : undefined; }
+  async listEmailsFor(subjectIds: string[]) { return this.emailOutbox.filter((item) => item.subjectId !== null && subjectIds.includes(item.subjectId)).map((item) => structuredClone(item)); }
+  async claimEmails(limit: number) { const claimed = this.emailOutbox.filter((item) => ['pending', 'failed', 'sending'].includes(item.status) && item.nextAttemptAt <= now()).slice(0, limit); for (const item of claimed) { item.status = 'sending'; item.attempts += 1; item.nextAttemptAt = new Date(Date.now() + 60_000).toISOString(); } return claimed.map((item) => structuredClone(item)); }
+  async saveEmail(item: EmailOutbox) { const index = this.emailOutbox.findIndex((value) => value.id === item.id); if (index < 0) throw new Error('Email not found.'); this.emailOutbox[index] = EmailOutboxSchema.parse(item); }
+  async listAgreementsAwaitingSignature(tenantId: string) { return (await this.listAgreements(tenantId)).filter((item) => item.status === 'out_for_signature' || item.status === 'partially_signed'); }
   async deliveryQueueStats(): Promise<DeliveryQueueStats> {
     const summarize = <T extends { status: string; createdAt: string }>(items: T[]) => ({
       pending: items.filter((item) => item.status === 'pending').length,
@@ -537,7 +557,7 @@ export class MemoryRepository implements Repository {
       deadLetter: items.filter((item) => item.status === 'dead_letter').length,
       oldestQueuedAt: items.filter((item) => ['pending', 'failed', 'sending'].includes(item.status)).sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0]?.createdAt ?? null,
     });
-    return { notification: summarize(this.notificationOutbox), webhook: summarize(this.webhookDeliveries) };
+    return { notification: summarize(this.notificationOutbox), webhook: summarize(this.webhookDeliveries), email: summarize(this.emailOutbox) };
   }
   async findAccountByIdentity(provider: 'dev' | 'oidc', issuer: string, subject: string) {
     const identity = this.authIdentities.find((item) => item.provider === provider && item.issuer === issuer && item.subject === subject);
@@ -608,6 +628,8 @@ export class MemoryRepository implements Repository {
   async saveEntityMembership(membership: EntityMembership) { const index = this.entityMemberships.findIndex((item) => item.id === membership.id); if (index < 0) throw new Error('Entity membership not found.'); this.entityMemberships[index] = EntityMembershipSchema.parse(membership); }
   async createEntityMemberInvitation(invitation: EntityMemberInvitation) { this.entityMemberInvitations.push(EntityMemberInvitationSchema.parse(invitation)); }
   async getEntityMemberInvitationByTokenHash(tokenHash: string) { const value = this.entityMemberInvitations.find((item) => item.tokenHash === tokenHash); return value ? structuredClone(value) : undefined; }
+  async listSignInAccountRequests(since: string) { return this.entityMemberInvitations.filter((item) => item.status === 'pending' && item.signInAccount?.status === 'requested' && item.signInAccount.requestedAt >= since).map((item) => structuredClone(item)); }
+  async getEntityMemberInvitation(id: string) { const value = this.entityMemberInvitations.find((item) => item.id === id); return value ? structuredClone(value) : undefined; }
   async listEntityMemberInvitations(entityId: string) { return this.entityMemberInvitations.filter((item) => item.entityId === entityId).map((item) => structuredClone(item)); }
   async saveEntityMemberInvitation(invitation: EntityMemberInvitation) { const index = this.entityMemberInvitations.findIndex((item) => item.id === invitation.id); if (index < 0) throw new Error('Entity member invitation not found.'); this.entityMemberInvitations[index] = EntityMemberInvitationSchema.parse(invitation); }
   async createRecipientLoginChallenge(challenge: RecipientLoginChallenge) { this.recipientLoginChallenges.push(RecipientLoginChallengeSchema.parse(challenge)); }
@@ -701,6 +723,9 @@ export class PostgresRepository extends MemoryRepository {
       CREATE INDEX IF NOT EXISTS notifications_recipient_idx ON notifications (tenant_id, recipient_person_id, created_at DESC);
       CREATE TABLE IF NOT EXISTS notification_outbox (id text PRIMARY KEY, notification_id text NOT NULL, status text NOT NULL, next_attempt_at timestamptz NOT NULL, payload jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
       CREATE INDEX IF NOT EXISTS notification_outbox_pending_idx ON notification_outbox (status, next_attempt_at);
+      CREATE TABLE IF NOT EXISTS email_outbox (id text PRIMARY KEY, subject_id text, status text NOT NULL, next_attempt_at timestamptz NOT NULL, payload jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
+      CREATE INDEX IF NOT EXISTS email_outbox_pending_idx ON email_outbox (status, next_attempt_at);
+      CREATE INDEX IF NOT EXISTS email_outbox_subject_idx ON email_outbox (subject_id);
       CREATE TABLE IF NOT EXISTS accounts (id text PRIMARY KEY, email text UNIQUE NOT NULL, payload jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
       CREATE TABLE IF NOT EXISTS auth_identities (id text PRIMARY KEY, provider text NOT NULL, issuer text NOT NULL, subject text NOT NULL, account_id text NOT NULL, payload jsonb NOT NULL, UNIQUE (provider, issuer, subject));
       CREATE TABLE IF NOT EXISTS customer_entities (id text PRIMARY KEY, slug text UNIQUE NOT NULL, payload jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
@@ -1043,12 +1068,23 @@ export class PostgresRepository extends MemoryRepository {
   override async getNotificationDelivery(tenantId: string, id: string) { const result = await this.pool.query('SELECT outbox.payload FROM notification_outbox outbox JOIN notifications notification ON notification.id=outbox.notification_id WHERE notification.tenant_id=$1 AND outbox.id=$2', [tenantId, id]); return result.rows[0] ? NotificationOutboxSchema.parse(result.rows[0].payload) : undefined; }
   override async claimPendingOutbox(limit: number) { const client = await this.pool.connect(); try { await client.query('BEGIN'); const result = await client.query("SELECT id,payload FROM notification_outbox WHERE status IN ('pending','failed','sending') AND next_attempt_at <= now() ORDER BY next_attempt_at FOR UPDATE SKIP LOCKED LIMIT $1", [limit]); const claimed = result.rows.map((row) => { const item = NotificationOutboxSchema.parse(row.payload); item.status = 'sending'; item.attempts += 1; item.nextAttemptAt = new Date(Date.now() + 60_000).toISOString(); return item; }); for (const item of claimed) await client.query('UPDATE notification_outbox SET payload=$1,status=$2,next_attempt_at=$3 WHERE id=$4', [JSON.stringify(item), item.status, item.nextAttemptAt, item.id]); await client.query('COMMIT'); return claimed; } catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); } }
   override async saveOutbox(item: NotificationOutbox) { NotificationOutboxSchema.parse(item); await this.pool.query('UPDATE notification_outbox SET payload=$1,status=$2,next_attempt_at=$3 WHERE id=$4',[JSON.stringify(item),item.status,item.nextAttemptAt,item.id]); }
+  override async createEmail(item: EmailOutbox) { EmailOutboxSchema.parse(item); const result = await this.pool.query('INSERT INTO email_outbox (id,subject_id,status,next_attempt_at,payload) VALUES ($1,$2,$3,$4,$5) ON CONFLICT (id) DO NOTHING', [item.id, item.subjectId, item.status, item.nextAttemptAt, JSON.stringify(item)]); return result.rowCount === 1; }
+  override async getEmail(id: string) { const result = await this.pool.query('SELECT payload FROM email_outbox WHERE id=$1', [id]); return result.rows[0] ? EmailOutboxSchema.parse(result.rows[0].payload) : undefined; }
+  override async listEmailsFor(subjectIds: string[]) { const result = await this.pool.query('SELECT payload FROM email_outbox WHERE subject_id = ANY($1)', [subjectIds]); return result.rows.map((row) => EmailOutboxSchema.parse(row.payload)); }
+  override async claimEmails(limit: number) {
+    const claim = { status: 'sending', nextAttemptAt: new Date(Date.now() + 60_000).toISOString() };
+    const result = await this.pool.query(`UPDATE email_outbox SET status=$1, next_attempt_at=$2, payload = payload || $3::jsonb || jsonb_build_object('attempts', (payload->>'attempts')::int + 1)
+      WHERE id IN (SELECT id FROM email_outbox WHERE status IN ('pending','failed','sending') AND next_attempt_at <= now() ORDER BY next_attempt_at FOR UPDATE SKIP LOCKED LIMIT $4) RETURNING payload`, [claim.status, claim.nextAttemptAt, JSON.stringify(claim), limit]);
+    return result.rows.map((row) => EmailOutboxSchema.parse(row.payload));
+  }
+  override async saveEmail(item: EmailOutbox) { EmailOutboxSchema.parse(item); await this.pool.query('UPDATE email_outbox SET payload=$1,status=$2,next_attempt_at=$3 WHERE id=$4', [JSON.stringify(item), item.status, item.nextAttemptAt, item.id]); }
+  override async listAgreementsAwaitingSignature(tenantId: string) { const result = await this.pool.query("SELECT payload FROM agreements WHERE tenant_id=$1 AND payload->>'status' IN ('out_for_signature','partially_signed')", [tenantId]); return result.rows.map((row) => AgreementSchema.parse(row.payload)); }
   override async deliveryQueueStats(): Promise<DeliveryQueueStats> {
-    const summarize = async (table: 'notification_outbox' | 'webhook_deliveries') => {
+    const summarize = async (table: 'notification_outbox' | 'webhook_deliveries' | 'email_outbox') => {
       const result = await this.pool.query(`SELECT count(*) FILTER (WHERE status='pending')::int AS pending, count(*) FILTER (WHERE status='failed')::int AS failed, count(*) FILTER (WHERE status='dead_letter')::int AS dead_letter, min(created_at) FILTER (WHERE status IN ('pending','failed','sending')) AS oldest_queued_at FROM ${table}`);
       const row = result.rows[0]; return { pending: row.pending, failed: row.failed, deadLetter: row.dead_letter, oldestQueuedAt: row.oldest_queued_at ? new Date(row.oldest_queued_at).toISOString() : null };
     };
-    const [notification, webhook] = await Promise.all([summarize('notification_outbox'), summarize('webhook_deliveries')]); return { notification, webhook };
+    const [notification, webhook, email] = await Promise.all([summarize('notification_outbox'), summarize('webhook_deliveries'), summarize('email_outbox')]); return { notification, webhook, email };
   }
   override async findAccountByIdentity(provider: 'dev' | 'oidc', issuer: string, subject: string) {
     const found = await this.pool.query('SELECT account.payload FROM auth_identities identity JOIN accounts account ON account.id=identity.account_id WHERE identity.provider=$1 AND identity.issuer=$2 AND identity.subject=$3', [provider, issuer, subject]);
@@ -1119,6 +1155,8 @@ export class PostgresRepository extends MemoryRepository {
   override async saveEntityMembership(membership: EntityMembership) { EntityMembershipSchema.parse(membership); await this.pool.query('UPDATE entity_memberships SET payload=$1 WHERE id=$2', [JSON.stringify(membership), membership.id]); }
   override async createEntityMemberInvitation(invitation: EntityMemberInvitation) { EntityMemberInvitationSchema.parse(invitation); await this.pool.query('INSERT INTO entity_member_invitations (id,entity_id,email,token_hash,payload) VALUES ($1,$2,$3,$4,$5)', [invitation.id, invitation.entityId, invitation.email, invitation.tokenHash, JSON.stringify(invitation)]); }
   override async getEntityMemberInvitationByTokenHash(tokenHash: string) { const result = await this.pool.query('SELECT payload FROM entity_member_invitations WHERE token_hash=$1', [tokenHash]); return result.rows[0] ? EntityMemberInvitationSchema.parse(result.rows[0].payload) : undefined; }
+  override async listSignInAccountRequests(since: string) { const result = await this.pool.query("SELECT payload FROM entity_member_invitations WHERE payload->>'status'='pending' AND payload->'signInAccount'->>'status'='requested' AND payload->'signInAccount'->>'requestedAt' >= $1", [since]); return result.rows.map((row) => EntityMemberInvitationSchema.parse(row.payload)); }
+  override async getEntityMemberInvitation(id: string) { const result = await this.pool.query('SELECT payload FROM entity_member_invitations WHERE id=$1', [id]); return result.rows[0] ? EntityMemberInvitationSchema.parse(result.rows[0].payload) : undefined; }
   override async listEntityMemberInvitations(entityId: string) { const result = await this.pool.query('SELECT payload FROM entity_member_invitations WHERE entity_id=$1 ORDER BY created_at DESC', [entityId]); return result.rows.map((row) => EntityMemberInvitationSchema.parse(row.payload)); }
   override async saveEntityMemberInvitation(invitation: EntityMemberInvitation) { EntityMemberInvitationSchema.parse(invitation); await this.pool.query('UPDATE entity_member_invitations SET payload=$1 WHERE id=$2', [JSON.stringify(invitation), invitation.id]); }
   override async createRecipientLoginChallenge(challenge: RecipientLoginChallenge) { RecipientLoginChallengeSchema.parse(challenge); await this.pool.query('INSERT INTO recipient_login_challenges (id,email,payload) VALUES ($1,$2,$3)', [challenge.id, challenge.email, JSON.stringify(challenge)]); }

@@ -1,4 +1,5 @@
 import { queueDateReminders } from './date-reminders.js';
+import { queueSignerReminders } from './signer-reminders.js';
 import type { Repository } from './repository.js';
 
 /**
@@ -7,6 +8,7 @@ import type { Repository } from './repository.js';
  */
 export const hourlyChecks: ReadonlyArray<{ name: string; run: (repository: Repository) => Promise<unknown> }> = [
   { name: 'Date reminders', run: (repository) => queueDateReminders(repository) },
+  { name: 'Signature reminders', run: (repository) => queueSignerReminders(repository) },
 ];
 
 export function startHourlyChecks(repository: Repository, checks = hourlyChecks): () => void {

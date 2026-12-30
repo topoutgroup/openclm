@@ -48,9 +48,11 @@ Templates, agreements, sender details, members, and policies follow the active e
 1. An administrator opens **People**, enters the recipient's email, and selects one or more role bundles.
 2. The server invalidates an older pending invitation for the same entity and email, stores only a token hash, and sends a seven-day link.
 3. Opening the link previews the customer entity, masked recipient address, roles, and expiry without consuming it.
-4. The recipient authenticates through the configured OIDC provider. The callback requires a verified email claim and returns to the invitation.
+4. The recipient signs in through the configured OIDC provider. The callback requires a verified email claim and returns to the invitation. With the bundled Keycloak, someone without an account chooses **Create your account** first (see below).
 5. Explicit acceptance requires an exact match with the verified invited email, creates or reactivates only that entity membership, and consumes the invitation.
 6. Administrators may edit role bundles or suspend entity access. The server prevents removal or suspension of the final active administrator.
+
+**Accounts for invited people.** Open registration stays off in the bundled Keycloak. The API has no rights there either: it only lists who asked for an account, at `GET /internal/sign-in-server/accounts`, and the `keycloak-mcp` service, which has those rights, reads that list every five seconds. It creates the user without a password and with an unverified email, and Keycloak emails a link to choose a password. Opening that link is what verifies the address, because the administrator who sent the invitation may know the invitation link too. Someone who already has a password or a linked identity is sent nothing and signs in as usual, and the page does not reveal which of the two applies. This needs a working email server and `OPENCLM_API_URL` on that service. With another identity provider, create the account there.
 
 An entity invitation grants application access only. It does not prove that the member has legal authority to bind the entity; signing capacity and intent are captured separately per agreement.
 

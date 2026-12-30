@@ -17,7 +17,7 @@ Never promote a staging database, signing key, invitation, or artifact volume in
 
 An execution commits signer evidence before producing adjacent PDF artifacts. If storage or the seal credential is temporarily unavailable, the agreement remains executed and no signer should sign again. After remediation call `POST /v1/agreements/{agreementId}/finalize` (or `POST /public/session/finalize` from the recipient session). Finalization is content-addressed and idempotently resumes from existing artifacts.
 
-Webhook and email delivery stop retrying after `DELIVERY_MAX_ATTEMPTS`. Both channels claim work with PostgreSQL row locks so multiple API replicas do not concurrently send the same record. Entity-scoped delivery APIs expose dead letters and permit replay after remediation. Prometheus reports pending, failed, and dead-letter counts plus the oldest queued-item age for each channel.
+Webhook and notification delivery stop retrying after `DELIVERY_MAX_ATTEMPTS`; invitation and sign-in emails stop when their link or code expires, or after two days. All channels claim work with PostgreSQL row locks so multiple API replicas do not concurrently send the same record. Entity-scoped delivery APIs expose dead letters and permit replay after remediation. Prometheus reports pending, failed, and dead-letter counts plus the oldest queued-item age for each channel.
 
 ## Backup and recovery
 

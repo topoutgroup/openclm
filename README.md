@@ -24,6 +24,7 @@ It is designed to work as a standalone product first. Each customer legal entity
 - Executed PDFs with document-native signatures, an embedded completion record, and a PAdES-B-B detached CMS platform seal
 - Records of contracts signed on other platforms: a stored PDF, a link, or both, marked "Signed elsewhere" and never sealed or verified by the app
 - Optional expiry and renewal dates, with a 90-day view on the overview and reminder emails before each date
+- Reminders to people who have not signed yet, and email retries when the mail server is down
 - Standalone completion certificates, machine-readable manifests, CMS validation reports, and public opaque-code verification
 
 ### Accounts and access
