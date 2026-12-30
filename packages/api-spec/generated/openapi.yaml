@@ -649,7 +649,7 @@ paths:
                 contentMediaType: '*/*'
     put:
       operationId: ExternalParticipantOperations_saveSessionRedlines
-      description: Compares an edited copy of the Word file with the agreement. The differences in wording replace this side's unsent suggestions; the file is not stored.
+      description: Compares an edited copy of the Word file with the agreement. The differences in wording replace your own unsent suggestions; a colleague's stay, and the answer is 409 if the copy changes the same words. The file is not stored.
       parameters: []
       responses:
         '200':
@@ -1734,7 +1734,7 @@ paths:
             - webhooks:manage
     put:
       operationId: AgreementOperations_saveRedlines
-      description: Compares an edited copy of the Word file with the agreement. The differences in wording replace the sender's unsent suggestions; the file is not stored.
+      description: Compares an edited copy of the Word file with the agreement. The differences in wording replace your own unsent suggestions; a colleague's stay, and the answer is 409 if the copy changes the same words. The file is not stored.
       parameters:
         - $ref: '#/components/parameters/EntityContext'
         - name: agreementId

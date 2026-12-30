@@ -4,6 +4,8 @@ import { Client } from 'pg';
 import { AgreementSchema, permissionsForEntityRoles, type Agreement, type EntityRole, type ExternalContract, type Notification, type RecipientInboxItem } from '@bytecrunch/contracts-domain';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from './app.js';
+import { queueDateReminders } from './date-reminders.js';
+import { queueSignerReminders } from './signer-reminders.js';
 import { config } from './config.js';
 import { MemoryRepository, PostgresRepository, type Repository } from './repository.js';
 import { inviteByEmail } from './test-support.js';
@@ -275,5 +277,32 @@ describe('company signers who open an emailed link', () => {
     const signed = await app.request('/public/session/sign', { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ intentConfirmed: true }) });
     expect(signed.status).toBe(409); expect(((await signed.json()) as { message: string }).message).toContain('requires approval');
     expect((await stored(id)).participants.find((item) => item.personId === ben.id)!.status).not.toBe('signed');
+  });
+});
+
+describe('limited contracts and approval in the work that runs over many contracts', () => {
+  it('keeps a limited contract out of the exports and date reminders of others', async () => {
+    const { repository, app, ada, ben, cleo, create, stored, notes } = await setup(); const agreement = await create(ben);
+    const lease = (await ben.call<ExternalContract>('POST', '/v1/external-contracts', { title: 'Secret lease', counterparty: 'Acme', platform: 'DocuSign', signedOn: '2026-01-01', link: 'https://example.com/1', expiresOn: '2026-07-01' })).body;
+    for (const path of [`/v1/agreements/${agreement.id}/access`, `/v1/external-contracts/${lease.id}/access`]) expect((await ben.call('PUT', path, { visibility: 'restricted', accountIds: [] })).status).toBe(200);
+    const contracts = [{ kind: 'agreement', id: agreement.id }, { kind: 'external', id: lease.id }];
+    const exported = async (by: typeof ada) => { const response = await app.request('/v1/contracts/export', { method: 'POST', headers: { ...by.headers, 'content-type': 'application/json' }, body: JSON.stringify({ contracts }) }); expect(response.status).toBe(200); return Buffer.from(await response.arrayBuffer()).toString('latin1'); };
+    for (const [person, sees] of [[cleo, false], [ben, true], [ada, true]] as const) { const zip = await exported(person); expect(zip.includes('Secret lease/')).toBe(sees); expect(zip.includes('NDA/')).toBe(sees); }
+
+    await ben.call('PUT', `/v1/agreements/${agreement.id}/key-dates`, { expiresOn: '2026-07-01', renewsOn: null }); await repository.saveAgreement({ ...await stored(agreement.id), status: 'executed' });
+    await queueDateReminders(repository, '2026-06-01'); const expiring = async (person: typeof ada) => (await notes(person)).filter((type) => type === 'contract.expiring').length;
+    expect([await expiring(cleo), await expiring(ben), await expiring(ada)]).toEqual([0, 2, 2]);
+  });
+
+  it('reminds the colleague chosen to sign, once the contract is approved, and nobody after it is cancelled', async () => {
+    const { repository, ada, ben, cleo, create, invite, stored, notes, rules } = await setup(); const agreement = await create(ben); const path = `/v1/agreements/${agreement.id}`; await invite(ben, agreement);
+    expect((await ben.call('PUT', `${path}/signers`, { accountIds: [cleo.id] })).status).toBe(200); expect((await ben.call('POST', `${path}/send-for-signature`)).status).toBe(200);
+    const reminded = async (person: typeof ada) => (await notes(person)).filter((type) => type === 'signature.reminder').length; const day = 86_400_000;
+    await rules({ approvalRequired: true, approverAccountIds: [ada.id] }); expect(await queueSignerReminders(repository, Date.now() + 3 * day)).toBe(1); expect(await reminded(cleo)).toBe(0);
+    await ben.call('POST', `${path}/approval`, { approverAccountIds: [ada.id] }); await ada.call('POST', `${path}/approval/decision`, { decision: 'approved', contentSha256: (await stored(agreement.id)).contentSha256 });
+    expect(await queueSignerReminders(repository, Date.now() + 3 * day)).toBe(1); expect([await reminded(cleo), await reminded(ben)]).toEqual([1, 0]);
+    expect((await cleo.call('POST', `${path}/void`, { reason: 'No longer needed' })).status).toBe(200); expect(await queueSignerReminders(repository, Date.now() + 8 * day)).toBe(0);
+    // The owner hears about it, although a colleague was the signer.
+    expect(await notes(ben)).toContain('agreement.voided');
   });
 });

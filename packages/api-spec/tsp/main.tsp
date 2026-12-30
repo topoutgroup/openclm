@@ -838,7 +838,7 @@ interface AgreementOperations {
   @get @route("/{agreementId}/redlines")
   redlines(...EntityContext, @path agreementId: string): FileContentResponse | ErrorResponse;
 
-  /** Compares an edited copy of the Word file with the agreement. The differences in wording replace the sender's unsent suggestions; the file is not stored. */
+  /** Compares an edited copy of the Word file with the agreement. The differences in wording replace your own unsent suggestions; a colleague's stay, and the answer is 409 if the copy changes the same words. The file is not stored. */
   @put @route("/{agreementId}/redlines")
   saveRedlines(...EntityContext, @path agreementId: string, @body body: UploadWordDocument): Agreement | ErrorResponse;
 
@@ -1102,7 +1102,7 @@ interface ExternalParticipantOperations {
   @get @route("/session/redlines")
   sessionRedlines(): FileContentResponse | ErrorResponse;
 
-  /** Compares an edited copy of the Word file with the agreement. The differences in wording replace this side's unsent suggestions; the file is not stored. */
+  /** Compares an edited copy of the Word file with the agreement. The differences in wording replace your own unsent suggestions; a colleague's stay, and the answer is 409 if the copy changes the same words. The file is not stored. */
   @put @route("/session/redlines")
   saveSessionRedlines(@body body: UploadWordDocument): ExternalView | ErrorResponse;
 

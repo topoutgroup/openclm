@@ -196,6 +196,20 @@ describe('Word agreements', () => {
       const frozen = (await repository.listAgreementArtifacts('bytecrunch', id)).find((item) => item.kind === 'signing_pdf')!; expect(Buffer.from(frozen.contentBase64!, 'base64').equals(reviewed)).toBe(true);
     });
 
+    it('keeps a colleague’s redline that an uploaded copy does not have, and refuses to replace it', async () => {
+      const { stored, repository, ours, weSave, theySend, call, id } = await review(); await theySend(); const older = await ours();
+      const { content, revision } = await stored(); const start = content.indexOf('Term');
+      expect((await call('POST', `/v1/agreements/${id}/suggestions`, { authorSubjectId: 'x', originalText: 'Term', replacementText: 'Duration', comment: '', anchor: { start, end: start + 4, revision, prefix: '', suffix: '' } })).status).toBe(201);
+      const agreement = await stored(); const colleague = agreement.suggestions[0]!; colleague.authorSubjectId = 'colleague'; await repository.saveAgreement(agreement);
+
+      expect((await weSave(edit(older, 'one year', 'two years'))).status).toBe(200);
+      expect(open(await stored())).toEqual([['Term', 'Duration'], ['one year', 'two years']]); expect((await stored()).suggestions[0]).toMatchObject({ id: colleague.id, authorSubjectId: 'colleague' });
+      expect((await weSave(edit(older, 'Term', 'Period'))).body).toMatchObject({ error: 'agreement_changed', message: expect.stringContaining('already suggested a change to “Term”') });
+      expect((await weSave(edit(await ours(), 'Between', 'Among'))).status).toBe(200);
+      expect(open(await stored())).toEqual([['Between', 'Among'], ['Term', 'Duration'], ['one year', 'two years']]);
+      expect((await weSave(older)).status).toBe(200); expect(open(await stored())).toEqual([['Term', 'Duration']]);
+    });
+
     it('finds an edit that was not tracked, and keeps a rejected one out of the file', async () => {
       const { stored, theySave, theySend, weDecide } = await review();
       const quiet = docx(p('Between ByteCrunch ApS and Buyer Ltd. Term: one year. Buyer may leave at any time.') + p('{{signature_blocks}}'));

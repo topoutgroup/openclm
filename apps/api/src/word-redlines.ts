@@ -4,7 +4,7 @@ import { MAX_WORD_DOCUMENT_BYTES } from '@bytecrunch/contracts-domain';
 import { applyEdits, documentLayout, readRevisedDocx, withoutPrivateParts, type LayoutStory, type RevisedStory, type TextEdit } from './docx-redlines.js';
 import { InvalidDocxError, fillValues, readDocx } from './docx.js';
 import { alignText, documentFields, documentVariables, fillDocument, fillText, readWordDocument, replaceWordDocument, currentRedlines } from './documents.js';
-import type { Repository } from './repository.js';
+import { ContractChangedError, type Repository } from './repository.js';
 import { diffLines } from './text-diff.js';
 
 type Range = { start: number; end: number };
@@ -42,6 +42,45 @@ export function wordPassage(agreement: Agreement, range: Range, replacementText:
   for (const { filled } of documentFields(agreement.document!)) if (start < filled.end && end > filled.start) { start = Math.min(start, filled.start); end = Math.max(end, filled.end); }
   const { content } = agreement;
   return { start, end, originalText: content.slice(start, end), replacementText: cleanReplacement(agreement, content.slice(start, range.start) + replacementText + content.slice(range.end, end)) };
+}
+
+type Change = Range & { text: string; parents: Suggestion[]; /** The stored suggestion that makes this change. */ existing?: Suggestion };
+const tokens = (text: string) => text.match(/\s+|[\p{L}\p{N}_]+|[^\s\p{L}\p{N}_]/gu) ?? [];
+
+/** Leaves the words at the edges out that stay the same. */
+function trimChange(content: string, change: Change): Change {
+  const before = tokens(content.slice(change.start, change.end)); const after = tokens(change.text); let { start, end } = change;
+  while (before.length && before[0] === after[0]) { start += before.shift()!.length; after.shift(); }
+  while (before.length && before.at(-1) === after.at(-1)) { end -= before.pop()!.length; after.pop(); }
+  return { ...change, start, end, text: after.join('') };
+}
+
+/** Nearby edits are found as one. This takes a colleague's edit out of it and returns what is left on both sides, or undefined if they cannot be told apart. */
+function splitAround(content: string, change: Change, item: Suggestion): Change[] | undefined {
+  const { start, end } = item.anchor!; if (start < change.start || end > change.end) return undefined;
+  const before = content.slice(change.start, start); const after = content.slice(end, change.end); const added = item.replacementText;
+  const places = Array.from({ length: change.text.length + 1 }, (_, at) => at).filter((at) => change.text.startsWith(added, at));
+  const at = places.find((place) => change.text.slice(0, place) === before) ?? places.find((place) => change.text.slice(place + added.length) === after) ?? (added.trim() ? places[0] : undefined);
+  if (at === undefined) return undefined;
+  const rest = [{ start: change.start, end: start, text: change.text.slice(0, at), parents: [] as Suggestion[] }, { start: end, end: change.end, text: change.text.slice(at + added.length), parents: [] as Suggestion[] }].map((part) => trimChange(content, part)).filter((part) => part.start !== part.end || part.text);
+  for (const parent of change.parents.filter((parent) => !item.inResponseToSuggestionIds.includes(parent.id))) {
+    const part = rest.find((other) => parent.anchor!.start >= other.start && parent.anchor!.end <= other.end); if (!part) return undefined; part.parents.push(parent);
+  }
+  return rest.some((part) => rangesOverlap(part, item.anchor!)) ? undefined : rest;
+}
+
+/** A colleague may have added redlines after this copy was downloaded, and only authors change their own. So those stay, unless this copy changes the same words. */
+function keepColleaguesRedlines(content: string, changes: Change[], colleagues: Suggestion[]): Change[] {
+  let result = changes;
+  for (const item of colleagues) {
+    const own: Change = { start: item.anchor!.start, end: item.anchor!.end, text: item.replacementText, parents: [], existing: item }; const touching = result.filter((change) => rangesOverlap(change, own));
+    const start = Math.min(own.start, ...touching.map((change) => change.start)); const end = Math.max(own.end, ...touching.map((change) => change.end));
+    const outcome = (items: Change[]) => splice(content.slice(start, end), items.map((change) => ({ start: change.start - start, end: change.end - start, text: change.text })));
+    const rest = touching.length === 0 || outcome(touching) === outcome([own]) ? [] : touching.length === 1 && !touching[0]!.existing ? splitAround(content, touching[0]!, item) : undefined;
+    if (!rest) throw new ContractChangedError(`A colleague already suggested a change to “${(item.originalText || item.replacementText).trim().slice(0, 80)}”. Nothing was saved. Open the document again to see it, and leave those words as they are.`);
+    result = [...result.filter((change) => !touching.includes(change)), ...rest, own];
+  }
+  return result.sort((a, b) => a.start - b.start || a.end - b.end);
 }
 
 const newSuggestion = (agreement: Agreement, authorSubjectId: string, range: Range, originalText: string, replacementText: string): Suggestion => ({
@@ -129,17 +168,24 @@ export async function suggestFromDocument(repository: Repository, agreement: Agr
     groups = merged;
   }
 
-  const created: Suggestion[] = [];
+  const changes: Change[] = [];
   for (const group of groups) {
     const before = ranges.filter((range) => !group.parents.has(range) && range.end <= group.start).reduce((sum, range) => sum + range.growth, 0); const inside = [...group.parents].reduce((sum, range) => sum + range.growth, 0);
-    const range = { start: group.start - before, end: group.end - before - inside }; const originalText = content.slice(range.start, range.end);
-    const replacementText = cleanReplacement(agreement, splice(expected.slice(group.start, group.end), group.edits.map((edit) => ({ start: edit.start - group.start, end: edit.end - group.start, text: edit.text }))));
+    const range = { start: group.start - before, end: group.end - before - inside };
+    const text = cleanReplacement(agreement, splice(expected.slice(group.start, group.end), group.edits.map((edit) => ({ start: edit.start - group.start, end: edit.end - group.start, text: edit.text }))));
     // Taking the other side's change out again is a decision, which is made by keeping the original.
-    if (replacementText === originalText) continue;
-    const parents = [...group.parents].map((parent) => parent.item); const suggestion = newSuggestion(agreement, authorId, range, originalText, replacementText); suggestion.inResponseToSuggestionIds = parents.map((parent) => parent.id);
-    const available = previous.filter((item) => !created.some((other) => other.id === item.id)); const unchanged = available.find((item) => item.anchor!.start === range.start && item.anchor!.end === range.end && item.replacementText === replacementText);
-    const edited = unchanged ?? available.find((item) => item.authorSubjectId === authorId && rangesOverlap(item.anchor!, range));
-    if (edited) Object.assign(suggestion, { id: edited.id, authorSubjectId: edited.authorSubjectId, comment: edited.comment, messages: edited.messages, mentions: edited.mentions, createdAt: edited.createdAt });
+    if (text !== content.slice(range.start, range.end)) changes.push({ ...range, text, parents: [...group.parents].map((parent) => parent.item) });
+  }
+
+  const created: Suggestion[] = []; const mine = previous.filter((item) => item.authorSubjectId === authorId);
+  for (const { existing, parents: answered, text, ...range } of keepColleaguesRedlines(content, changes, previous.filter((item) => !mine.includes(item)))) {
+    const parents = existing ? kept.filter((item) => existing.inResponseToSuggestionIds.includes(item.id)) : answered; const suggestion = existing ?? newSuggestion(agreement, authorId, range, content.slice(range.start, range.end), text);
+    if (!existing) {
+      suggestion.inResponseToSuggestionIds = parents.map((parent) => parent.id);
+      const available = mine.filter((item) => !created.some((other) => other.id === item.id));
+      const edited = available.find((item) => item.anchor!.start === range.start && item.anchor!.end === range.end && item.replacementText === text) ?? available.find((item) => rangesOverlap(item.anchor!, range));
+      if (edited) Object.assign(suggestion, { id: edited.id, comment: edited.comment, messages: edited.messages, mentions: edited.mentions, createdAt: edited.createdAt });
+    }
     for (const parent of parents) { parent.status = 'countered'; parent.resolvedAt = new Date().toISOString(); parent.counteredBySuggestionId = suggestion.id; }
     created.push(suggestion);
   }
