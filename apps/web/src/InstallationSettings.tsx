@@ -1,16 +1,18 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { ArrowRight, Save, Trash2, UserPlus } from 'lucide-react';
+import { ArrowRight, Save, Send, Trash2, UserPlus } from 'lucide-react';
 import type { InstallationAuditEvent, InstallationSettings as Settings, InstallationView } from '@bytecrunch/contracts-domain';
 import { api } from './api';
 import { BusyMark, IconButton } from './components';
+import { EmailFields, emailDraft, emailUpdate, emptyEmail } from './EmailFields';
 import { useInstallation } from './installation';
 
-const fieldLabels: Record<string, string> = { productName: 'Product name', logoDataUrl: 'Logo', iconDataUrl: 'Square symbol', accentColor: 'Primary colour', secondaryColor: 'Secondary colour', supportEmail: 'Support email', footerText: 'Footer text', sourceUrl: 'Source code link', email: 'Email server' };
+const fieldLabels: Record<string, string> = { productName: 'Product name', logoDataUrl: 'Logo', iconDataUrl: 'Square symbol', accentColor: 'Primary colour', secondaryColor: 'Secondary colour', supportEmail: 'Support email', footerText: 'Footer text', sourceUrl: 'Source code link', email: 'Email server', 'email.host': 'Email server', 'email.port': 'Email port', 'email.security': 'Email security', 'email.username': 'Email username', 'email.from': 'Email sender' };
 
 function describe(event: InstallationAuditEvent): string {
   return event.changes.map((change) => event.type === 'owner.added' ? `Added ${change.after} as an owner`
     : event.type === 'owner.removed' ? `Removed ${change.before} as an owner`
     : event.type === 'setup.completed' ? 'Finished first-run setup'
+    : change.field === 'email.password' ? (change.after ? 'Email password changed' : 'Email password removed')
     : `${fieldLabels[change.field] ?? change.field} changed from “${change.before ?? 'empty'}” to “${change.after ?? 'empty'}”`).join('. ');
 }
 
@@ -18,6 +20,8 @@ export function InstallationSettings({ currentEmail, onOwnershipLost, onError }:
   const { update } = useInstallation();
   const [installation, setInstallation] = useState<InstallationView>();
   const [draft, setDraft] = useState<Settings>();
+  const [mail, setMail] = useState(emptyEmail);
+  const [mailNotice, setMailNotice] = useState<string>();
   const [ownerEmail, setOwnerEmail] = useState('');
   const [busy, setBusy] = useState<string>();
 
@@ -27,7 +31,7 @@ export function InstallationSettings({ currentEmail, onOwnershipLost, onError }:
     catch (cause) { onError(cause instanceof Error ? cause.message : 'Could not update the installation.'); }
     finally { setBusy(undefined); }
   };
-  useEffect(() => { void run('load', api.installation, (value) => setDraft(value.settings)); }, []);
+  useEffect(() => { void run('load', api.installation, (value) => { setDraft(value.settings); setMail(emailDraft(value)); }); }, []);
 
   const change = (values: Partial<Settings>) => setDraft((current) => current && { ...current, ...values });
   const saveSettings = (event: FormEvent) => {
@@ -41,6 +45,23 @@ export function InstallationSettings({ currentEmail, onOwnershipLost, onError }:
     if (!['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml'].includes(file.type) || file.size > 300_000) { onError('Use a PNG, JPEG, WebP, or SVG image smaller than 300 KB.'); return; }
     onError(undefined);
     const reader = new FileReader(); reader.onload = () => change({ [field]: String(reader.result) }); reader.readAsDataURL(file);
+  };
+  const mailChanged = installation && JSON.stringify(mail) !== JSON.stringify(emailDraft(installation));
+  const editMail = (value: typeof mail) => { setMail(value); setMailNotice(undefined); };
+  const saveMail = (event: FormEvent) => {
+    event.preventDefault(); setMailNotice(undefined);
+    void run('mail', () => api.updateEmailSettings(emailUpdate(mail)), (value) => { setMail(emailDraft(value)); setMailNotice('Email settings saved.'); });
+  };
+  const testMail = async () => {
+    setBusy('mail-test'); onError(undefined); setMailNotice(undefined);
+    try { const { sentTo } = await api.testEmail(); setMailNotice(`Test message sent to ${sentTo}. Check that it arrived.`); }
+    catch (cause) { onError(cause instanceof Error ? cause.message : 'Could not send a test message.'); }
+    finally { setBusy(undefined); }
+  };
+  const removeMail = () => {
+    if (!window.confirm(installation?.serverEmail ? `Remove these settings and send through ${installation.serverEmail.host} again?` : 'Remove these settings? Invitations and sign-in codes cannot be sent until email is set up again.')) return;
+    setMailNotice(undefined);
+    void run('mail-remove', api.removeEmailSettings, (value) => { setMail(emailDraft(value)); setMailNotice('Email settings removed.'); });
   };
   const addOwner = (event: FormEvent) => { event.preventDefault(); void run('owner', () => api.addInstallationOwner(ownerEmail), () => setOwnerEmail('')); };
   const removeOwner = async (email: string) => {
@@ -92,6 +113,22 @@ export function InstallationSettings({ currentEmail, onOwnershipLost, onError }:
               <button className="button button-secondary" disabled={Boolean(busy)}>{busy === 'owner' ? <><BusyMark /> Adding…</> : <><UserPlus /> Add owner <ArrowRight /></>}</button>
             </form>
           </div>
+        </section>
+        <section className="installation-email">
+          <div className="section-title"><div><span className="bc-eyebrow">// EMAIL</span><h2>Email sending</h2></div></div>
+          <form onSubmit={saveMail}>
+            <p>{installation.email ? 'Invitations, notifications and sign-in codes go out through this server.'
+              : installation.serverEmail ? 'Email uses the settings from the server. Save here to replace them.'
+              : 'Email is not set up. Invitations and sign-in codes cannot be sent until you add a server.'}</p>
+            <EmailFields value={mail} onChange={editMail} passwordSet={Boolean(installation.email?.passwordSet)} />
+            {mailNotice && <p role="status">{mailNotice}</p>}
+            <footer>
+              <button className="button button-accent" disabled={Boolean(busy) || !mailChanged}>{busy === 'mail' ? <><BusyMark /> Saving…</> : <><Save /> Save email settings</>}</button>
+              <button type="button" className="button button-secondary" disabled={Boolean(busy) || mailChanged || !(installation.email || installation.serverEmail)} onClick={() => void testMail()}>{busy === 'mail-test' ? <><BusyMark /> Sending…</> : <><Send /> Send me a test</>}</button>
+              {installation.email && <button type="button" className="button button-secondary" disabled={Boolean(busy)} onClick={removeMail}><Trash2 /> {installation.serverEmail ? 'Use server settings' : 'Remove'}</button>}
+            </footer>
+            <small>{mailChanged ? 'Save your changes before sending a test.' : `The test goes to ${currentEmail}.`}</small>
+          </form>
         </section>
         <section className="installation-history">
           <div className="section-title"><div><span className="bc-eyebrow">// HISTORY</span><h2>Recent changes</h2></div></div>

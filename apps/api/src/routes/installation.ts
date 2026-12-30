@@ -35,6 +35,7 @@ async function installationView(repository: Repository): Promise<InstallationVie
     history,
     email: record.email ? { host: record.email.host, port: record.email.port, security: record.email.security, username: record.email.username, from: record.email.from, passwordSet: Boolean(record.email.passwordCiphertext) } : null,
     emailFromServer: !record.email && Boolean(config.SMTP_HOST),
+    serverEmail: config.SMTP_HOST ? { host: config.SMTP_HOST, port: config.SMTP_PORT, from: config.SMTP_FROM } : null,
     setupCompletedAt: record.setupCompletedAt,
   });
 }
@@ -71,15 +72,19 @@ export function registerInstallationRoutes(app: Hono, repository: Repository): v
   app.put('/v1/installation/email', async (context) => {
     const { password, ...input } = UpdateEmailSettingsSchema.parse(await context.req.json()); const user = currentUser(context);
     await repository.changeInstallation((current) => {
-      // A saved password is only reused for the same server and account, so it cannot be redirected elsewhere.
-      const keep = current.email && current.email.host === input.host && current.email.username === input.username ? current.email.passwordCiphertext : null;
+      // A saved password is only reused for the same server and account, so it cannot be redirected elsewhere,
+      // and never carried over to an unprotected connection.
+      const unprotected = input.security === 'none' && current.email?.security !== 'none';
+      const keep = current.email && current.email.host === input.host && current.email.username === input.username && !unprotected ? current.email.passwordCiphertext : null;
       const passwordCiphertext = password ? encryptSecrets({ password }) : keep;
       if (input.username && !passwordCiphertext) throw new Error('Enter the password for this email account.');
-      const before = current.email ? `${current.email.username}@${current.email.host}:${current.email.port}` : null;
-      return {
-        record: { ...current, email: { ...input, passwordCiphertext } },
-        event: auditEvent(user, 'email.updated', [{ field: 'email', before, after: `${input.username}@${input.host}:${input.port}` }]),
-      };
+      const text = (value: string | number | undefined) => (value === undefined || value === '' ? null : String(value));
+      const changes = (['host', 'port', 'security', 'username', 'from'] as const)
+        .filter((field) => current.email?.[field] !== input[field] && (current.email || input[field] !== ''))
+        .map((field) => ({ field: `email.${field}`, before: text(current.email?.[field]), after: text(input[field]) }));
+      // The history says that the password changed, never what it is.
+      if (password || (keep === null && current.email?.passwordCiphertext)) changes.push({ field: 'email.password', before: null, after: password ? 'set' : null });
+      return changes.length ? { record: { ...current, email: { ...input, passwordCiphertext } }, event: auditEvent(user, 'email.updated', changes) } : undefined;
     });
     return context.json(await installationView(repository));
   });

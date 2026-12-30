@@ -107,7 +107,7 @@ New signed PDFs and certificates show each signer's email address. Documents tha
 
 An installation owner sees a setup screen until it is finished: company details, brand, email server and invitations. Set `INSTALLATION_OWNER_EMAILS` before the first start so that only you can complete it. It can be run again from **Installation**.
 
-Email settings saved there take priority over `SMTP_HOST` and its companions. The password is encrypted with `PLUGIN_ENCRYPTION_KEY` and is never returned by the API. A deployed server now starts without `SMTP_HOST`; until email is set up, anything that needs to send fails with a message saying so.
+Email settings can be changed later under **Installation**, which also sends a test message to you. Settings saved in the app take priority over `SMTP_HOST` and its companions, which the form uses as its starting point; **Use server settings** goes back to them. The password is encrypted with `PLUGIN_ENCRYPTION_KEY` and is never returned by the API. A deployed server now starts without `SMTP_HOST`; until email is set up, anything that needs to send fails with a message saying so.
 
 The sign-in accounts live in the identity provider. The bundled Keycloak realm contains demo users with public passwords: remove them before real use.
 

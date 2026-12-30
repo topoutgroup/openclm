@@ -271,6 +271,8 @@ export const InstallationViewSchema = z.object({
   email: EmailSettingsViewSchema.nullable(),
   /** True when the server's own SMTP variables are used because nothing is saved in the app. */
   emailFromServer: z.boolean(),
+  /** The server's own SMTP variables, used until settings are saved in the app. */
+  serverEmail: z.object({ host: z.string(), port: z.number(), from: z.string() }).nullable(),
   setupCompletedAt: z.string().datetime().nullable(),
 });
 export type InstallationView = z.infer<typeof InstallationViewSchema>;

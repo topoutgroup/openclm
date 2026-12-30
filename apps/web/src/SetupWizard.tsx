@@ -3,6 +3,7 @@ import { ArrowRight, Send, UserPlus } from 'lucide-react';
 import { DEFAULT_PRIMARY_COLOR, DEFAULT_PRODUCT_NAME, DEFAULT_SECONDARY_COLOR, effectiveBrand, type EntityRole, type InstallationView } from '@bytecrunch/contracts-domain';
 import { api, type User } from './api';
 import { BusyMark } from './components';
+import { EmailFields, emailDraft, emailUpdate, emptyEmail } from './EmailFields';
 import { useInstallation } from './installation';
 
 const steps = ['Company', 'Brand', 'Email', 'People'] as const;
@@ -34,7 +35,7 @@ export function SetupWizard({ user, onDone, onSkip }: { user: User; onDone: (ent
     productName: '', primaryColor: current?.branding?.primaryColor ?? DEFAULT_PRIMARY_COLOR, secondaryColor: current?.branding?.secondaryColor ?? DEFAULT_SECONDARY_COLOR,
     logoDataUrl: current?.branding?.logoDataUrl ?? null, markDataUrl: current?.branding?.markDataUrl ?? null,
   });
-  const [mail, setMail] = useState({ host: '', port: 587, security: 'starttls' as 'starttls' | 'tls' | 'none', username: '', password: '', from: '' });
+  const [mail, setMail] = useState(emptyEmail);
   const [invite, setInvite] = useState<{ email: string; role: EntityRole }>({ email: '', role: 'administrator' });
   const [invited, setInvited] = useState<string[]>([]);
 
@@ -46,7 +47,7 @@ export function SetupWizard({ user, onDone, onSkip }: { user: User; onDone: (ent
       // Start from the product's saved colours, so running setup again cannot reset them.
       const { accentColor, secondaryColor } = effectiveBrand(value.settings, current?.branding);
       setBrand((form) => ({ ...form, primaryColor: accentColor, secondaryColor }));
-      if (value.email) setMail({ ...value.email, password: '' });
+      setMail(emailDraft(value));
     }).catch((cause) => setError(messageOf(cause)));
   }, []);
 
@@ -97,7 +98,7 @@ export function SetupWizard({ user, onDone, onSkip }: { user: User; onDone: (ent
     });
   };
 
-  const saveMail = () => api.updateEmailSettings({ host: mail.host.trim(), port: mail.port, security: mail.security, username: mail.username.trim(), from: mail.from.trim(), ...(mail.password ? { password: mail.password } : {}) });
+  const saveMail = () => api.updateEmailSettings(emailUpdate(mail));
   const testMail = () => void run(async () => {
     setInstallation(await saveMail());
     const { sentTo } = await api.testEmail();
@@ -115,7 +116,7 @@ export function SetupWizard({ user, onDone, onSkip }: { user: User; onDone: (ent
   };
   const finish = () => void run(async () => { await api.completeSetup(); onDone(entityId!); });
 
-  const field = (text: string, value: string, set: (value: string) => void, extra: { required?: boolean; type?: string; placeholder?: string; autoComplete?: string } = {}) =>
+  const field = (text: string, value: string, set: (value: string) => void, extra: { required?: boolean; type?: string } = {}) =>
     <label>{text}<input value={value} onChange={(event) => set(event.target.value)} {...extra} /></label>;
   const problem = <>{error && <div className="inline-error" role="alert">{error}</div>}{notice && <p role="status">{notice}</p>}</>;
 
@@ -161,16 +162,7 @@ export function SetupWizard({ user, onDone, onSkip }: { user: User; onDone: (ent
       {step === 2 && <form className="entity-onboarding-form" onSubmit={submitMail}>
         <h2>Email sending</h2>
         <p>Invitations and sign-in codes go out through this server.{installation?.emailFromServer ? ' The server already has email settings; fill this in only to replace them.' : ''}</p>
-        <div className="form-split">
-          {field('SMTP host', mail.host, (host) => setMail({ ...mail, host }), { required: true, placeholder: 'smtp.example.com' })}
-          <label>Port<input required type="number" min={1} max={65535} value={mail.port} onChange={(event) => setMail({ ...mail, port: Number(event.target.value) })} /></label>
-        </div>
-        <label>Security<select value={mail.security} onChange={(event) => setMail({ ...mail, security: event.target.value as typeof mail.security })}><option value="starttls">STARTTLS (usually port 587)</option><option value="tls">TLS (usually port 465)</option><option value="none">None</option></select></label>
-        <div className="form-split">
-          {field('Username', mail.username, (username) => setMail({ ...mail, username }), { autoComplete: 'off' })}
-          {field(installation?.email?.passwordSet ? 'Password (saved; leave blank to keep)' : 'Password', mail.password, (password) => setMail({ ...mail, password }), { type: 'password', autoComplete: 'new-password' })}
-        </div>
-        {field('From', mail.from, (from) => setMail({ ...mail, from }), { required: true, placeholder: 'Contracts <contracts@example.com>' })}
+        <EmailFields value={mail} onChange={setMail} passwordSet={Boolean(installation?.email?.passwordSet)} />
         {problem}
         <footer>
           <button type="button" className="button button-secondary" onClick={next}>Skip</button>
