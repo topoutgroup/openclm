@@ -64,7 +64,8 @@ import { clearRecipientSession, createRecipientLoginCode, currentRecipientSessio
 import { ensureCompletionManifest, ensureSigningSnapshot, publicArtifact, readArtifactContent } from './artifacts.js';
 import { artifactStorage } from './artifact-storage.js';
 import { fileResponse } from './file-response.js';
-import { DOCX_MEDIA_TYPE, agreementPdf, copyTemplate, createTemplate, fillText, documentVariables, readWordDocument, renderDocumentPdf, storeWordDocument } from './documents.js';
+import { DOCX_MEDIA_TYPE, agreementPdf, copyTemplate, createTemplate, fillDocument, fillText, documentVariables, readWordDocument, renderDocumentPdf, storeWordDocument } from './documents.js';
+import { acceptWordSuggestion, assertWordSuggestion, rangesOverlap, redlinedDocument, suggestFromDocument, wordPassage } from './word-redlines.js';
 import { assertDocumentConverter } from './document-converter.js';
 import { rateLimit } from './rate-limit.js';
 import { metricsMiddleware, renderMetrics } from './metrics.js';
@@ -90,16 +91,12 @@ function assignReview(agreement: Agreement, assignedTo: 'sender' | 'counterparty
   if (agreement.status !== 'in_review') throw new Error('This agreement is not in review.');
   const current = agreement.reviewHistory.at(-1); if (current && !current.returnedAt) current.returnedAt = isoNow();
   if ((agreement.documentDraft || agreement.fieldsDraft) && assignedTo === 'counterparty') {
-    agreement.document = agreement.documentDraft ?? agreement.document; agreement.fields = agreement.fieldsDraft ?? agreement.fields; agreement.documentDraft = agreement.fieldsDraft = null; agreement.revision += 1; materializePartyVariables(agreement);
+    agreement.document = agreement.documentDraft ?? agreement.document; agreement.fields = agreement.fieldsDraft ?? agreement.fields; agreement.documentDraft = agreement.fieldsDraft = null; materializePartyVariables(agreement);
+    for (const { anchor } of agreement.suggestions) if (anchor?.revision === agreement.revision) anchor.revision += 1;
+    agreement.revision += 1;
   }
   agreement.reviewRound += 1; agreement.reviewAssignedTo = assignedTo;
   agreement.reviewHistory.push({ round: agreement.reviewRound, assignedTo, sentBy, message, sentAt: isoNow(), returnedAt: null }); agreement.updatedAt = isoNow();
-}
-
-function rangesOverlap(first: { start: number; end: number }, second: { start: number; end: number }): boolean {
-  if (first.start === first.end) return first.start >= second.start && first.start <= second.end;
-  if (second.start === second.end) return second.start >= first.start && second.start <= first.end;
-  return first.start < second.end && first.end > second.start;
 }
 
 function restoreCounteredParents(agreement: Agreement, suggestion: Suggestion): void {
@@ -141,19 +138,17 @@ function projectionPositionToCanonical(position: number, ranges: Array<{ suggest
   return position - delta;
 }
 
-// Text redlines are anchored to character offsets, which have no meaning inside a Word file.
-function assertTextAgreement(agreement: Agreement): void { if (agreement.document) throw new Error('This agreement uses a Word document. Leave a comment to request changes to it.'); }
-
 function anchoredSuggestion(agreement: Agreement, input: { originalText: string; replacementText: string; comment: string; anchor?: { start: number; end: number } | undefined }, authorSubjectId: string, ignoredOpenSuggestionIds = new Set<string>()): Suggestion {
-  assertTextAgreement(agreement);
-  const start = input.anchor?.start ?? agreement.content.indexOf(input.originalText); const end = input.anchor?.end ?? start + input.originalText.length;
+  let start = input.anchor?.start ?? agreement.content.indexOf(input.originalText); let end = input.anchor?.end ?? start + input.originalText.length;
   if (start < 0 || end < start || agreement.content.slice(start, end) !== input.originalText) throw new Error('The selected text no longer matches this revision. Select it again.');
+  if (agreement.document) ({ start, end, ...input } = { ...input, ...wordPassage(agreement, { start, end }, input.replacementText) });
   if (agreement.suggestions.some((item) => item.status === 'open' && !ignoredOpenSuggestionIds.has(item.id) && item.anchor?.revision === agreement.revision && rangesOverlap({ start, end }, item.anchor))) throw new Error('This selection overlaps another open redline. Resolve it first.');
   return { id: `sug_${randomUUID()}`, agreementId: agreement.id, authorSubjectId, originalText: input.originalText, replacementText: input.replacementText, comment: input.comment, anchor: { start, end, revision: agreement.revision, prefix: agreement.content.slice(Math.max(0, start - 40), start), suffix: agreement.content.slice(end, end + 40) }, messages: [], mentions: [], reviewRound: agreement.reviewRound, inResponseToSuggestionIds: [], counteredBySuggestionId: null, status: 'open' as const, createdAt: isoNow(), resolvedAt: null };
 }
 
 function replaceTurnDraft(agreement: Agreement, content: string, authorId: string, side: 'sender' | 'counterparty'): void {
-  assertTextAgreement(agreement); assertActiveReviewSide(agreement, side);
+  if (agreement.document) throw new Error('This agreement uses a Word document. Suggest changes in the document instead.');
+  assertActiveReviewSide(agreement, side);
   const previous = agreement.suggestions.filter((item) => item.status === 'open' && item.reviewRound === agreement.reviewRound && item.authorSubjectId === authorId && item.anchor?.revision === agreement.revision);
   for (const item of previous) restoreCounteredParents(agreement, item);
   agreement.suggestions = agreement.suggestions.filter((item) => !previous.includes(item));
@@ -228,8 +223,7 @@ function materializePartyVariables(agreement: Agreement): boolean {
   if (agreement.document) {
     // Party details can still change during review, so fields are always filled from the original text. They are fixed once signing opens.
     if (!['draft', 'in_review', 'ready_for_signature'].includes(agreement.status)) return changed;
-    const content = fillText(agreement.document.text, documentVariables(agreement)); const contentSha256 = hashAgreementContent({ content, document: agreement.document });
-    if (contentSha256 !== agreement.contentSha256) { agreement.content = content; agreement.contentSha256 = contentSha256; agreement.updatedAt = isoNow(); changed = true; }
+    if (fillDocument(agreement)) { agreement.updatedAt = isoNow(); changed = true; }
     return changed;
   }
   const sender = agreement.parties.find((party) => party.role === 'sender')?.entity.legalName ?? config.TENANT_LEGAL_NAME;
@@ -255,10 +249,11 @@ function assertIncomingSuggestionsResolved(agreement: Agreement): void {
   const unresolved = agreement.suggestions.filter((item) => item.status === 'open' && item.reviewRound < agreement.reviewRound).length;
   if (unresolved > 0) throw new Error(`Accept, keep original, or counter ${unresolved} incoming redline${unresolved === 1 ? '' : 's'} before sending your response.`);
 }
-function resolveSuggestionDecision(agreement: Agreement, suggestion: Suggestion, resolution: 'accepted' | 'rejected'): void {
+async function resolveSuggestionDecision(repository: Repository, agreement: Agreement, suggestion: Suggestion, resolution: 'accepted' | 'rejected'): Promise<void> {
   if (suggestion.status !== 'open') throw new Error('This suggestion has already been resolved.');
   if (agreement.createdByParticipantId && suggestion.reviewRound >= agreement.reviewRound) throw new Error('You cannot resolve your own redline from the active review turn.');
-  if (resolution === 'accepted') {
+  if (resolution === 'accepted' && agreement.document) await acceptWordSuggestion(repository, agreement, suggestion);
+  else if (resolution === 'accepted') {
     if (!agreement.content.includes(suggestion.originalText)) throw new Error('The original text changed before this suggestion was accepted.');
     const acceptedAnchor = suggestion.anchor; const delta = suggestion.replacementText.length - suggestion.originalText.length;
     agreement.content = acceptedAnchor && agreement.content.slice(acceptedAnchor.start, acceptedAnchor.end) === suggestion.originalText
@@ -613,7 +608,7 @@ export function createApp(repository: Repository): Hono {
     if (!participant?.permissions.includes('suggest')) throw new Error('You do not have permission to suggest changes.');
     if (agreement.status !== 'in_review' || (agreement.reviewAssignedTo !== null && agreement.reviewAssignedTo !== 'counterparty')) throw new Error('The agreement is not currently assigned to your party for review.');
     if (agreement.reviewAssignedTo === null) assignReview(agreement, 'counterparty', participant.name);
-    const suggestion = anchoredSuggestion(agreement, input, participant.personId ?? participant.id); agreement.suggestions.push(suggestion);
+    const suggestion = anchoredSuggestion(agreement, input, participant.personId ?? participant.id); if (agreement.document) await assertWordSuggestion(repository, agreement, suggestion); agreement.suggestions.push(suggestion);
     agreement.updatedAt = isoNow(); await repository.saveAgreement(agreement);
     return context.json(await externalView(repository, session));
   });
@@ -623,9 +618,19 @@ export function createApp(repository: Repository): Hono {
     if (!participant?.permissions.includes('suggest')) throw new Error('You do not have permission to edit this agreement.'); replaceTurnDraft(agreement, input.content, participant.personId ?? participant.id, 'counterparty'); await repository.saveAgreement(agreement); return context.json(await externalView(repository, session));
   });
 
+  app.get('/public/session/redlines', rateLimit(repository, { namespace: 'document-redlines', limit: 120, windowSeconds: 900 }), externalSessionMiddleware(), async (context) => {
+    const session = currentExternalSession(context); await externalView(repository, session); const agreement = await requiredAgreement(repository, session.tenantId, session.agreementId); assertActiveReviewSide(agreement, 'counterparty');
+    const file = await redlinedDocument(repository, agreementForReviewSide(agreement, 'counterparty')); return fileResponse(file.bytes, DOCX_MEDIA_TYPE, file.fileName);
+  });
+  app.put('/public/session/redlines', rateLimit(repository, { namespace: 'document-redlines', limit: 120, windowSeconds: 900 }), externalSessionMiddleware(), async (context) => {
+    const input = UploadWordDocumentSchema.parse(await context.req.json()); const session = currentExternalSession(context); await externalView(repository, session); const agreement = await requiredAgreement(repository, session.tenantId, session.agreementId); const participant = agreement.participants.find((item) => item.id === session.participantId);
+    if (!participant?.permissions.includes('suggest')) throw new Error('You do not have permission to suggest changes.'); assertActiveReviewSide(agreement, 'counterparty');
+    await suggestFromDocument(repository, agreement, input, participant.personId ?? participant.id); await repository.saveAgreement(agreement); return context.json(await externalView(repository, session));
+  });
+
   app.patch('/public/session/suggestions/:suggestionId', externalSessionMiddleware(), async (context) => {
     const input = UpdateSuggestionSchema.parse(await context.req.json()); const session = currentExternalSession(context); const agreement = await requiredAgreement(repository, session.tenantId, session.agreementId); const participant = agreement.participants.find((item) => item.id === session.participantId); const suggestion = agreement.suggestions.find((item) => item.id === context.req.param('suggestionId'));
-    if (!participant || !suggestion || suggestion.status !== 'open') throw new Error('Editable redline not found.'); assertDraftOwner(agreement, suggestion.reviewRound, suggestion.authorSubjectId, participant.personId ?? participant.id, 'counterparty'); suggestion.replacementText = input.replacementText; suggestion.comment = input.comment; suggestion.mentions = []; agreement.updatedAt = isoNow(); await repository.saveAgreement(agreement); return context.json(await externalView(repository, session));
+    if (!participant || !suggestion || suggestion.status !== 'open') throw new Error('Editable redline not found.'); assertDraftOwner(agreement, suggestion.reviewRound, suggestion.authorSubjectId, participant.personId ?? participant.id, 'counterparty'); suggestion.replacementText = input.replacementText; suggestion.comment = input.comment; suggestion.mentions = []; if (agreement.document) await assertWordSuggestion(repository, agreement, suggestion); agreement.updatedAt = isoNow(); await repository.saveAgreement(agreement); return context.json(await externalView(repository, session));
   });
 
   app.delete('/public/session/suggestions/:suggestionId', externalSessionMiddleware(), async (context) => {
@@ -661,7 +666,7 @@ export function createApp(repository: Repository): Hono {
     const input = ResolveSuggestionSchema.parse(await context.req.json()); const session = currentExternalSession(context); const agreement = await requiredAgreement(repository, session.tenantId, session.agreementId);
     assertActiveReviewSide(agreement, 'counterparty'); const suggestion = agreement.suggestions.find((item) => item.id === context.req.param('suggestionId'));
     if (!suggestion) return context.json({ error: 'not_found', message: 'Suggestion not found.' }, 404);
-    resolveSuggestionDecision(agreement, suggestion, input.resolution); await emitAgreementEvent(repository, 'agreement.suggestion.resolved', agreement); return context.json(await externalView(repository, session));
+    await resolveSuggestionDecision(repository, agreement, suggestion, input.resolution); await emitAgreementEvent(repository, 'agreement.suggestion.resolved', agreement); return context.json(await externalView(repository, session));
   });
 
   app.post('/public/session/return-review', externalSessionMiddleware(), async (context) => {
@@ -787,7 +792,10 @@ export function createApp(repository: Repository): Hono {
   app.put('/v1/agreements/:agreementId/document', async (context) => {
     const input = UploadWordDocumentSchema.parse(await context.req.json()); const { tenantId } = currentUser(context); const agreement = await requiredAgreement(repository, tenantId, context.req.param('agreementId'));
     if (!agreement.document) throw new Error('This agreement does not use a Word document.');
-    if (agreement.status !== 'draft') assertActiveReviewSide(agreement, 'sender');
+    if (agreement.status !== 'draft') {
+      assertActiveReviewSide(agreement, 'sender');
+      if (agreement.suggestions.some((item) => item.status === 'open')) throw new Error('Settle the open redlines before you edit the document directly, or suggest your change as a redline.');
+    }
     const document = await storeWordDocument(repository, tenantId, input);
     if (agreement.status === 'draft') { if (document.sha256 !== agreement.document.sha256) { agreement.document = document; agreement.revision += 1; materializePartyVariables(agreement); } }
     else agreement.documentDraft = document.sha256 === agreement.document.sha256 ? null : document;
@@ -796,6 +804,15 @@ export function createApp(repository: Repository): Hono {
   app.delete('/v1/agreements/:agreementId/document/draft', async (context) => {
     const agreement = await requiredAgreement(repository, currentUser(context).tenantId, context.req.param('agreementId')); assertActiveReviewSide(agreement, 'sender');
     agreement.documentDraft = agreement.fieldsDraft = null; agreement.updatedAt = isoNow(); await repository.saveAgreement(agreement); return context.json(agreement);
+  });
+  // The Word file with open suggestions as tracked changes, and an edited copy of it coming back.
+  app.get('/v1/agreements/:agreementId/redlines', async (context) => {
+    const agreement = await requiredAgreement(repository, currentUser(context).tenantId, context.req.param('agreementId')); assertActiveReviewSide(agreement, 'sender');
+    const file = await redlinedDocument(repository, agreement); return fileResponse(file.bytes, DOCX_MEDIA_TYPE, file.fileName);
+  });
+  app.put('/v1/agreements/:agreementId/redlines', async (context) => {
+    const input = UploadWordDocumentSchema.parse(await context.req.json()); const user = currentUser(context); const agreement = await requiredAgreement(repository, user.tenantId, context.req.param('agreementId')); assertActiveReviewSide(agreement, 'sender');
+    await suggestFromDocument(repository, agreement, input, user.id); await repository.saveAgreement(agreement); return context.json(agreement);
   });
   app.put('/v1/agreements/:agreementId/fields', async (context) => {
     const input = UpdateAgreementFieldsSchema.parse(await context.req.json()); const agreement = await requiredAgreement(repository, currentUser(context).tenantId, context.req.param('agreementId'));
@@ -865,7 +882,7 @@ export function createApp(repository: Repository): Hono {
     const input = CreateSuggestionSchema.parse(await context.req.json());
     const user = currentUser(context); const agreement = await requiredAgreement(repository, user.tenantId, context.req.param('agreementId'));
     if (agreement.status !== 'in_review' || (agreement.createdByParticipantId && agreement.reviewAssignedTo !== 'sender')) throw new Error('The agreement is not currently assigned to you for review.');
-    const suggestion = anchoredSuggestion(agreement, input, user.id); agreement.suggestions.push(suggestion);
+    const suggestion = anchoredSuggestion(agreement, input, user.id); if (agreement.document) await assertWordSuggestion(repository, agreement, suggestion); agreement.suggestions.push(suggestion);
     agreement.updatedAt = isoNow();
     await repository.saveAgreement(agreement);
     return context.json(agreement, 201);
@@ -878,7 +895,7 @@ export function createApp(repository: Repository): Hono {
 
   app.patch('/v1/agreements/:agreementId/suggestions/:suggestionId', async (context) => {
     const input = UpdateSuggestionSchema.parse(await context.req.json()); const user = currentUser(context); const agreement = await requiredAgreement(repository, user.tenantId, context.req.param('agreementId')); const suggestion = agreement.suggestions.find((item) => item.id === context.req.param('suggestionId'));
-    if (!suggestion || suggestion.status !== 'open') throw new Error('Editable redline not found.'); assertDraftOwner(agreement, suggestion.reviewRound, suggestion.authorSubjectId, user.id, 'sender'); suggestion.replacementText = input.replacementText; suggestion.comment = input.comment; suggestion.mentions = []; agreement.updatedAt = isoNow(); await repository.saveAgreement(agreement); return context.json(agreement);
+    if (!suggestion || suggestion.status !== 'open') throw new Error('Editable redline not found.'); assertDraftOwner(agreement, suggestion.reviewRound, suggestion.authorSubjectId, user.id, 'sender'); suggestion.replacementText = input.replacementText; suggestion.comment = input.comment; suggestion.mentions = []; if (agreement.document) await assertWordSuggestion(repository, agreement, suggestion); agreement.updatedAt = isoNow(); await repository.saveAgreement(agreement); return context.json(agreement);
   });
 
   app.delete('/v1/agreements/:agreementId/suggestions/:suggestionId', async (context) => {
@@ -913,7 +930,7 @@ export function createApp(repository: Repository): Hono {
     if (agreement.createdByParticipantId && agreement.reviewAssignedTo !== 'sender') throw new Error('Wait for the counterparty to return its review before resolving redlines.');
     const suggestion = agreement.suggestions.find((item) => item.id === context.req.param('suggestionId'));
     if (!suggestion) return context.json({ error: 'not_found', message: 'Suggestion not found.' }, 404);
-    resolveSuggestionDecision(agreement, suggestion, input.resolution);
+    await resolveSuggestionDecision(repository, agreement, suggestion, input.resolution);
     await emitAgreementEvent(repository, 'agreement.suggestion.resolved', agreement);
     return context.json(agreement);
   });

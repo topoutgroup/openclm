@@ -149,6 +149,82 @@ describe('Word agreements', () => {
     const pdf = await PDFDocument.load(Buffer.from(executed.contentBase64!, 'base64')); expect(pdf.getPageCount()).toBe(2); expect(pdf.getPage(0).getSize()).toEqual({ width: 600, height: 800 });
   });
 
+  describe('redlines', () => {
+    const edit = (bytes: Uint8Array, from: string, to: string) => { const parts = unzipSync(bytes); const source = strFromU8(parts['word/document.xml']!); expect(source).toContain(from); parts['word/document.xml'] = strToU8(source.replace(from, to)); return zipSync(parts); };
+    const open = (agreement: Agreement) => agreement.suggestions.filter((item) => item.status === 'open').map((item) => [item.originalText, item.replacementText]);
+    async function review() {
+      const context = await setup(); const created = (await context.create()).body as Agreement; const cookie = await invite(context, created); const id = created.id;
+      const file = async (path: string, session?: string) => { const response = await context.app.request(path, session ? { headers: { cookie: session } } : {}); expect(response.status).toBe(200); return new Uint8Array(await response.arrayBuffer()); };
+      return {
+        ...context, id, cookie, stored: async () => (await context.repository.getAgreement('bytecrunch', id))!,
+        theirs: () => file('/public/session/redlines', cookie), ours: () => file(`/v1/agreements/${id}/redlines`),
+        theySave: (bytes: Uint8Array) => context.call('PUT', '/public/session/redlines', upload(bytes), cookie), weSave: (bytes: Uint8Array) => context.call('PUT', `/v1/agreements/${id}/redlines`, upload(bytes)),
+        theySend: () => context.call('POST', '/public/session/return-review', {}, cookie), weSend: () => context.call('POST', `/v1/agreements/${id}/send-review`, {}),
+        weDecide: (suggestion: string, resolution = 'accepted') => context.call('POST', `/v1/agreements/${id}/suggestions/${suggestion}/resolve`, { resolution }),
+        theyDecide: (suggestion: string, resolution = 'accepted') => context.call('POST', `/public/session/suggestions/${suggestion}/resolve`, { resolution }, cookie),
+      };
+    }
+
+    it('negotiates the wording of a Word file, then signs it without redlines', async () => {
+      const { app, call, repository, id, cookie, stored, theirs, ours, theySave, weSave, theySend, weSend, weDecide, theyDecide } = await review();
+      expect((await call('GET', `/v1/agreements/${id}/redlines`)).status).toBe(409);
+      expect(open((await theySave(await theirs())).body.agreement)).toEqual([]);
+
+      const saved = await theySave(edit(edit(await theirs(), 'one year', 'three years'), 'Between', 'Made between')); expect(saved.status).toBe(200);
+      expect(open(saved.body.agreement)).toEqual([['Between ', 'Made between '], ['one year', 'three years']]);
+      const first = saved.body.agreement.suggestions.map((item: { id: string }) => item.id);
+      // Saving again keeps the same suggestions, so replies and comments on them survive.
+      expect((await theySave(await theirs())).body.agreement.suggestions.map((item: { id: string }) => item.id)).toEqual(first);
+      expect((await call('GET', `/v1/agreements/${id}`)).body.suggestions).toEqual([]);
+      await app.request('/public/session/preview', { headers: { cookie } }); expect(converted.at(-1)).toContain('three years');
+      expect((await theySend()).status).toBe(200); expect((await theySave(original)).status).toBe(409);
+
+      const received = await ours(); expect(xml(received)).toMatch(/<w:ins [^>]*w:author="Bea Buyer, Buyer Ltd"/);
+      expect((await call('PUT', `/v1/agreements/${id}/document`, upload(original))).status).toBe(409);
+      const countered = (await weSave(edit(received, 'three years', 'two years'))).body as Agreement;
+      expect(countered.suggestions.map((item) => [item.status, item.replacementText])).toEqual([['open', 'Made between '], ['countered', 'three years'], ['open', 'two years']]);
+      expect((await call('POST', `/v1/agreements/${id}/send-for-signature`)).status).toBe(409);
+      expect((await weDecide(first[0])).body.content).toContain('Made between ByteCrunch ApS and Buyer Ltd. Term: one year.');
+      const file = await app.request(`/v1/agreements/${id}/document`); const current = xml(new Uint8Array(await file.arrayBuffer()));
+      expect(texts(current)).toContain('Made between {{sender.legal_name}} and {{counterparty.legal_name}}. Term: one year.'); expect(current).not.toMatch(/<w:(ins|del)\b/);
+      expect((await weSend()).status).toBe(200);
+
+      const counter = (await stored()).suggestions.at(-1)!; expect((await theyDecide(counter.id)).status).toBe(200);
+      expect((await stored()).content).toContain('Buyer Ltd. Term: two years.');
+      const reviewed = Buffer.from(await (await app.request('/public/session/preview', { headers: { cookie } })).arrayBuffer()); expect(converted.at(-1)).not.toContain('one year');
+      expect((await call('POST', '/public/session/approve-for-signature', undefined, cookie)).status).toBe(200);
+      const frozen = (await repository.listAgreementArtifacts('bytecrunch', id)).find((item) => item.kind === 'signing_pdf')!; expect(Buffer.from(frozen.contentBase64!, 'base64').equals(reviewed)).toBe(true);
+    });
+
+    it('finds an edit that was not tracked, and keeps a rejected one out of the file', async () => {
+      const { stored, theySave, theySend, weDecide } = await review();
+      const quiet = docx(p('Between ByteCrunch ApS and Buyer Ltd. Term: one year. Buyer may leave at any time.') + p('{{signature_blocks}}'));
+      await theySave(quiet); expect(open(await stored())).toEqual([['', ' Buyer may leave at any time.']]); await theySend();
+      const before = (await stored()).document!.sha256; await weDecide((await stored()).suggestions[0]!.id, 'rejected');
+      expect(await stored()).toMatchObject({ content: expect.not.stringContaining('may leave'), document: { sha256: before } });
+    });
+
+    it('replaces a filled-in field as a whole and leaves other fields in place', async () => {
+      const { stored, theySave, theirs, theySend, weDecide, call, id, repository } = await review();
+      const agreement = await stored(); agreement.document!.values = {}; await repository.saveAgreement(agreement); // as stored before redlining
+      await theySave(edit(edit(await theirs(), 'Buyer Ltd', 'Buyer Holding Ltd'), 'one year', 'two years')); expect(open(await stored())).toEqual([['Buyer Ltd', 'Buyer Holding Ltd'], ['one year', 'two years']]); await theySend();
+      const [name, term] = (await stored()).suggestions; await weDecide(term!.id); await weDecide(name!.id);
+      expect((await stored()).document!.text).toContain('Between {{sender.legal_name}} and Buyer Holding Ltd. Term: two years.');
+      expect((await call('GET', `/v1/agreements/${id}`)).body.content).toContain('Between ByteCrunch ApS and Buyer Holding Ltd. Term: two years.');
+    });
+
+    it('refuses new fields, files that are not Word, and suggestions next to unsent direct edits', async () => {
+      const { stored, theySave, theirs, theySend, weSave, call, id, app, cookie } = await review();
+      expect((await theySave(edit(await theirs(), 'one year', '{{sender.business_address}}'))).body.message).toContain('is not a field');
+      expect((await theySave(strToU8('%PDF-1.7'))).body.message).toMatch(/docx/); expect((await stored()).suggestions).toEqual([]);
+      expect((await app.request(`/v1/agreements/${id}/redlines`, { headers: { cookie } })).status).toBe(409);
+      await theySend(); await call('PUT', `/v1/agreements/${id}/document`, upload(edit(original, 'one year', 'five years')));
+      const content = (await stored()).content; const start = content.indexOf('one year');
+      expect((await weSave(original)).body.message).toContain('Send or discard your direct changes');
+      expect((await call('POST', `/v1/agreements/${id}/suggestions`, { authorSubjectId: 'x', originalText: 'one year', replacementText: 'six years', comment: '', anchor: { start, end: start + 8, revision: 1, prefix: '', suffix: '' } })).status).toBe(409);
+    });
+  });
+
   it('fills custom fields per agreement and keeps later changes private until sent', async () => {
     const context = await setup(); const { app, call } = context;
     await call('POST', '/v1/templates', { key: 'custom', name: 'Custom', document: upload(docx(p('Buyer: {{custom.buyer}}') + p('Due: {{custom.due_date}}'))) });

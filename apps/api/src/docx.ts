@@ -2,7 +2,7 @@ import { DOMParser, XMLSerializer, type Document as XmlDocument, type Element as
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import { CUSTOM_FIELD, TEMPLATE_VARIABLES, WORD_SIGNATURE_VARIABLES } from '@bytecrunch/contracts-domain';
 
-const WORD = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+export const WORD = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const PLACEHOLDER = /\{\{[a-z0-9_.]+\}\}/gi;
 const SIGNATURES = '{{signature_blocks}}';
 const SIGNING_FIELD = /\{\{(sender|counterparty)\.(signature|signature_date)\}\}/;
@@ -11,16 +11,16 @@ const KNOWN = new Set<string>([...TEMPLATE_VARIABLES, ...WORD_SIGNATURE_VARIABLE
 const MAX_ENTRIES = 2_000;
 const MAX_UNPACKED_BYTES = 100 * 1024 * 1024;
 const MAX_XML_BYTES = 20 * 1024 * 1024;
-const BODY = 'word/document.xml';
+export const BODY = 'word/document.xml';
 const STORY = /^word\/(?:document|header\d*|footer\d*|footnotes|endnotes)\.xml$/;
 const REVISIONS = ['ins', 'del', 'moveFrom', 'moveTo', 'rPrChange', 'pPrChange', 'sectPrChange', 'tblPrChange', 'trPrChange', 'tcPrChange', 'cellIns', 'cellDel', 'cellMerge', 'numberingChange'];
 
 export interface SignatureBlock { name: string; title: string; email: string; party: string; side: 'sender' | 'counterparty' }
-type Package = Record<string, Uint8Array>;
+export type Package = Record<string, Uint8Array>;
 
 export class InvalidDocxError extends Error {}
 
-function unpack(bytes: Uint8Array): Package {
+export function unpack(bytes: Uint8Array): Package {
   if (bytes[0] !== 0x50 || bytes[1] !== 0x4b) throw new InvalidDocxError('This file is not a .docx document. Password-protected files and the older .doc format are not supported; save it as an unprotected .docx in Word first.');
   let entries = 0; let size = 0;
   let parts: Package;
@@ -40,7 +40,7 @@ function unpack(bytes: Uint8Array): Package {
   return parts;
 }
 
-function parse(part: Uint8Array): XmlDocument {
+export function parse(part: Uint8Array): XmlDocument {
   const source = strFromU8(part);
   if (/<!DOCTYPE|<!ENTITY/i.test(source)) throw new InvalidDocxError('This Word document contains unsupported XML declarations.');
   try { return new DOMParser({ onError: (level, message) => { if (level !== 'warning') throw new Error(message); } }).parseFromString(source, 'application/xml'); }
@@ -60,9 +60,9 @@ function assertSafe(parts: Package): void {
   }
 }
 
-const elements = (root: XmlDocument | XmlElement, name: string): XmlElement[] => Array.from(root.getElementsByTagNameNS(WORD, name));
+export const elements = (root: XmlDocument | XmlElement, name: string): XmlElement[] => Array.from(root.getElementsByTagNameNS(WORD, name));
 
-function closest(node: XmlNode, name: string): XmlElement | null {
+export function closest(node: XmlNode, name: string): XmlElement | null {
   for (let current = node.parentNode; current; current = current.parentNode) if ((current as XmlElement).localName === name && (current as XmlElement).namespaceURI === WORD) return current as XmlElement;
   return null;
 }
@@ -71,7 +71,7 @@ function closest(node: XmlNode, name: string): XmlElement | null {
 function textNodes(paragraph: XmlElement): XmlElement[] { return elements(paragraph, 't').filter((node) => closest(node, 'p') === paragraph); }
 
 // Word stores text boxes twice: the real one and a legacy copy for old readers.
-function isFallback(node: XmlNode): boolean {
+export function isFallback(node: XmlNode): boolean {
   for (let current = node.parentNode; current; current = current.parentNode) if ((current as XmlElement).localName === 'Fallback') return true;
   return false;
 }
@@ -80,7 +80,7 @@ function paragraphText(paragraph: XmlElement): string {
   return Array.from(paragraph.getElementsByTagNameNS(WORD, '*')).filter((node) => closest(node, 'p') === paragraph && closest(node, 'r')).map((node) => node.localName === 't' ? node.textContent ?? '' : node.localName === 'tab' ? '\t' : node.localName === 'br' || node.localName === 'cr' ? '\n' : '').join('');
 }
 
-function storyNames(parts: Package): string[] { return Object.keys(parts).filter((name) => STORY.test(name)).sort((a, b) => a === BODY ? -1 : b === BODY ? 1 : a.localeCompare(b)); }
+export function storyNames(parts: Package): string[] { return Object.keys(parts).filter((name) => STORY.test(name)).sort((a, b) => a === BODY ? -1 : b === BODY ? 1 : a.localeCompare(b)); }
 
 /** Checks an uploaded document and returns its text, with placeholders intact. */
 export function readDocx(bytes: Uint8Array): string {
@@ -101,7 +101,7 @@ export function readDocx(bytes: Uint8Array): string {
   return text;
 }
 
-function setText(node: XmlElement, value: string): void {
+export function setText(node: XmlElement, value: string): void {
   node.textContent = value;
   if (value !== value.trim()) node.setAttribute('xml:space', 'preserve');
 }
@@ -205,6 +205,17 @@ function placeSignatures(story: XmlDocument, blocks: PlacedBlock[]): void {
   const section = Array.from(body.childNodes).filter((node) => (node as XmlElement).localName === 'sectPr').at(-1) ?? null;
   const spacer = () => story.createElementNS(WORD, 'w:p');
   for (const node of [spacer(), table!, spacer()]) body.insertBefore(node, section);
+}
+
+/** Fills only the fields that have a value, so the text matches what the parties read. */
+export function fillValues(bytes: Uint8Array, values: Record<string, string>): Uint8Array {
+  const parts = unpack(bytes);
+  for (const name of storyNames(parts)) {
+    const story = parse(parts[name]!);
+    for (const item of elements(story, 'p')) replaceInParagraph(item, values);
+    parts[name] = strToU8(new XMLSerializer().serializeToString(story));
+  }
+  return zipSync(parts, { level: 6 });
 }
 
 /** Fills placeholders and lays out the signature area. The input must have passed readDocx. */

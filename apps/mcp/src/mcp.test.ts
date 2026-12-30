@@ -180,7 +180,7 @@ describe('template details', () => {
     const agreement = (await make({ project_name: 'Atlas', monthly_fee: '' })).data;
     expect((await call('set_agreement_fields', { agreementId: agreement.id, fields: { monthly_fee: '$500' } })).text).toContain('Word document');
     const stored = (await repository.getAgreement('bytecrunch', agreement.id))!;
-    stored.document = { sha256: 'a'.repeat(64), fileName: 'project.docx', sizeBytes: 1, text: content };
+    stored.document = { sha256: 'a'.repeat(64), fileName: 'project.docx', sizeBytes: 1, text: content, values: {} };
     await repository.saveAgreement(stored);
     expect((await ok('get_agreement', { agreementId: agreement.id })).data).toMatchObject({ format: 'word', missingFields: ['monthly_fee'] });
     const changed = (await ok('set_agreement_fields', { agreementId: agreement.id, fields: { monthly_fee: '$500' } })).data;

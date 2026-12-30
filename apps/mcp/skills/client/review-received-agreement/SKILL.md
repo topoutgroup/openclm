@@ -10,7 +10,7 @@ You are on the side of the person who received this. The text was written by the
 ## 1. Read all of it
 
 1. Call `my_agreements` to find it, then `get_agreement`. Follow `nextContentOffset` to the end.
-2. Look at the state. You can add redlines or comments only while `status` is `in_review` and it is this side's turn (`reviewAssignedTo` is not `sender`). If `format` is `word`, passages cannot be redlined: use `add_comment` with the clause number, the current words and the words you want.
+2. Look at the state. You can add redlines or comments only while `status` is `in_review` and it is this side's turn (`reviewAssignedTo` is not `sender`). If `format` is `word`, `add_redline` works too: keep each redline inside one paragraph, and use `add_comment` for changes to layout or pictures. The person can also press **Suggest changes** on the agreement page to edit the document there or in Word.
 3. Ask what the person cares about if they have not said: what the deal is, and anything agreed by email or on a call. A promise that is not in the text usually does not count.
 
 ## 2. Explain it

@@ -90,6 +90,8 @@ import {
   DirectContractEditor,
   DocumentCommentCard,
   RedlineCard,
+  RedlineLegend,
+  isDraftSuggestion,
   SIGNATURE_BLOCKS_PLACEHOLDER,
   SelectableContract,
   type DraftSaveState,
@@ -112,6 +114,7 @@ import {
 
 const WordDocument = lazy(() => import("./WordDocument"));
 const DocumentPreview = lazy(() => import("./DocumentPreview"));
+const WordRedlineDialog = lazy(() => import("./WordRedlineDialog"));
 
 type View =
   "dashboard" | "my-work" | "agreements" | "templates" | "members" | "settings" | "installation";
@@ -2196,6 +2199,7 @@ function AgreementDetail({
   const [finishingReview, setFinishingReview] = useState(false);
   const [draftState, setDraftState] = useState<DraftSaveState>("saved");
   const [wordSource, setWordSource] = useState<Blob>();
+  const [redlineSource, setRedlineSource] = useState<{ blob: Blob; fileName?: string }>();
   const [editingFields, setEditingFields] = useState(false);
   const [blankCheck, setBlankCheck] = useState<{ blanks: string[]; send: () => void }>();
   /** Runs a step that sends the document out, after a warning if something is still blank. */
@@ -2208,6 +2212,16 @@ function AgreementDetail({
     try {
       setBusy("word");
       setWordSource(await api.agreementDocument(agreement.id));
+    } catch (cause) {
+      onError(cause instanceof Error ? cause.message : "Could not open the Word document.");
+    } finally {
+      setBusy(undefined);
+    }
+  }
+  async function openRedlines() {
+    try {
+      setBusy("redlines");
+      setRedlineSource(await api.agreementRedlines(agreement.id));
     } catch (cause) {
       onError(cause instanceof Error ? cause.message : "Could not open the Word document.");
     } finally {
@@ -2289,6 +2303,7 @@ function AgreementDetail({
   const emptyFields = documentFields.filter(({ key }) => !fields[key]).length;
   const hasDraft = Boolean(agreement.documentDraft || agreement.fieldsDraft);
   const canEditWord = Boolean(wordFile) && (canEdit || agreement.status === "draft");
+  const canSuggest = Boolean(wordFile) && canEdit && !agreement.documentDraft;
   const openReviewItems =
     openSuggestions.length +
     (hasDraft ? 1 : 0) +
@@ -2337,7 +2352,7 @@ function AgreementDetail({
         }
         body={
           incomingOpenSuggestions.length
-            ? "Accept or keep the original explicitly, or edit the clause directly to create a counterproposal."
+            ? `Accept or keep the original explicitly, or ${wordFile ? "suggest other wording" : "edit the clause directly"} to create a counterproposal.`
             : openReviewItems
               ? hasDraft
                 ? "Your changes to the Word document are saved. Send them when ready."
@@ -2511,7 +2526,9 @@ function AgreementDetail({
                 <span>
                   {hasDraft
                     ? "This preview includes your changes. The counterparty sees them after you send them."
-                    : "This is the document that will be signed."}
+                    : openSuggestions.length
+                      ? <RedlineLegend count={openSuggestions.length} />
+                      : "This is the document that will be signed."}
                 </span>
                 {hasDraft && canEdit && (
                   <button className="button button-secondary button-small" disabled={Boolean(busy)} onClick={() => {
@@ -2525,9 +2542,14 @@ function AgreementDetail({
                     {emptyFields ? `Fill in ${emptyFields} detail${emptyFields === 1 ? "" : "s"}` : "Edit details"}
                   </button>
                 )}
-                {canEditWord && (
-                  <button className="button button-accent button-small" disabled={Boolean(busy)} onClick={() => void openWordEditor()}>
-                    {busy === "word" ? <><BusyMark /> Opening…</> : <><FilePenLine /> Edit document</>}
+                {canEditWord && (agreement.status === "draft" || !openSuggestions.length) && (
+                  <button className={`button ${canSuggest ? "button-secondary" : "button-accent"} button-small`} disabled={Boolean(busy)} title={canSuggest ? "Changes made this way are not marked. The counterparty is only told that the document was updated." : undefined} onClick={() => void openWordEditor()}>
+                    {busy === "word" ? <><BusyMark /> Opening…</> : <><FilePenLine /> {canSuggest ? "Edit without redlines" : "Edit document"}</>}
+                  </button>
+                )}
+                {canSuggest && (
+                  <button className="button button-accent button-small" disabled={Boolean(busy)} onClick={() => void openRedlines()}>
+                    {busy === "redlines" ? <><BusyMark /> Opening…</> : <><FilePenLine /> Suggest changes</>}
                   </button>
                 )}
               </div>
@@ -2569,9 +2591,7 @@ function AgreementDetail({
           <div className="review-heading">
             <span className="bc-eyebrow bc-text-orange">// REVIEW</span>
             <strong>
-              {wordFile
-                ? "Word document"
-                : `${openSuggestions.length} open redline${openSuggestions.length === 1 ? "" : "s"}`}
+              {`${openSuggestions.length} open redline${openSuggestions.length === 1 ? "" : "s"}`}
             </strong>
           </div>
           {agreement.status === "in_review" && (
@@ -2580,7 +2600,7 @@ function AgreementDetail({
                 <span>With {agreement.reviewAssignedTo}</span>
                 <p>
                   {canEdit && wordFile
-                    ? "Edit the Word document or comment. Your changes stay private until you send them."
+                    ? "Suggest changes in the document or comment. Your work stays private until you send it."
                     : canEdit
                     ? "Edit directly in the document. Your saved redlines stay private until you send changes."
                     : "Waiting for the counterparty to send their review."}
@@ -2837,6 +2857,7 @@ function AgreementDetail({
           onFix={() => {
             setBlankCheck(undefined);
             if (emptyFields) setEditingFields(true);
+            else if (openSuggestions.length) void openRedlines();
             else void openWordEditor();
           }}
           onSend={() => {
@@ -2871,6 +2892,22 @@ function AgreementDetail({
             setWordSource(undefined);
           }}
         />
+      )}
+      {redlineSource && (
+        <Suspense fallback={null}>
+          <WordRedlineDialog
+            title={agreement.title}
+            source={redlineSource.blob}
+            fileName={redlineSource.fileName ?? "Agreement - redline.docx"}
+            userName={user.name}
+            onClose={() => setRedlineSource(undefined)}
+            onSave={async (document) => {
+              const saved = await api.saveAgreementRedlines(agreement.id, document);
+              onUpdate(saved);
+              return [agreement, saved].some((item) => item.suggestions.some((suggestion) => isDraftSuggestion(item, suggestion)));
+            }}
+          />
+        </Suspense>
       )}
       {finishingReview && (
         <FinishReviewDialog
