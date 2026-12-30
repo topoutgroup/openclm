@@ -7,6 +7,7 @@ import {
 } from "@bytecrunch/contracts-domain";
 import type { Repository } from "./repository.js";
 import { artifactStorage } from "./artifact-storage.js";
+import { signingSettings } from "./installation.js";
 import { config } from "./config.js";
 import { renderAgreementPdf, renderCompletionCertificatePdf, renderExecutedDocumentPdf } from './pdf.js';
 import { renderDocumentPdf } from './documents.js';
@@ -39,6 +40,7 @@ async function storeArtifact(
   const artifactSha256 = createHash('sha256').update(bytes).digest('hex');
   const key = `${agreement.tenantId}/${agreement.id}/${kind}/${artifactSha256}-${fileName.replace(/[^a-zA-Z0-9._-]/g, '-')}`;
   const stored = await artifactStorage().put(key, bytes, artifactSha256);
+  const { retentionDays } = signingSettings(await repository.getInstallation());
   const artifact = AgreementArtifactSchema.parse({
     id: `artifact_${randomUUID()}`,
     tenantId: agreement.tenantId,
@@ -51,7 +53,7 @@ async function storeArtifact(
     fileName,
     storageDriver: artifactStorage().driver,
     ...stored,
-    retentionUntil: new Date(Date.now() + config.ARTIFACT_RETENTION_DAYS * 24 * 60 * 60 * 1000).toISOString(),
+    retentionUntil: new Date(Date.now() + retentionDays * 24 * 60 * 60 * 1000).toISOString(),
     legalHold: false,
     createdAt: now(),
   });
@@ -141,7 +143,7 @@ export async function ensureCompletionManifest(
   const sealedAt = agreement.executedAt ?? now();
   let executedPdf = artifacts.find((item) => item.kind === 'executed_pdf' && item.revision === agreement.revision && item.contentSha256 === agreement.contentSha256);
   let sealed: Awaited<ReturnType<typeof sealPdf>> | null = null;
-  if (!executedPdf) { sealed = await sealPdf(await renderExecutedPdf(repository, agreement), sealedAt, (await agreementBrand(repository, agreement)).name); executedPdf = await storeArtifact(repository, agreement, 'executed_pdf', `${safeName(agreement.title)}-executed.pdf`, 'application/pdf', sealed.bytes); }
+  if (!executedPdf) { sealed = await sealPdf(await renderExecutedPdf(repository, agreement), sealedAt, (await agreementBrand(repository, agreement)).name, signingSettings(await repository.getInstallation())); executedPdf = await storeArtifact(repository, agreement, 'executed_pdf', `${safeName(agreement.title)}-executed.pdf`, 'application/pdf', sealed.bytes); }
   const executedBytes = await readArtifactContent(executedPdf); const executedSha256 = pdfSha256(executedBytes); const validation = await validateSealedPdf(executedBytes);
   let validationReport = artifacts.find((item) => item.kind === 'validation_report' && item.revision === agreement.revision && item.contentSha256 === agreement.contentSha256);
   validationReport ??= await storeJsonArtifact(repository, agreement, 'validation_report', `${safeName(agreement.title)}-validation.json`, { ...validation, artifactId: executedPdf.id, artifactSha256: executedPdf.artifactSha256, validatedAt: now() });

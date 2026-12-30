@@ -8,8 +8,9 @@ import { pdflibAddPlaceholder } from '@signpdf/placeholder-pdf-lib';
 import { SignPdf } from '@signpdf/signpdf';
 import { P12Signer } from '@signpdf/signer-p12';
 import { extractSignature, SUBFILTER_ETSI_CADES_DETACHED } from '@signpdf/utils';
-import { DEFAULT_PRODUCT_NAME } from '@bytecrunch/contracts-domain';
+import { DEFAULT_PRODUCT_NAME, type SigningSettings } from '@bytecrunch/contracts-domain';
 import { config } from './config.js';
+import { serverSigningSettings } from './installation.js';
 
 export type PdfSealResult = {
   bytes: Uint8Array;
@@ -52,11 +53,21 @@ async function sealCredentials(): Promise<{ bytes: Buffer; passphrase: string; p
   throw new Error('The PDF seal is not configured for this deployment.');
 }
 
-export async function sealPdf(input: Uint8Array, sealedAt: string, appName = DEFAULT_PRODUCT_NAME): Promise<PdfSealResult> {
+/**
+ * The signing library writes text into the PDF as it is, so brackets could break the file and
+ * anything outside ASCII would be garbled. Octal escapes keep the bytes plain in both cases.
+ */
+export function pdfLiteral(value: string): string {
+  const octal = (code: number) => `\\${code.toString(8).padStart(3, '0')}`;
+  if (/^[\x20-\x7e]*$/.test(value)) return value.replace(/[\\()]/g, (character) => octal(character.charCodeAt(0)));
+  return [0xfe, 0xff, ...Buffer.from(value, 'utf16le').swap16()].map(octal).join('');
+}
+
+export async function sealPdf(input: Uint8Array, sealedAt: string, appName = DEFAULT_PRODUCT_NAME, seal: SigningSettings = serverSigningSettings()): Promise<PdfSealResult> {
   const credentials = await sealCredentials(); const document = await PDFDocument.load(input);
   pdflibAddPlaceholder({
-    pdfDoc: document, reason: 'Seal the executed agreement and its transaction evidence', contactInfo: config.PDF_SEAL_CONTACT,
-    name: config.PDF_SEAL_NAME, location: config.PDF_SEAL_LOCATION, signingTime: new Date(sealedAt), signatureLength: 16_384,
+    pdfDoc: document, reason: 'Seal the executed agreement and its transaction evidence', contactInfo: pdfLiteral(seal.sealContact),
+    name: pdfLiteral(seal.sealName), location: pdfLiteral(seal.sealLocation), signingTime: new Date(sealedAt), signatureLength: 16_384,
     subFilter: SUBFILTER_ETSI_CADES_DETACHED, widgetRect: [0, 0, 0, 0], appName: /^[\x20-\x7e]+$/.test(appName) ? appName : 'Contracts',
   });
   const prepared = await document.save({ useObjectStreams: false, addDefaultPage: false, updateFieldAppearances: false });
@@ -75,10 +86,11 @@ function distinguishedName(values: Certificate['subject']['typesAndValues']): st
 export async function validateSealedPdf(input: Uint8Array): Promise<PdfValidationResult> {
   let byteRangeValid = false; let cmsSignatureValid = false; let signerCertificate: PdfValidationResult['signerCertificate'] = null;
   try {
-    const pdf = Buffer.from(input); const extracted = extractSignature(pdf) as { ByteRange: number[]; signature: string; signedData: Buffer };
+    const pdf = Buffer.from(input); const extracted = extractSignature(pdf) as { ByteRange: number[]; signedData: Buffer };
     const [firstStart, firstLength, secondStart, secondLength] = extracted.ByteRange;
     byteRangeValid = firstStart === 0 && firstLength !== undefined && secondStart !== undefined && secondLength !== undefined && firstLength < secondStart && secondStart + secondLength === pdf.length;
-    const cmsBytes = Buffer.from(extracted.signature, 'binary'); const decoded = asn1js.fromBER(arrayBuffer(cmsBytes));
+    // Read with its zero padding. The library trims it, which also cuts a signature that itself ends in zero.
+    const cmsBytes = Buffer.from(pdf.subarray(firstLength! + 1, secondStart! - 1).toString('latin1'), 'hex'); const decoded = asn1js.fromBER(arrayBuffer(cmsBytes));
     if (decoded.offset === -1) throw new Error('The CMS seal could not be decoded.');
     const contentInfo = new ContentInfo({ schema: decoded.result }); const signedData = new SignedData({ schema: contentInfo.content });
     const verified = await signedData.verify({ signer: 0, data: arrayBuffer(extracted.signedData), checkChain: false, extendedMode: true });
