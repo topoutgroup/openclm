@@ -81,21 +81,33 @@ if (trusted) {
 }
 
 // 3. Client ID Metadata Documents. Other profiles and policies in the realm are kept.
+//    Clients without a secret must also use PKCE, so that a stolen sign-in code is useless.
 const NAME = 'openclm-mcp-cimd';
+const PKCE = 'openclm-public-client-pkce';
+const others = (items) => (items ?? []).filter((item) => item.name !== NAME && item.name !== PKCE);
 const profiles = await admin('GET', '/client-policies/profiles');
-await admin('PUT', '/client-policies/profiles', { profiles: [...(profiles.profiles ?? []).filter((item) => item.name !== NAME), {
+await admin('PUT', '/client-policies/profiles', { profiles: [...others(profiles.profiles), {
   name: NAME, description: 'MCP clients identified by a metadata document',
   executors: [{ executor: 'client-id-metadata-document', configuration: {
     'cimd-allow-http-scheme': allowHttp, 'cimd-allow-permitted-domains': [...hosts, ...loopback], 'cimd-restrict-same-domain': false,
+    // Claude lists a grant that only clients with a secret may use. Drop that grant instead of refusing the client.
+    'accept-public-client-with-confidential-client-only-grant': true,
   } }],
+}, {
+  name: PKCE, description: 'PKCE with S256 is required',
+  executors: [{ executor: 'pkce-enforcer', configuration: { 'auto-configure': true } }],
 }] });
 const current = await admin('GET', '/client-policies/policies');
-await admin('PUT', '/client-policies/policies', { policies: [...(current.policies ?? []).filter((item) => item.name !== NAME), {
+await admin('PUT', '/client-policies/policies', { policies: [...others(current.policies), {
   name: NAME, description: 'Client ids that are URLs on trusted hosts', enabled: true,
   conditions: [{ condition: 'client-id-uri', configuration: {
     'client-id-uri-scheme': allowHttp ? ['https', 'http'] : ['https'], 'client-id-uri-allow-permitted-domains': allowHttp ? [...hosts, ...loopback] : hosts,
   } }],
   profiles: [NAME],
+}, {
+  name: PKCE, description: 'Clients without a secret', enabled: true,
+  conditions: [{ condition: 'client-access-type', configuration: { type: ['public'] } }],
+  profiles: [PKCE],
 }] });
 
 console.log(`Realm "${realm}" accepts MCP clients (CIMD and DCR) from: ${hosts.join(', ')}, and local apps.`);
