@@ -27,7 +27,7 @@ import {
   SignatureCeremony,
 } from "./SigningExperience";
 import { BrandIdentity, BusyMark, Dialog, IconButton } from "./components";
-import { useBrandColors } from "./installation";
+import { usePageBrand } from "./installation";
 import type { EntityBranding } from "@bytecrunch/contracts-domain";
 
 const DocumentPreview = lazy(() => import("./DocumentPreview"));
@@ -168,7 +168,7 @@ export default function ExternalPortal() {
 }
 
 function PortalFrame({ children, branding }: { children: ReactNode; branding?: EntityBranding | null }) {
-  useBrandColors(branding);
+  usePageBrand(branding);
   return (
     <main className="external-shell">
       <header className="external-header">

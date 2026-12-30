@@ -97,7 +97,7 @@ Owner access requires a verified email from the deployment's own identity provid
 
 ## Product brand
 
-Under **Installation**, an owner sets the product name, logo, square symbol (also the browser tab icon), two colours, support email, footer text and source code link. They apply to sign-in, the recipient inbox, onboarding, passkey prompts and emails that belong to no company. A company's own name and colours still win inside its workspace, on the agreements and invitations it sends, and on its completion certificates.
+Under **Installation**, an owner sets the product name, horizontal logo, square symbol (also the browser tab icon), two colours, support email, footer text and source code link. They apply to sign-in, the recipient inbox, onboarding, passkey prompts and emails that belong to no company. A company's own name, colours and square symbol (as the tab icon) still win inside its workspace, on the agreements and invitations it sends, and on its completion certificates.
 
 These values are readable without signing in, because the sign-in page needs them. The source code link stays visible because the AGPL requires offering users the source of the version you run; change it if you run a modified copy.
 

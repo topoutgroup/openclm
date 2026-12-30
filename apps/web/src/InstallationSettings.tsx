@@ -8,7 +8,7 @@ import { EmailFields, emailDraft, emailUpdate, emptyEmail } from './EmailFields'
 import { InstallationSigning } from './InstallationSigning';
 import { useInstallation } from './installation';
 
-const fieldLabels: Record<string, string> = { productName: 'Product name', logoDataUrl: 'Logo', iconDataUrl: 'Square symbol', accentColor: 'Primary colour', secondaryColor: 'Secondary colour', supportEmail: 'Support email', footerText: 'Footer text', sourceUrl: 'Source code link', email: 'Email server', 'email.host': 'Email server', 'email.port': 'Email port', 'email.security': 'Email security', 'email.username': 'Email username', 'email.from': 'Email sender', signing: 'Signing settings', 'signing.sealName': 'Name on the PDF seal', 'signing.sealLocation': 'Seal location', 'signing.sealContact': 'Seal contact', 'signing.retentionDays': 'Days to keep signed files' };
+const fieldLabels: Record<string, string> = { productName: 'Product name', logoDataUrl: 'Horizontal logo', iconDataUrl: 'Square symbol', accentColor: 'Primary colour', secondaryColor: 'Secondary colour', supportEmail: 'Support email', footerText: 'Footer text', sourceUrl: 'Source code link', email: 'Email server', 'email.host': 'Email server', 'email.port': 'Email port', 'email.security': 'Email security', 'email.username': 'Email username', 'email.from': 'Email sender', signing: 'Signing settings', 'signing.sealName': 'Name on the PDF seal', 'signing.sealLocation': 'Seal location', 'signing.sealContact': 'Seal contact', 'signing.retentionDays': 'Days to keep signed files' };
 
 function describe(event: InstallationAuditEvent): string {
   return event.changes.map((change) => event.type === 'owner.added' ? `Added ${change.after} as an owner`
@@ -89,7 +89,7 @@ export function InstallationSettings({ currentEmail, onOwnershipLost, onError }:
             <h2>Product brand</h2>
             {draft && <>
               <label>Name<input required maxLength={60} value={draft.productName} onChange={(event) => change({ productName: event.target.value })} /><small>Shown on the sign-in page, in the browser tab, and wherever a company has not set its own name.</small></label>
-              {([['logoDataUrl', 'Logo', 'Shown on the sign-in page, in emails and on signed PDFs.'], ['iconDataUrl', 'Square symbol', 'Used as the browser tab icon and in small spaces.']] as const).map(([field, label, hint]) => <div className="installation-image" key={field}>
+              {([['logoDataUrl', 'Horizontal logo', 'The full logo with the name. Shown on the sign-in page, in emails and on signed PDFs.'], ['iconDataUrl', 'Square symbol', 'The symbol alone. Used as the browser tab icon and in small spaces.']] as const).map(([field, label, hint]) => <div className="installation-image" key={field}>
                 <label>{label}<input type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" onChange={(event) => { readImage(event.target.files?.[0], field); event.target.value = ''; }} /><small>{hint} PNG, JPEG, WebP or SVG, up to 300 KB.</small></label>
                 {draft[field] && <div><img src={draft[field]} alt={`${label} preview`} /><button type="button" className="button button-secondary button-small" onClick={() => change({ [field]: null })}>Remove {label.toLowerCase()}</button></div>}
               </div>)}

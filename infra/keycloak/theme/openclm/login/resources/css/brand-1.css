@@ -1,4 +1,4 @@
-/* Colours follow the app's own light and dark themes. brand-1.js sets the --brand-* values. */
+/* Colours follow the app's own light and dark themes. brand-2.js sets the --brand-* values. */
 :root {
   --page: #ffffff; --card: #f5f5f5; --ink: #0a0a0a; --line: rgba(10, 10, 10, .12);
   --brand-accent: #3a3a3a; --brand-on-accent: #ffffff;
