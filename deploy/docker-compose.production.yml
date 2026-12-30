@@ -47,6 +47,7 @@ services:
       OWNER_INITIAL_PASSWORD: ${OWNER_INITIAL_PASSWORD:?}
     volumes:
       - ./keycloak/realm.production.json:/opt/keycloak/data/import/realm.json:ro
+      - ../infra/keycloak/theme/openclm:/opt/keycloak/themes/openclm:ro
     depends_on:
       postgres:
         condition: service_healthy

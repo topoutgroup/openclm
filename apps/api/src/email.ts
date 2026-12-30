@@ -1,10 +1,14 @@
 import nodemailer from 'nodemailer';
 import { effectiveBrand, type StoredEmailSettings } from '@bytecrunch/contracts-domain';
+import { brandLogo, logoSize, type BrandLogo } from './brand-logo.js';
 import { config } from './config.js';
 import { decryptSecrets } from './integration-plugins.js';
 import type { Repository } from './repository.js';
 
-type Brand = { name: string; accent: string; supportEmail: string | null };
+type Brand = { name: string; accent: string; supportEmail: string | null; logo: BrandLogo | null };
+
+// Sent inside the message: many clients block linked images, and none show SVG reliably.
+const LOGO_CID = 'brand-logo@openclm';
 
 const TIMEOUTS = { connectionTimeout: 10_000, greetingTimeout: 10_000, socketTimeout: 20_000 };
 
@@ -22,7 +26,9 @@ async function mailer(repository: Repository, entityId?: string | null) {
   const { settings, email } = await repository.getInstallation();
   const entity = entityId ? await repository.getCustomerEntity(entityId) : null;
   const { name, accentColor } = effectiveBrand(settings, entity?.branding);
-  const brand: Brand = { name, accent: accentColor, supportEmail: settings.supportEmail };
+  const logo = await brandLogo(settings, entity?.branding);
+  const attachments = logo ? [{ filename: 'logo.png', content: logo.png, contentType: 'image/png', cid: LOGO_CID, contentDisposition: 'inline' as const }] : [];
+  const brand: Brand & { attachments: typeof attachments } = { name, accent: accentColor, supportEmail: settings.supportEmail, logo, attachments };
   if (email) return { ...brand, from: email.from, transport: savedTransport(email) };
   if (config.SMTP_HOST) return { ...brand, from: config.SMTP_FROM, transport: nodemailer.createTransport({ host: config.SMTP_HOST, port: config.SMTP_PORT, secure: false, ...TIMEOUTS }) };
   // Only local development may print links and codes, which are credentials, to the log.
@@ -33,13 +39,25 @@ async function mailer(repository: Repository, entityId?: string | null) {
 export async function sendTestEmail(repository: Repository, to: string): Promise<void> {
   const mail = await mailer(repository);
   if (!mail.transport) throw new Error('No email server is configured.');
-  await mail.transport.sendMail({ from: mail.from, to, subject: `${mail.name}: email is working`, text: `This is a test message from ${mail.name}. Email is set up correctly.` });
+  await mail.transport.sendMail({
+    from: mail.from, to, subject: `${mail.name}: email is working`, text: `This is a test message from ${mail.name}. Email is set up correctly.`,
+    attachments: mail.attachments, html: render(mail, { heading: 'Email is working.', body: `<p>This is a test message from ${escapeHtml(mail.name)}. Email is set up correctly.</p>` }),
+  });
+}
+
+function header(brand: Brand): string {
+  const name = `<p style="font-family:monospace;letter-spacing:.18em;color:${brand.accent};font-size:11px">// ${escapeHtml(brand.name.toUpperCase())}</p>`;
+  if (!brand.logo) return name;
+  const { width, height } = brand.logo.kind === 'lockup' ? logoSize(brand.logo, 200, 44) : logoSize(brand.logo, 40, 40);
+  const plate = brand.logo.plateOnDark ? 'background:#ffffff;padding:8px 12px;border-radius:4px;' : '';
+  const image = `<p style="margin:0 0 16px"><img src="cid:${LOGO_CID}" alt="${escapeHtml(brand.name)}" width="${width}" height="${height}" style="${plate}border:0;color:#e3e3e3;font-size:16px"></p>`;
+  return brand.logo.kind === 'lockup' ? image : image + name;
 }
 
 /** The shared frame. `body` and `note` are HTML, so callers escape what they insert. */
 function render(brand: Brand, input: { heading: string; body: string; action?: { label: string; url: string }; note?: string }): string {
   const support = brand.supportEmail ? `<p style="color:#9ca3af;font-size:13px">Need help? <a href="mailto:${escapeHtml(brand.supportEmail)}" style="color:#e3e3e3">${escapeHtml(brand.supportEmail)}</a></p>` : '';
-  return `<div style="background:#0a0a0a;color:#e3e3e3;font-family:Arial,sans-serif;padding:40px"><div style="border-top:3px solid ${brand.accent};padding-top:24px;max-width:600px"><p style="font-family:monospace;letter-spacing:.18em;color:${brand.accent};font-size:11px">// ${escapeHtml(brand.name.toUpperCase())}</p><h1 style="font-weight:300;color:white">${escapeHtml(input.heading)}</h1>${input.body}${input.action ? `<p style="margin:32px 0"><a href="${escapeHtml(input.action.url)}" style="background:${brand.accent};color:white;padding:14px 20px;text-decoration:none">${escapeHtml(input.action.label)} →</a></p>` : ''}${input.note ? `<p style="color:#9ca3af;font-size:13px">${input.note}</p>` : ''}${support}</div></div>`;
+  return `<div style="background:#0a0a0a;color:#e3e3e3;font-family:Arial,sans-serif;padding:40px"><div style="border-top:3px solid ${brand.accent};padding-top:24px;max-width:600px">${header(brand)}<h1 style="font-weight:300;color:white">${escapeHtml(input.heading)}</h1>${input.body}${input.action ? `<p style="margin:32px 0"><a href="${escapeHtml(input.action.url)}" style="background:${brand.accent};color:white;padding:14px 20px;text-decoration:none">${escapeHtml(input.action.label)} →</a></p>` : ''}${input.note ? `<p style="color:#9ca3af;font-size:13px">${input.note}</p>` : ''}${support}</div></div>`;
 }
 
 const supportLine = (brand: Brand) => (brand.supportEmail ? `\n\nNeed help? ${brand.supportEmail}` : '');
@@ -48,7 +66,7 @@ export async function sendInvitationEmail(repository: Repository, input: { entit
   const mail = await mailer(repository, input.entityId);
   if (!mail.transport) { console.log(`Invitation for ${input.email}: ${input.invitationUrl}`); return; }
   await mail.transport.sendMail({
-    from: mail.from, to: input.email, subject: `${input.inviterName} invited you to review ${input.agreementTitle}`,
+    from: mail.from, attachments: mail.attachments, to: input.email, subject: `${input.inviterName} invited you to review ${input.agreementTitle}`,
     text: `${input.name},\n\n${input.inviterName} invited you to review and, if authorised, sign “${input.agreementTitle}”.\n\nOpen the secure invitation:\n${input.invitationUrl}\n\nThis link expires in 7 days.${supportLine(mail)}`,
     html: render(mail, {
       heading: 'You’re invited to review an agreement.',
@@ -62,7 +80,7 @@ export async function sendNotificationEmail(repository: Repository, input: { ent
   const mail = await mailer(repository, input.entityId);
   if (!mail.transport) { console.log(`Notification for ${input.email}: ${input.subject} — ${input.actionUrl}`); return; }
   await mail.transport.sendMail({
-    from: mail.from, to: input.email, subject: input.subject,
+    from: mail.from, attachments: mail.attachments, to: input.email, subject: input.subject,
     text: `${input.body}\n\nOpen agreement:\n${input.actionUrl}${supportLine(mail)}`,
     html: render(mail, { heading: input.subject, body: `<p>${escapeHtml(input.body)}</p>`, action: { label: 'Open agreement', url: input.actionUrl } }),
   });
@@ -72,14 +90,14 @@ export async function sendNotificationEmail(repository: Repository, input: { ent
 export async function sendSecurityEmail(repository: Repository, input: { entityId: string; email: string; subject: string; body: string }): Promise<void> {
   const mail = await mailer(repository, input.entityId);
   if (!mail.transport) { console.log(`Security notice for ${input.email}: ${input.subject}`); return; }
-  await mail.transport.sendMail({ from: mail.from, to: input.email, subject: input.subject, text: `${input.body}${supportLine(mail)}`, html: render(mail, { heading: input.subject, body: `<p>${escapeHtml(input.body)}</p>` }) });
+  await mail.transport.sendMail({ from: mail.from, attachments: mail.attachments, to: input.email, subject: input.subject, text: `${input.body}${supportLine(mail)}`, html: render(mail, { heading: input.subject, body: `<p>${escapeHtml(input.body)}</p>` }) });
 }
 
 export async function sendAccessEmail(repository: Repository, input: { entityId: string; email: string; name: string; agreementTitle: string; accessUrl: string }): Promise<void> {
   const mail = await mailer(repository, input.entityId);
   if (!mail.transport) { console.log(`Return access for ${input.email}: ${input.accessUrl}`); return; }
   await mail.transport.sendMail({
-    from: mail.from, to: input.email, subject: `Return to ${input.agreementTitle}`,
+    from: mail.from, attachments: mail.attachments, to: input.email, subject: `Return to ${input.agreementTitle}`,
     text: `${input.name},\n\nUse this fresh secure link to continue “${input.agreementTitle}”.\n\n${input.accessUrl}\n\nThis link expires in 15 minutes and can only be used once.${supportLine(mail)}`,
     html: render(mail, {
       heading: 'Continue your agreement.',
@@ -94,7 +112,7 @@ export async function sendRecipientLoginCode(repository: Repository, input: { em
   const mail = await mailer(repository);
   if (!mail.transport) { console.log(`Recipient sign-in code for ${input.email}: ${input.code}`); return; }
   await mail.transport.sendMail({
-    from: mail.from, to: input.email, subject: `${input.code} is your ${mail.name} code`,
+    from: mail.from, attachments: mail.attachments, to: input.email, subject: `${input.code} is your ${mail.name} code`,
     text: `${input.name}, your ${mail.name} sign-in code is ${input.code}. It expires in 10 minutes and can be attempted five times.${supportLine(mail)}`,
     html: render(mail, {
       heading: 'Your agreement inbox',
@@ -108,7 +126,7 @@ export async function sendMemberInvitationEmail(repository: Repository, input: {
   const mail = await mailer(repository, input.entityId);
   if (!mail.transport) { console.log(`Entity invitation for ${input.email}: ${input.invitationUrl}`); return; }
   await mail.transport.sendMail({
-    from: mail.from, to: input.email, subject: `${input.inviterName} invited you to join ${input.entityName}`,
+    from: mail.from, attachments: mail.attachments, to: input.email, subject: `${input.inviterName} invited you to join ${input.entityName}`,
     text: `${input.inviterName} invited you to work on contracts for ${input.entityName}.\n\nReview and accept the invitation:\n${input.invitationUrl}\n\nSign in with the invited email address. This invitation expires in 7 days.${supportLine(mail)}`,
     html: render(mail, {
       heading: `Join ${input.entityName}.`,

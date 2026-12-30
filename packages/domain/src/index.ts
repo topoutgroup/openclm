@@ -212,6 +212,16 @@ export function effectiveBrand(settings: InstallationSettings, branding?: Entity
     secondaryColor: own(branding?.secondaryColor, DEFAULT_SECONDARY_COLOR) ?? settings.secondaryColor,
   };
 }
+/**
+ * The logo to show next to `effectiveBrand().name`. A company with any branding of its own never gets the
+ * installation's logo, so two brands are not mixed. A lockup contains the name; a symbol needs it beside it.
+ */
+export function effectiveLogo(settings: InstallationSettings, branding?: EntityBranding | null): { dataUrl: string; kind: 'lockup' | 'symbol' } | null {
+  const own = Boolean(branding?.displayName || branding?.markDataUrl || branding?.logoDataUrl);
+  const [lockup, symbol] = own ? [branding?.markDataUrl, branding?.logoDataUrl] : [settings.logoDataUrl, settings.iconDataUrl];
+  if (lockup) return { dataUrl: lockup, kind: 'lockup' };
+  return symbol ? { dataUrl: symbol, kind: 'symbol' } : null;
+}
 export const UpdateInstallationSettingsSchema = z.strictObject({
   productName: z.string().trim().min(1).max(60),
   logoDataUrl: BrandImageDataUrlSchema.optional(),
