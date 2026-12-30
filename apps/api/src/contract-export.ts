@@ -1,14 +1,12 @@
 import { Zip, ZipDeflate, ZipPassThrough } from 'fflate';
 import type { Agreement, ContractRef, ExternalContract } from '@bytecrunch/contracts-domain';
 import { agreementBrand, publicArtifact, readArtifactContent } from './artifacts.js';
-import type { AuthUser } from './auth.js';
-import { readableAgreement, readableExternalContract } from './contract-access.js';
+import { type Reader, readableAgreement, readableExternalContract } from './contract-access.js';
 import { agreementPdf, readWordDocument } from './documents.js';
 import { readExternalContractFile } from './external-contracts.js';
 import { renderAgreementPdf } from './pdf.js';
 import type { Repository } from './repository.js';
 
-type Reader = Pick<AuthUser, 'id' | 'tenantId'>;
 /** Returns the agreement as this company may see it, without the other party's unsent review work. */
 export type PrepareAgreement = (agreement: Agreement) => Agreement;
 // The ZIP format used here cannot hold more than 4 GB.
@@ -57,7 +55,7 @@ async function* agreementFiles(repository: Repository, agreement: Agreement, pro
     const bytes = await attempt(artifact.fileName, () => readArtifactContent(artifact));
     if (bytes) yield { path: uniqueName(main.includes(artifact) ? cleanName(artifact.fileName) : `evidence/${cleanName(artifact.fileName)}`, taken), bytes };
   }
-  const { ownerAccountId: _owner, access: _access, approvals: _approvals, ...record } = agreement as Agreement & Record<'ownerAccountId' | 'access' | 'approvals', unknown>;
+  const { ownerAccountId: _owner, access: _access, approvals: _approvals, ...record } = agreement;
   yield { path: 'internal/agreement.json', bytes: json(record) };
   yield { path: 'internal/audit-trail.json', bytes: json({ events: await repository.listAgreementAuditEvents(agreement.tenantId, agreement.id), signatureEvidence: await repository.listSignatureEvidence(agreement.tenantId, agreement.id), files: artifacts.map(publicArtifact) }) };
 }

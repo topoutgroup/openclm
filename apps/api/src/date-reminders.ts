@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { NotificationOutboxSchema, NotificationSchema, type CustomerEntity } from '@bytecrunch/contracts-domain';
+import { NotificationOutboxSchema, NotificationSchema, canReadContract, type CustomerEntity, type EntityPermission } from '@bytecrunch/contracts-domain';
 import { config } from './config.js';
 import type { DatedContract, Repository } from './repository.js';
 
@@ -7,10 +7,12 @@ const DAY_MS = 86_400_000;
 const addDays = (day: string, days: number) => new Date(Date.parse(day) + days * DAY_MS).toISOString().slice(0, 10);
 const longDate = (day: string) => new Date(day).toLocaleDateString('en-US', { timeZone: 'UTC', year: 'numeric', month: 'long', day: 'numeric' });
 
-async function recipients(repository: Repository, entity: CustomerEntity): Promise<Array<{ id: string; email: string }>> {
+async function recipients(repository: Repository, entity: CustomerEntity): Promise<Array<{ id: string; email: string; permissions: EntityPermission[] }>> {
   const members = (await repository.listEntityMembers(entity.id)).filter((item) => item.status === 'active' && item.roles.some((role) => entity.dateReminders.roles.some((chosen) => chosen === role)));
-  const accounts = await Promise.all(members.map((item) => repository.getAccount(item.accountId)));
-  return accounts.filter((item) => item !== undefined);
+  const people = await Promise.all(members.map(async ({ accountId, permissions }) => {
+    const account = await repository.getAccount(accountId); return account && { id: account.id, email: account.email, permissions };
+  }));
+  return people.filter((item) => item !== undefined);
 }
 
 function reminder(entity: CustomerEntity, contract: DatedContract, kind: 'expires' | 'renews', date: string) {
@@ -43,6 +45,8 @@ export async function queueDateReminders(repository: Repository, today = new Dat
         if (!Number.isFinite(step)) continue;
         const { actionUrl, ...text } = reminder(entity, contract, kind, date);
         for (const person of people) {
+          // A reminder names the contract, so it goes only to people who may open it.
+          if (!canReadContract(contract.contract, { accountId: person.id, permissions: person.permissions })) continue;
           const key = createHash('sha256').update(JSON.stringify([contract.id, kind, date, step, person.email])).digest('hex').slice(0, 40);
           const createdAt = new Date().toISOString();
           const notification = NotificationSchema.parse({

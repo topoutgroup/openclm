@@ -64,6 +64,11 @@ export function WordEditorDialog({
       setNaming(undefined);
     });
   }
+  async function downloadCopy() {
+    if (!editor.current) return;
+    const url = URL.createObjectURL(await editor.current.save()); const link = document.createElement("a");
+    link.href = url; link.download = `My copy of ${fileName}`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 0);
+  }
   function close() {
     if ((changed || unsaved) && !window.confirm("Close without saving? Your changes to this document will be lost.")) return;
     onClose();
@@ -154,7 +159,7 @@ export function WordEditorDialog({
             </button>
           )}
         </div>
-        {error && <InlineAlert onDismiss={() => setError(undefined)}>{error}</InlineAlert>}
+        {error && <InlineAlert onDismiss={() => setError(undefined)}>{error}{changed && <> <button type="button" className="text-button" onClick={() => void downloadCopy()}>Download my copy</button></>}</InlineAlert>}
       </form>
       <Suspense fallback={<p className="pdf-preview-status" role="status"><BusyMark /> Loading the editor…</p>}>
         <WordDocument ref={editor} source={source} fileName={fileName} userName={userName} onReady={() => setReady(true)} onChange={() => { setChanged(true); setNaming(undefined); }} />

@@ -95,6 +95,8 @@ model UploadWordDocument {
   fileName: string;
   contentBase64: string;
 }
+/** `basedOnSha256` is the file the edit started from. If someone saved a newer one, the answer is 409. */
+model SaveAgreementDocument { ...UploadWordDocument; basedOnSha256?: string; }
 
 model Template {
   id: string;
@@ -269,7 +271,36 @@ model Agreement {
   signingEnvelope: SigningEnvelope | null;
   closure: AgreementClosure | null;
   verificationCode: string | null;
+  /** Goes up with every save. Send it in `If-Match` to be told when someone else changed the agreement first. */
+  version: int32;
+  /** Who in the company looks after the agreement; null means whoever created it. Always null for a counterparty. */
+  ownerAccountId: string | null;
+  /** Who in the company can open the agreement. A counterparty never sees the company's choice. */
+  access: ContractAccess;
+  /** Internal approval requests, oldest first. Always empty for a counterparty. */
+  approvals: Approval[];
 }
+
+enum ContractVisibility { company, restricted }
+/** With `restricted`, only the owner, the company's signers, people asked to approve, administrators and the listed accounts can open the contract. */
+model ContractAccess { visibility: ContractVisibility; accountIds: string[]; }
+model ContractRules {
+  /** Someone on the approver list must approve the exact text before the company sends it for signature or signs it. */
+  approvalRequired: boolean;
+  approverAccountIds: string[];
+  newContractVisibility: ContractVisibility;
+}
+enum ApprovalDecision { approved, changes_requested }
+model Approver { accountId: string; name: string; email: string; decision: ApprovalDecision | null; note: string; decidedAt: utcDateTime | null; listed: boolean; }
+/** Covers one exact text. Any later edit leaves it behind. */
+model Approval { id: string; contentSha256: string; revision: int32; requestedBy: { accountId: string; name: string; }; requestedAt: utcDateTime; message: string; approvers: Approver[]; withdrawnAt: utcDateTime | null; }
+model RequestApproval { @minItems(1) @maxItems(20) approverAccountIds: string[]; @maxLength(2000) message?: string; }
+/** `note` is required when changes are requested. `contentSha256` is the text that was read. */
+model DecideApproval { decision: ApprovalDecision; @maxLength(2000) note?: string; contentSha256: string; }
+model ChangeOwner { accountId: string; }
+model ChangeSigners { @minItems(1) @maxItems(10) accountIds: string[]; }
+/** Someone in the company who can open contracts. */
+model Colleague { accountId: string; name: string; email: string; canWrite: boolean; canSign: boolean; isAdministrator: boolean; }
 
 model KeyDates { expiresOn: plainDate | null; renewsOn: plainDate | null; }
 model UpdateKeyDates { expiresOn?: plainDate | null; renewsOn?: plainDate | null; }
@@ -305,7 +336,7 @@ model ExternalContractInput {
 /** Needs a link, a PDF, or both. */
 model CreateExternalContract { ...ExternalContractInput; file?: UploadContractPdf; }
 /** Replaces every detail. Leave `file` out to keep the stored PDF, or send null to remove it. */
-model UpdateExternalContract { ...ExternalContractInput; file?: UploadContractPdf | null; }
+model UpdateExternalContract { ...ExternalContractInput; file?: UploadContractPdf | null; /** The `updatedAt` last read. If the record changed since then, the answer is 409. */ basedOnUpdatedAt?: utcDateTime; }
 /** A contract signed outside this app. The app did not witness the signatures and never seals or verifies it. */
 model ExternalContract {
   id: string;
@@ -323,6 +354,8 @@ model ExternalContract {
   createdAt: utcDateTime;
   updatedBy: string;
   updatedAt: utcDateTime;
+  ownerAccountId: string | null;
+  access: ContractAccess;
 }
 
 enum ContractKind { agreement, external }
@@ -356,7 +389,8 @@ model CreateAgreement {
   fields?: Record<string>;
 }
 
-model UpdateAgreementFields { fields: Record<string>; }
+/** `base` holds the values the change started from, so a colleague's changes to other fields are kept. */
+model UpdateAgreementFields { fields: Record<string>; base?: Record<string>; }
 
 model CreateSuggestion {
   authorSubjectId: string;
@@ -375,7 +409,8 @@ model ThreadMessageInput { body: string; }
 model UpdateSuggestion { replacementText: string; comment?: string; }
 model UpdateDocumentComment { body: string; }
 model SendReview { message?: string; }
-model UpdateReviewDraft { content: string; }
+/** `base` is the text the edit started from, so a colleague's changes elsewhere are kept. Overlapping edits answer 409. */
+model UpdateReviewDraft { content: string; base?: string; }
 model ReopenReview { invalidateSignatures: true; confirmation: "VOID_SIGNATURES_AND_REOPEN"; }
 
 model ResolveSuggestion {
@@ -386,6 +421,8 @@ model SignAgreement {
   participantId: string;
   intentConfirmed: true;
   signature?: SignatureInput;
+  /** The text that was read. If the agreement changed since then, the answer is 409. */
+  contentSha256?: string;
   @doc("Needed when the company requires its members to confirm with a passkey.")
   passkey?: VerifyPasskey;
 }
@@ -476,6 +513,9 @@ model AgreementAuditEvent {
   status: AgreementStatus;
   contentSha256: string;
   eventSha256: string;
+  /** Who acted, where recorded. */
+  actorName?: string;
+  detail?: string;
   createdAt: utcDateTime;
 }
 
@@ -549,7 +589,7 @@ model EntityBranding {
 model DateReminders { @maxItems(6) daysBefore: int32[]; @minItems(1) roles: ("administrator" | "contract_manager")[]; }
 @doc("Days after signatures were requested on which people who have not signed get a reminder. Empty turns them off.")
 model SignerReminders { @maxItems(6) daysAfter: int32[]; }
-model CustomerEntity { id: string; slug: string; legalName: string; businessAddress: string | null; registrationNumber: string | null; jurisdiction: string | null; branding: EntityBranding; @doc("Members must confirm with a passkey, or be signed in with two factors, to sign.") requireStrongSigning: boolean; dateReminders: DateReminders; signerReminders: SignerReminders; createdAt: utcDateTime; }
+model CustomerEntity { id: string; slug: string; legalName: string; businessAddress: string | null; registrationNumber: string | null; jurisdiction: string | null; branding: EntityBranding; @doc("Members must confirm with a passkey, or be signed in with two factors, to sign.") requireStrongSigning: boolean; dateReminders: DateReminders; signerReminders: SignerReminders; contractRules: ContractRules; createdAt: utcDateTime; }
 model CreateCustomerEntity { slug: string; legalName: string; businessAddress?: string; registrationNumber?: string; jurisdiction?: string; }
 enum PluginKey { google_drive: "google-drive", enterprise_oidc: "enterprise-oidc", participant_oidc: "participant-oidc" }
 model PluginField { key: string; label: string; kind: "text" | "url" | "email" | "password" | "textarea" | "string_list"; required: boolean; secret: boolean; help: string; }
@@ -588,7 +628,7 @@ model UpdateEntityMember { roles: EntityRole[]; }
 enum AccountRequestState { none, working, done, failed }
 model EntityMemberInvitationPreview { entityName: string; emailHint: string; roles: EntityRole[]; expiresAt: utcDateTime; @doc("Whether the sign-in server can create an account for the invited person.") canCreateAccount: boolean; accountRequest: AccountRequestState; }
 model MemberAccountRequested { accountRequest: AccountRequestState; }
-model RecipientInboxItem { accessId: string; tenantId: string; entityName: string; agreementId: string; title: string; agreementStatus: AgreementStatus; participantId: string; participantName: string; participantRole: ParticipantRole; participantStatus: ParticipantStatus; action: "review" | "sign" | "waiting" | "complete"; updatedAt: utcDateTime; }
+model RecipientInboxItem { accessId: string; tenantId: string; entityName: string; agreementId: string; title: string; agreementStatus: AgreementStatus; participantId: string; participantName: string; participantRole: ParticipantRole; participantStatus: ParticipantStatus; action: "review" | "sign" | "approve" | "waiting" | "complete"; updatedAt: utcDateTime; }
 model RequestRecipientCode { email: string; }
 model RecipientCodeRequested { accepted: true; requestId: string; expiresAt: utcDateTime; developmentCode?: string; }
 model VerifyRecipientCode { requestId: string; code: string; }
@@ -685,6 +725,16 @@ interface EntitySignerReminderOperations { @put update(...EntityContext, @body b
 @useAuth(ContractsOAuth2)
 interface EntitySigningOperations { @put update(...EntityContext, @body body: UpdateSigningRule): CustomerEntity | ErrorResponse; }
 
+@doc("How the company handles its contracts: required approval and who sees new ones. Administrators only.")
+@route("/v1/entity/contract-rules")
+@useAuth(ContractsOAuth2)
+interface EntityContractRulesOperations { @put update(...EntityContext, @body body: ContractRules): CustomerEntity | ErrorResponse; }
+
+@doc("People in the company who can be chosen as owner, signer, approver or reader.")
+@route("/v1/colleagues")
+@useAuth(ContractsOAuth2)
+interface ColleagueOperations { @get list(...EntityContext): Colleague[] | ErrorResponse; }
+
 @doc("The company's negotiating positions. Every member can read them, administrators change them, and the other party never sees them.")
 @route("/v1/entity/positions")
 @useAuth(ContractsOAuth2)
@@ -779,7 +829,7 @@ interface AgreementOperations {
   document(...EntityContext, @path agreementId: string): FileContentResponse | ErrorResponse;
 
   @put @route("/{agreementId}/document")
-  saveDocument(...EntityContext, @path agreementId: string, @body body: UploadWordDocument): Agreement | ErrorResponse;
+  saveDocument(...EntityContext, @path agreementId: string, @body body: SaveAgreementDocument): Agreement | ErrorResponse;
 
   @delete @route("/{agreementId}/document/draft")
   discardDocumentDraft(...EntityContext, @path agreementId: string): Agreement | ErrorResponse;
@@ -875,6 +925,28 @@ interface AgreementOperations {
 
   @post @route("/{agreementId}/parties/{partyId}/accept-entity")
   acceptEntity(@path agreementId: string, @path partyId: string): Agreement | ErrorResponse;
+
+  /** Hands the agreement to a colleague. Owner and administrators only. */
+  @put @route("/{agreementId}/owner")
+  changeOwner(...EntityContext, @path agreementId: string, @body body: ChangeOwner): Agreement | ErrorResponse;
+
+  /** Owner and administrators only. */
+  @put @route("/{agreementId}/access")
+  changeAccess(...EntityContext, @path agreementId: string, @body body: ContractAccess): Agreement | ErrorResponse;
+
+  /** Chooses who signs for the company. Refused once anyone has signed. */
+  @put @route("/{agreementId}/signers")
+  changeSigners(...EntityContext, @path agreementId: string, @body body: ChangeSigners): Agreement | ErrorResponse;
+
+  @post @route("/{agreementId}/approval")
+  requestApproval(...EntityContext, @path agreementId: string, @body body: RequestApproval): Agreement | ErrorResponse;
+
+  @delete @route("/{agreementId}/approval")
+  withdrawApproval(...EntityContext, @path agreementId: string): Agreement | ErrorResponse;
+
+  /** Only for the people who were asked. The answer is final for this request. */
+  @post @route("/{agreementId}/approval/decision")
+  decideApproval(...EntityContext, @path agreementId: string, @body body: DecideApproval): Agreement | ErrorResponse;
 }
 
 /** Contracts signed outside this app, kept as a record. */
@@ -887,6 +959,10 @@ interface ExternalContractOperations {
   @put @route("/{contractId}") update(...EntityContext, @path contractId: string, @body body: UpdateExternalContract): ExternalContract | ErrorResponse;
   /** Deletes the record and its PDF for good. Administrators only. */
   @delete @route("/{contractId}") remove(...EntityContext, @path contractId: string): { removed: true; } | ErrorResponse;
+  /** Owner and administrators only. */
+  @put @route("/{contractId}/owner") changeOwner(...EntityContext, @path contractId: string, @body body: ChangeOwner): ExternalContract | ErrorResponse;
+  /** Owner and administrators only. */
+  @put @route("/{contractId}/access") changeAccess(...EntityContext, @path contractId: string, @body body: ContractAccess): ExternalContract | ErrorResponse;
   @get @route("/{contractId}/file") file(...EntityContext, @path contractId: string): FileContentResponse | ErrorResponse;
 }
 
@@ -1086,7 +1162,7 @@ interface ExternalParticipantOperations {
   signingPrompt(): SigningPrompt | ErrorResponse;
 
   @post @route("/session/sign")
-  sign(@body body: { intentConfirmed: true; signature?: SignatureInput; passkey?: VerifyPasskey; }): ExternalView | ErrorResponse;
+  sign(@body body: { intentConfirmed: true; signature?: SignatureInput; passkey?: VerifyPasskey; contentSha256?: string; }): ExternalView | ErrorResponse;
 
   @post @route("/session/nominate")
   nominate(@body body: NominateSignatory): ExternalView | ErrorResponse;

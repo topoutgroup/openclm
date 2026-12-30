@@ -2,7 +2,7 @@ import type { registerAppTool } from '@modelcontextprotocol/ext-apps/server';
 import type { CallToolResult, McpServer, ToolAnnotations } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { segment } from '../api.js';
-import { describeAgreement, summarizeAgreement } from '../present.js';
+import { describeAgreement, describeInternals, ownSigner, summarizeAgreement } from '../present.js';
 import { APP_URI, type Session } from '../server.js';
 import type { Agreement, Me, Template } from '../types.js';
 import { entityId, guarded, id } from './shared.js';
@@ -25,7 +25,7 @@ export function registerViewTools(server: McpServer, session: Session, register:
       session.client.get<Me>('/v1/me'),
       client.get<unknown[]>(`/v1/agreements/${segment(agreement.id)}/audit-events`).catch(() => []),
     ]);
-    const detail = describeAgreement(agreement, session.config.webUrl);
+    const detail = { ...describeAgreement(agreement, session.config.webUrl, 0, me.id), ...describeInternals(agreement, me.id) };
     const data = {
       view: 'agreement', side: 'staff', actions: session.config.viewActions, entityId: entity ?? null, notice: notice ?? null,
       // The view needs the whole document and the redline positions.
@@ -125,8 +125,9 @@ export function registerViewTools(server: McpServer, session: Session, register:
   action('sign_agreement', 'Sign as your company\'s signatory.', { typedName: z.string().min(2).max(160), intentConfirmed: z.boolean() },
     async (args, agreement, base, client) => {
       if (args.intentConfirmed !== true) throw new Error('Confirm that you intend to sign.');
-      if (!agreement.createdByParticipantId) throw new Error('There is no signatory linked to your account on this agreement.');
-      await client.post(`${base}/sign`, { participantId: agreement.createdByParticipantId, intentConfirmed: true, signature: { method: 'typed', typedName: args.typedName, imageDataUrl: null } });
+      const signer = ownSigner(agreement, (await session.client.get<Me>('/v1/me')).id);
+      if (!signer) throw new Error('You are not chosen to sign this agreement for your company. Someone who can edit it can add you in the web app.');
+      await client.post(`${base}/sign`, { participantId: signer.id, intentConfirmed: true, contentSha256: agreement.contentSha256, signature: { method: 'typed', typedName: args.typedName, imageDataUrl: null } });
       return 'Signed.';
     });
 }

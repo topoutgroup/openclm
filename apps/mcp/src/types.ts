@@ -23,6 +23,12 @@ export interface Agreement {
   /** Set when the agreement uses a Word file. Drafts are the sender's unsent changes. */
   document?: { fileName: string; text: string } | null; documentDraft?: { fileName: string; text: string } | null;
   fields?: Record<string, string>; fieldsDraft?: Record<string, string> | null;
+  /** The sender's internal arrangements. Never sent to the other side. */
+  ownerAccountId?: string | null; access?: { visibility: 'company' | 'restricted'; accountIds: string[] }; approvals?: Approval[];
+}
+export interface Approval {
+  contentSha256: string; requestedBy: { name: string }; requestedAt: string; withdrawnAt: string | null;
+  approvers: Array<{ name: string; decision: 'approved' | 'changes_requested' | null; note: string; decidedAt: string | null }>;
 }
 export interface CompanyPositions {
   positions: Array<{ topic: string; standard: string; fallback: string | null; never: string | null }>;

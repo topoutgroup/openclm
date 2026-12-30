@@ -2,11 +2,11 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { Agreement, ContractDeletion, ContractDeletionResult, ContractRef, ExternalContract } from '@bytecrunch/contracts-domain';
 import { artifactStorage } from './artifact-storage.js';
 import type { AuthUser } from './auth.js';
-import { readableAgreement, readableExternalContract } from './contract-access.js';
+import { type Reader, readableAgreement, readableExternalContract } from './contract-access.js';
 import { signingSettings } from './installation.js';
 import type { AgreementDeletionState, Repository, StoredDeletion } from './repository.js';
 
-type Actor = Pick<AuthUser, 'id' | 'tenantId' | 'name'>;
+type Actor = Reader & Pick<AuthUser, 'name'>;
 const NOT_FOUND = 'This contract no longer exists, or you do not have access to it.';
 const DAY = 24 * 60 * 60 * 1000;
 const FINISHED: ReadonlyArray<Agreement['status']> = ['draft', 'executed', 'declined', 'voided', 'expired'];
@@ -41,7 +41,7 @@ function agreementDeletion(actor: Actor, { agreement, artifacts }: AgreementDele
   };
   const event = {
     id: `evt_${randomUUID()}`, tenantId: agreement.tenantId, agreementId: agreement.id, type: 'agreement.deleted', revision: agreement.revision, status: agreement.status,
-    contentSha256: agreement.contentSha256, eventSha256: createHash('sha256').update(JSON.stringify(deletion)).digest('hex'), createdAt: deletion.deletedAt,
+    contentSha256: agreement.contentSha256, eventSha256: createHash('sha256').update(JSON.stringify(deletion)).digest('hex'), createdAt: deletion.deletedAt, actorName: actor.name, detail: null,
   };
   return { deletion, event };
 }

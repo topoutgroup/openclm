@@ -144,7 +144,7 @@ describe('deleting contracts', () => {
   });
 
   it('keeps a Word file for as long as something still uses it', async () => {
-    const { repository, draft, remove } = await setup(); const document = { sha256: `${Date.now()}`.padStart(64, '0'), fileName: 'a.docx', sizeBytes: 1, text: 'x' };
+    const { repository, draft, remove } = await setup(); const document = { sha256: `${Date.now()}`.padStart(64, '0'), fileName: 'a.docx', sizeBytes: 1, text: 'x', values: {} };
     const [first, second] = [await draft('One'), await draft('Two')]; const { tenantId } = first;
     await repository.saveDocument(tenantId, { sha256: document.sha256, storageKey: null, contentBase64: 'YQ==' });
     for (const item of [first, second]) await repository.saveAgreement({ ...item, document });

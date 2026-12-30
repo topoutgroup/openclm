@@ -9,6 +9,7 @@ import {
   type AgreementStatus,
 } from '@bytecrunch/contracts-domain';
 import { config } from '../config.js';
+import { contractRules } from '../contract-signing.js';
 import { createInvitationToken } from '../external-auth.js';
 import { integrationAuthMiddleware, integrationClient } from '../integration-oauth.js';
 import { participantOidcConnection } from '../integration-plugins.js';
@@ -57,6 +58,7 @@ export function registerIntegrationApiRoutes(app: Hono, repository: Repository, 
     });
     const participant = agreement.participants[0]!; participant.personId = person.id; participant.externalPrincipalId = principal?.id ?? null;
     agreement.integrationContext = { integrationId: integration.id, integrationKey: integration.key, identityIssuer: identity.issuer, externalSubject: input.subject, externalPrincipalId: principal?.id ?? null, personId: person.id, returnUrl: input.returnUrl };
+    agreement.access.visibility = (await contractRules(repository, integration.tenantId)).newContractVisibility;
     services.transition(agreement, 'in_review'); await repository.saveAgreement(agreement);
     const { token, tokenHash } = createInvitationToken();
     const handoff = IntegrationSessionSchema.parse({ id: `isess_${randomUUID()}`, tenantId: integration.tenantId, integrationId: integration.id, personId: person.id, externalSubject: input.subject, identityIssuer: identity.issuer, externalPrincipalId: principal?.id ?? null, agreementId: agreement.id, participantId: participant.id, tokenHash, status: 'pending', returnUrl: input.returnUrl, expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(), createdAt: services.now(), acceptedAt: null });

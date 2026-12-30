@@ -45,11 +45,18 @@ import {
 import {
   MAX_WORD_DOCUMENT_BYTES,
   TEMPLATE_VARIABLES,
+  approvalBlock,
+  approvalStateOf,
+  canReadContract,
+  companySignersOf,
+  currentApproval,
   customFieldsIn,
   findBlanks,
+  ownerAccountIdOf,
   requiredEntityFieldsForTemplate,
   type Agreement,
   type AgreementFields,
+  type ContractRules,
   type CreateAgreement,
   type CreateTemplate,
   type ContractRef,
@@ -67,6 +74,7 @@ import { emailNote, useEmailStatuses } from "./email-status";
 import { SigningSettings } from "./SigningSettings";
 import {
   api,
+  ContractChangedError,
   statusLabel,
   toUpload,
   type EntityMemberList,
@@ -84,6 +92,7 @@ import { ProductLogo, usePageBrand, useInstallation } from "./installation";
 import { SetupWizard } from "./SetupWizard";
 import { InstallationSettings } from "./InstallationSettings";
 import { CompanyDetails } from "./CompanyDetails";
+import { ContractPeoplePanel, ContractRulesSettings, canChooseSigners, myOpenApproval, mySignerOn, personOf, type PeopleDialogKind } from "./ContractPeople";
 import { PositionSettings } from './PositionSettings';
 import { WebhookManager } from "./WebhookManager";
 import { BulkBar, DeletionLog, contractKey } from "./BulkContracts";
@@ -257,6 +266,8 @@ function AdminApp() {
     if (view !== "agreements") setOpenContractId(undefined);
   }, [view]);
 
+  /** Handing a contract over, or a colleague limiting it, can end this person's own access. */
+  const canStillOpen = (contract: Agreement | ExternalContract) => !user || canReadContract(contract, personOf(user));
   function openContract(id: string) {
     setSelected(undefined);
     setOpenContractId(id);
@@ -513,11 +524,16 @@ function AdminApp() {
                       : item,
                   ),
                 );
-                const agreement = agreements.find(
-                  (item) => item.id === notification.agreementId,
-                );
-                if (agreement) openAgreement(agreement);
-                else if (externalContracts.some((item) => item.id === notification.externalContractId)) openContract(notification.externalContractId!);
+                if (!notification.agreementId) {
+                  if (externalContracts.some((item) => item.id === notification.externalContractId)) openContract(notification.externalContractId!);
+                  setShowNotifications(false);
+                  return;
+                }
+                // Read it again: it changed, or this person only just got access to it.
+                void api.agreement(notification.agreementId).then((agreement) => {
+                  setAgreements((items) => [agreement, ...items.filter((item) => item.id !== agreement.id)]);
+                  openAgreement(agreement);
+                }).catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "Could not open this agreement."));
                 setShowNotifications(false);
               })
             }
@@ -536,6 +552,7 @@ function AdminApp() {
         {view === "dashboard" && (
           <Dashboard
             agreements={agreements}
+            accountId={user?.id ?? ""}
             counts={counts}
             externalContracts={externalContracts}
             onOpen={openAgreement}
@@ -554,10 +571,14 @@ function AdminApp() {
             <ExternalContractDetail
               key={openedContract.id}
               contract={openedContract}
+              person={personOf(user!)}
               canEdit={canWriteAgreements}
               canDelete={Boolean(activeMembership?.permissions.includes("entity.manage"))}
               onBack={() => setOpenContractId(undefined)}
-              onSaved={(contract) => setExternalContracts((items) => items.map((item) => (item.id === contract.id ? contract : item)))}
+              onSaved={(contract) => {
+                setExternalContracts((items) => items.flatMap((item) => item.id !== contract.id ? [item] : canStillOpen(contract) ? [contract] : []));
+                if (!canStillOpen(contract)) setOpenContractId(undefined);
+              }}
               onDeleted={() => {
                 setExternalContracts((items) => items.filter((item) => item.id !== openedContract.id));
                 setOpenContractId(undefined);
@@ -571,13 +592,15 @@ function AdminApp() {
               canWrite={canWriteAgreements}
               onBack={() => setSelected(undefined)}
               onUpdate={(agreement) => {
-                setSelected(agreement);
+                const open = canStillOpen(agreement);
+                setSelected(open ? agreement : undefined);
                 setAgreements((items) =>
-                  items.map((item) =>
-                    item.id === agreement.id ? agreement : item,
+                  items.flatMap((item) =>
+                    item.id !== agreement.id ? [item] : open ? [agreement] : [],
                   ),
                 );
               }}
+              rules={activeMembership!.entity.contractRules}
               onError={setError}
             />
           ) : (
@@ -826,7 +849,7 @@ function PersonalWork({
           </span>
           <h1>My work</h1>
           <p>
-            Reviews and signatures assigned to you, regardless of which customer
+            Reviews, approvals and signatures assigned to you, regardless of which customer
             entity is currently selected.
           </p>
         </div>
@@ -1372,6 +1395,7 @@ function CustomerEntityOnboarding({
 
 function Dashboard({
   agreements,
+  accountId,
   counts,
   externalContracts,
   onOpen,
@@ -1379,6 +1403,7 @@ function Dashboard({
   onCreate,
 }: {
   agreements: Agreement[];
+  accountId: string;
   counts: Record<string, number>;
   externalContracts: ExternalContract[];
   onOpen: (agreement: Agreement) => void;
@@ -1386,7 +1411,7 @@ function Dashboard({
   onCreate: () => void;
 }) {
   const attention = agreements.filter(
-    (agreement) => ownerNextAction(agreement).actionable,
+    (agreement) => nextActionFor(agreement, accountId).actionable,
   );
   return (
     <div className="page">
@@ -1437,7 +1462,7 @@ function Dashboard({
           </div>
           <div className="attention-grid">
             {attention.map((agreement) => {
-              const next = ownerNextAction(agreement);
+              const next = nextActionFor(agreement, accountId);
               return (
                 <button key={agreement.id} onClick={() => onOpen(agreement)}>
                   <span>{next.label}</span>
@@ -2098,7 +2123,7 @@ function AgreementTable({
               {selectCell(contractKey({ kind: "external", id: contract.id }), contract.title)}
               <td className="title-cell">
                 <strong>{contract.title}</strong>
-                <span>{contract.counterparty} · {contract.platform}</span>
+                <span>{contract.counterparty} · {contract.platform}{contract.access.visibility === "restricted" ? " · limited access" : ""}</span>
               </td>
               <td><SignedElsewhereBadge /></td>
               <td>—</td>
@@ -2113,7 +2138,7 @@ function AgreementTable({
               <td className="title-cell">
                 <strong>{agreement.title}</strong>
                 <span>
-                  {agreement.templateKey} · v{agreement.templateVersion}
+                  {agreement.templateKey} · v{agreement.templateVersion}{agreement.access.visibility === "restricted" ? " · limited access" : ""}
                 </span>
               </td>
               <td>
@@ -2164,23 +2189,29 @@ function counterpartySignaturesComplete(agreement: Agreement) {
       ).length >= party.minimumSignatures,
   );
 }
-function ownerNextAction(agreement: Agreement): {
+function nextActionFor(agreement: Agreement, accountId: string): {
   actionable: boolean;
   label: string;
   body: string;
 } {
-  const owner = agreement.participants.find(
-    (participant) => participant.id === agreement.createdByParticipantId,
-  );
+  if (myOpenApproval(agreement, accountId))
+    return {
+      actionable: true,
+      label: "Approve or ask for changes",
+      body: `${currentApproval(agreement)!.requestedBy.name} is waiting for your approval.`,
+    };
   if (
     ["out_for_signature", "partially_signed"].includes(agreement.status) &&
-    owner?.status !== "signed"
+    mySignerOn(agreement, accountId)
   )
     return {
       actionable: true,
       label: "Sign agreement",
       body: "Your signature is required. Sign now while the other signatures are collected.",
     };
+  // The remaining steps belong to the owner. Everyone sees them while there is none.
+  if ((ownerAccountIdOf(agreement) ?? accountId) !== accountId)
+    return { actionable: false, label: "Waiting", body: "Its owner takes the next step." };
   if (
     agreement.status === "in_review" &&
     agreement.reviewAssignedTo === "sender"
@@ -2230,6 +2261,7 @@ function EmptyState({ onCreate }: { onCreate: () => void }) {
 function AgreementDetail({
   agreement,
   user,
+  rules,
   canWrite,
   onBack,
   onUpdate,
@@ -2237,6 +2269,7 @@ function AgreementDetail({
 }: {
   agreement: Agreement;
   user: User;
+  rules: ContractRules;
   canWrite: boolean;
   onBack: () => void;
   onUpdate: (agreement: Agreement) => void;
@@ -2252,9 +2285,10 @@ function AgreementDetail({
   const [finishingReview, setFinishingReview] = useState(false);
   const [ending, setEnding] = useState<EndingAction>();
   const [draftState, setDraftState] = useState<DraftSaveState>("saved");
-  const [wordSource, setWordSource] = useState<Blob>();
   const [redlineSource, setRedlineSource] = useState<{ blob: Blob; fileName?: string }>();
-  const [editingFields, setEditingFields] = useState(false);
+  const [wordSource, setWordSource] = useState<{ blob: Blob; sha256: string }>();
+  const [editingFields, setEditingFields] = useState<AgreementFields>();
+  const [peopleDialog, setPeopleDialog] = useState<PeopleDialogKind>();
   const [blankCheck, setBlankCheck] = useState<{ blanks: string[]; send: () => void }>();
   /** Runs a step that sends the document out, after a warning if something is still blank. */
   function checkBlanks(send: () => void) {
@@ -2265,7 +2299,11 @@ function AgreementDetail({
   async function openWordEditor() {
     try {
       setBusy("word");
-      setWordSource(await api.agreementDocument(agreement.id));
+      // Editing starts from the newest saved version, and says which one that was when it is saved.
+      const latest = await api.agreement(agreement.id);
+      onUpdate(latest);
+      const sha256 = (latest.documentDraft ?? latest.document)!.sha256;
+      setWordSource({ blob: await api.agreementDocument(agreement.id), sha256 });
     } catch (cause) {
       onError(cause instanceof Error ? cause.message : "Could not open the Word document.");
     } finally {
@@ -2289,6 +2327,8 @@ function AgreementDetail({
       return true;
     } catch (cause) {
       onError(cause instanceof Error ? cause.message : "Action failed.");
+      // Show what the other person saved, so the next step starts from it.
+      if (cause instanceof ContractChangedError) await api.agreement(agreement.id).then(onUpdate, () => undefined);
       return false;
     } finally {
       setBusy(undefined);
@@ -2334,20 +2374,16 @@ function AgreementDetail({
     (item) => item.status === "open",
   );
   const canEdit =
-    agreement.status === "in_review" && agreement.reviewAssignedTo === "sender";
+    canWrite && agreement.status === "in_review" && agreement.reviewAssignedTo === "sender";
   const incomingOpenSuggestions = openSuggestions.filter(
     (item) => item.reviewRound < agreement.reviewRound,
   );
-  const owner = agreement.participants.find(
-    (participant) => participant.id === agreement.createdByParticipantId,
-  );
-  const outForSignature = ["out_for_signature", "partially_signed"].includes(agreement.status);
+  const mySigner = mySignerOn(agreement, user.id);
+  const approvalNeeded = approvalBlock(agreement, rules);
+  const approvalPending = approvalStateOf(agreement) === "pending";
+  const signingOpen = ["out_for_signature", "partially_signed"].includes(agreement.status);
+  const canSignNow = Boolean(mySigner && signingOpen && !approvalNeeded);
   const [emailStatuses, setEmailStatus] = useEmailStatuses(agreement.id, canWrite);
-  const ownerCanSign = Boolean(
-    owner &&
-    owner.status !== "signed" &&
-    ["out_for_signature", "partially_signed"].includes(agreement.status),
-  );
   const pendingInvitee = agreement.participants.find(
     (participant) =>
       participant.id !== agreement.createdByParticipantId &&
@@ -2358,7 +2394,7 @@ function AgreementDetail({
   const documentFields = customFieldsIn(wordFile?.text ?? "");
   const emptyFields = documentFields.filter(({ key }) => !fields[key]).length;
   const hasDraft = Boolean(agreement.documentDraft || agreement.fieldsDraft);
-  const canEditWord = Boolean(wordFile) && (canEdit || agreement.status === "draft");
+  const canEditWord = Boolean(wordFile) && (canEdit || (canWrite && agreement.status === "draft"));
   const canSuggest = Boolean(wordFile) && canEdit && !agreement.documentDraft;
   const openReviewItems =
     openSuggestions.length +
@@ -2370,10 +2406,24 @@ function AgreementDetail({
     canWrite &&
     (["ready_for_signature", "out_for_signature", "partially_signed"].includes(agreement.status) ||
       (agreement.status === "in_review" && agreement.reviewAssignedTo === "counterparty"));
+  const askApproval = { label: "Ask for approval", onClick: () => setPeopleDialog("approval") };
   const nextBanner =
     closed ? (
       <NextActionBanner eyebrow="// CLOSED" waiting title={closed.title} body={closed.body} />
-    ) : ownerCanSign && owner ? (
+    ) : myOpenApproval(agreement, user.id) ? (
+      <NextActionBanner
+        title="Your approval is requested"
+        body={`${currentApproval(agreement)!.requestedBy.name} asks you to read this contract and approve it before your company signs.`}
+        action={{ label: "Answer request", onClick: () => setPeopleDialog("decision") }}
+      />
+    ) : approvalNeeded && (signingOpen ? companySignersOf(agreement).some((item) => item.status !== "signed") : canEdit && !openReviewItems) ? (
+      <NextActionBanner
+        waiting={approvalPending}
+        title={approvalPending ? "Waiting for internal approval" : "This contract needs approval"}
+        body={approvalNeeded}
+        {...(canWrite && !approvalPending ? { action: askApproval } : {})}
+      />
+    ) : canSignNow ? (
       <NextActionBanner
         title="Your signature is required"
         body="The signing version is ready. You and the other required signatories may sign in any order."
@@ -2383,7 +2433,7 @@ function AgreementDetail({
           busy: busy === "sign",
         }}
       />
-    ) : agreement.status === "draft" ? (
+    ) : agreement.status === "draft" && canWrite ? (
       <NextActionBanner
         title="Send this agreement for review"
         body="Invite the first counterparty representative. They’ll confirm their entity and review the document in a secure workspace."
@@ -2404,8 +2454,7 @@ function AgreementDetail({
           busy: busy === "next-action",
         }}
       />
-    ) : agreement.status === "in_review" &&
-      agreement.reviewAssignedTo === "sender" ? (
+    ) : canEdit ? (
       <NextActionBanner
         title={
           incomingOpenSuggestions.length
@@ -2432,7 +2481,7 @@ function AgreementDetail({
                     ? "Send changes"
                     : "Saving edits…",
                 onClick: () =>
-                  checkBlanks(() => void mutate(() => api.sendReview(agreement.id), "review")),
+                  checkBlanks(() => void mutate(() => api.sendReview(agreement.id, agreement.version), "review")),
                 busy:
                   busy === "review" ||
                   draftState !== "saved" ||
@@ -2455,8 +2504,8 @@ function AgreementDetail({
     ) : agreement.status === "in_review" ? (
       <NextActionBanner
         waiting
-        title="Review is with the counterparty"
-        body="Their draft work remains private until they send their review."
+        title={agreement.reviewAssignedTo === "sender" ? "Review is with your company" : "Review is with the counterparty"}
+        body={agreement.reviewAssignedTo === "sender" ? "A colleague who works on contracts takes the next step." : "Their draft work remains private until they send their review."}
       />
     ) : agreement.status === "executed" ? (
       <NextActionBanner
@@ -2492,7 +2541,7 @@ function AgreementDetail({
             </button>
           )}
           {agreement.status === 'executed' && agreement.verificationCode && <a className="button button-secondary button-small" href={`/verify/${agreement.verificationCode}`} target="_blank" rel="noreferrer"><ShieldCheck /> Verify</a>}
-          {agreement.status === "draft" && (
+          {agreement.status === "draft" && canWrite && (
             <button
               disabled={Boolean(busy)}
               className="button button-secondary button-small"
@@ -2509,15 +2558,15 @@ function AgreementDetail({
               )}
             </button>
           )}
-          {agreement.status === "in_review" &&
-            agreement.reviewAssignedTo === "sender" && (
+          {canEdit &&
+            (openReviewItems > 0 || !approvalNeeded) && (
               <button
                 disabled={Boolean(busy) || incomingOpenSuggestions.length > 0}
                 className={`button ${openReviewItems ? "button-secondary" : "button-accent"} button-small`}
                 onClick={() =>
                   checkBlanks(() =>
                     openReviewItems
-                      ? void mutate(() => api.sendReview(agreement.id), "review")
+                      ? void mutate(() => api.sendReview(agreement.id, agreement.version), "review")
                       : setFinishingReview(true),
                   )
                 }
@@ -2537,14 +2586,14 @@ function AgreementDetail({
             )}
           {["out_for_signature", "partially_signed"].includes(
             agreement.status,
-          ) &&
+          ) && canWrite && !approvalNeeded &&
             !agreement.signatureNotificationsSentAt && (
               <button
                 disabled={Boolean(busy)}
                 className="button button-secondary button-small"
                 onClick={() =>
                   void mutate(
-                    () => api.sendForSignature(agreement.id),
+                    () => api.sendForSignature(agreement.id, agreement.version),
                     "signature",
                   )
                 }
@@ -2568,7 +2617,7 @@ function AgreementDetail({
               Take back to correct
             </button>
           )}
-          {ownerCanSign && (
+          {canSignNow && (
             <button
               disabled={Boolean(busy)}
               className="button button-accent button-small"
@@ -2612,7 +2661,7 @@ function AgreementDetail({
                   </button>
                 )}
                 {canEditWord && documentFields.length > 0 && (
-                  <button className={`button ${emptyFields ? "button-accent" : "button-secondary"} button-small`} disabled={Boolean(busy)} onClick={() => setEditingFields(true)}>
+                  <button className={`button ${emptyFields ? "button-accent" : "button-secondary"} button-small`} disabled={Boolean(busy)} onClick={() => setEditingFields(fields)}>
                     {emptyFields ? `Fill in ${emptyFields} detail${emptyFields === 1 ? "" : "s"}` : "Edit details"}
                   </button>
                 )}
@@ -2640,9 +2689,9 @@ function AgreementDetail({
                 activeRedlineId={activeRedline}
                 onOpenRedline={setActiveRedline}
                 onStateChange={setDraftState}
-                onSave={(content) =>
+                onSave={(content, base) =>
                   mutate(
-                    () => api.saveReviewDraft(agreement.id, content),
+                    () => api.saveReviewDraft(agreement.id, content, base),
                     "draft",
                   )
                 }
@@ -2812,6 +2861,7 @@ function AgreementDetail({
               </form>
             )}
           </div>
+          <ContractPeoplePanel agreement={agreement} person={personOf(user)} rules={rules} dialog={peopleDialog} onDialog={setPeopleDialog} onUpdate={onUpdate} />
           <KeyDatesPanel
             dates={agreement.keyDates}
             canEdit={canWrite}
@@ -2845,6 +2895,9 @@ function AgreementDetail({
                       ? ` · ${party.entity.proposedDetails.jurisdiction}`
                       : ""}
                   </span>
+                )}
+                {party.role === "sender" && canWrite && canChooseSigners(agreement) && (
+                  <button className="button button-secondary button-small" onClick={() => setPeopleDialog("signers")}>Choose who signs</button>
                 )}
                 {party.entity.verificationStatus === "change_pending" && (
                   <button
@@ -2885,7 +2938,7 @@ function AgreementDetail({
                   participant.id !== agreement.createdByParticipantId &&
                   (["draft", "in_review"].includes(agreement.status)
                     ? ["not_invited", "invited"].includes(participant.status)
-                    : outForSignature && participant.role === "signatory" && !participant.externalPrincipalId && !participant.externalSubjectId) ? (
+                    : signingOpen && !companySignersOf(agreement).some((item) => item.id === participant.id) && participant.role === "signatory" && !participant.externalPrincipalId && !participant.externalSubjectId) ? (
                   <button
                     disabled={Boolean(busy)}
                     onClick={() => {
@@ -2911,8 +2964,7 @@ function AgreementDetail({
                       "Send invite"
                     )}
                   </button>
-                ) : ownerCanSign &&
-                  participant.id === agreement.createdByParticipantId ? (
+                ) : canSignNow && participant.id === mySigner?.id ? (
                   <button
                     disabled={Boolean(busy)}
                     onClick={() => setSigning(true)}
@@ -2933,7 +2985,7 @@ function AgreementDetail({
           onClose={() => setBlankCheck(undefined)}
           onFix={() => {
             setBlankCheck(undefined);
-            if (emptyFields) setEditingFields(true);
+            if (emptyFields) setEditingFields(fields);
             else if (openSuggestions.length) void openRedlines();
             else void openWordEditor();
           }}
@@ -2949,15 +3001,15 @@ function AgreementDetail({
           values={fields}
           busy={busy === "fields"}
           note={agreement.status === "draft" ? "Anything you leave empty stays a blank line in the document." : "Saved changes stay private until you send them to the counterparty."}
-          onClose={() => setEditingFields(false)}
-          onSave={(values) => void mutate(() => api.saveAgreementFields(agreement.id, values), "fields").then((ok) => { if (ok) setEditingFields(false); })}
+          onClose={() => setEditingFields(undefined)}
+          onSave={(values) => void mutate(() => api.saveAgreementFields(agreement.id, values, editingFields), "fields").then((ok) => { if (ok) setEditingFields(undefined); })}
         />
       )}
       {wordSource && wordFile && (
         <WordEditorDialog
           eyebrow="EDIT AGREEMENT"
           title={agreement.title}
-          source={wordSource}
+          source={wordSource.blob}
           text={wordFile.text}
           fileName={wordFile.fileName}
           userName={user.name}
@@ -2965,7 +3017,7 @@ function AgreementDetail({
           note={agreement.status === "draft" ? undefined : "Saved changes stay private until you send them to the counterparty."}
           onClose={() => setWordSource(undefined)}
           onSave={async (document) => {
-            onUpdate(await api.saveAgreementDocument(agreement.id, await toUpload(document, wordFile.fileName)));
+            onUpdate(await api.saveAgreementDocument(agreement.id, { ...await toUpload(document, wordFile.fileName), basedOnSha256: wordSource.sha256 }));
             setWordSource(undefined);
           }}
         />
@@ -3003,10 +3055,12 @@ function AgreementDetail({
       {finishingReview && (
         <FinishReviewDialog
           busy={Boolean(busy)}
+          signs={Boolean(mySigner)}
+          signers={companySignersOf(agreement).map((item) => item.personId === user.id ? "you" : item.name)}
           onClose={() => setFinishingReview(false)}
           onRequest={() =>
             void mutate(
-              () => api.sendForSignature(agreement.id),
+              () => api.sendForSignature(agreement.id, agreement.version),
               "signature",
             ).then((ok) => {
               if (ok) setFinishingReview(false);
@@ -3014,7 +3068,7 @@ function AgreementDetail({
           }
           onSign={() =>
             void mutate(
-              () => api.prepareForSignature(agreement.id),
+              () => api.prepareForSignature(agreement.id, agreement.version),
               "signature",
             ).then((ok) => {
               if (ok) {
@@ -3025,10 +3079,10 @@ function AgreementDetail({
           }
         />
       )}
-      {signing && owner && (
+      {signing && mySigner && (
         <SignatureCeremony
           agreement={agreement}
-          signer={owner}
+          signer={mySigner}
           busy={busy === "sign"}
           place="workspace"
           loadPrompt={() => api.signingPrompt(agreement.id)}
@@ -3036,7 +3090,7 @@ function AgreementDetail({
           onDownload={() => void api.downloadSigningPdf(agreement.id).catch((cause) => onError(cause instanceof Error ? cause.message : 'Could not download the frozen PDF.'))}
           onSign={(signature, passkey) =>
             void mutate(
-              () => api.sign(agreement.id, owner.id, signature, passkey),
+              () => api.sign(agreement.id, mySigner.id, agreement.contentSha256, signature, passkey),
               "sign",
             ).then((signed) => {
               if (signed) setSigning(false);
@@ -3050,11 +3104,15 @@ function AgreementDetail({
 
 function FinishReviewDialog({
   busy,
+  signs,
+  signers,
   onClose,
   onRequest,
   onSign,
 }: {
   busy: boolean;
+  signs: boolean;
+  signers: string[];
   onClose: () => void;
   onRequest: () => void;
   onSign: () => void;
@@ -3080,7 +3138,8 @@ function FinishReviewDialog({
         </IconButton>
       </header>
       <div className="finish-review-options">
-        <button disabled={busy} onClick={onSign}>
+        {signers.length > 0 && <p>Signing for your company: {signers.join(", ")}.</p>}
+        {signs && <button disabled={busy} onClick={onSign}>
           <ShieldCheck />
           <span>
             <strong>Sign & request signatures</strong>
@@ -3089,13 +3148,13 @@ function FinishReviewDialog({
             </small>
           </span>
           <ArrowRight />
-        </button>
+        </button>}
         <button disabled={busy} onClick={onRequest}>
           <FileCheck2 />
           <span>
             <strong>Request signatures</strong>
             <small>
-              Open signing for everyone and add your own signature later.
+              {signs ? "Open signing for everyone and add your own signature later." : "Open signing and notify everyone who signs."}
             </small>
           </span>
           <ArrowRight />
@@ -3914,7 +3973,7 @@ function SetupStep({ number, complete, title, children }: { number: string; comp
   return <article className={complete ? 'complete' : ''}><div className="setup-step-number">{complete ? <Check /> : number}</div><div><h3>{title}</h3>{children}</div></article>;
 }
 
-const settingsTabs = [['company', 'Company'], ['brand', 'Brand'], ['positions', 'Positions'], ['reminders', 'Reminders'], ['signing', 'Signing'], ['integrations', 'Integrations'], ['developers', 'Developers'], ['deletions', 'Deleted contracts']] as const;
+const settingsTabs = [['company', 'Company'], ['brand', 'Brand'], ['contracts', 'Contract rules'], ['positions', 'Positions'], ['reminders', 'Reminders'], ['signing', 'Signing'], ['integrations', 'Integrations'], ['developers', 'Developers'], ['deletions', 'Deleted contracts']] as const;
 type SettingsTab = typeof settingsTabs[number][0];
 
 function CompanySettings({ entity, canManage, onSaved, onError }: { entity: CustomerEntity; canManage: boolean; onSaved: (entity: CustomerEntity) => void; onError: (message: string | undefined) => void }) {
@@ -3923,7 +3982,7 @@ function CompanySettings({ entity, canManage, onSaved, onError }: { entity: Cust
   const [integrationRevision, setIntegrationRevision] = useState(0);
   const [tab, setTab] = useState<SettingsTab>(() => new URLSearchParams(window.location.search).get('settings') === 'signing' ? 'signing' : 'company');
   const [target, setTarget] = useState<string>();
-  const tabs = settingsTabs.filter(([key]) => canManage || key === 'company' || key === 'brand' || key === 'positions' || key === 'reminders' || key === 'signing');
+  const tabs = settingsTabs.filter(([key]) => canManage || key === 'company' || key === 'brand' || key === 'contracts' || key === 'positions' || key === 'reminders' || key === 'signing');
   // The link that opened this tab has done its job; a reload should not keep coming back here.
   useEffect(() => { if (new URLSearchParams(window.location.search).has('settings')) window.history.replaceState({}, '', window.location.pathname); }, []);
   const navigate = (id: string) => { setTab(id === 'api-clients' ? 'developers' : 'integrations'); setTarget(id); };
@@ -3980,6 +4039,7 @@ function CompanySettings({ entity, canManage, onSaved, onError }: { entity: Cust
         </div>
       </form>
       </div>
+      <div {...panel('contracts')}><ContractRulesSettings entity={entity} canManage={canManage} onSaved={onSaved} onError={onError} /></div>
       <div {...panel('positions')}><PositionSettings canManage={canManage} onError={onError} /></div>
       <div {...panel('reminders')}><ReminderSettings entity={entity} canManage={canManage} onSaved={onSaved} onError={onError} /><SignerReminderSettings entity={entity} canManage={canManage} onSaved={onSaved} onError={onError} /></div>
       <div {...panel('signing')}><SigningSettings entity={entity} canManage={canManage} onSaved={onSaved} onError={onError} /></div>

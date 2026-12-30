@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { EmailOutboxSchema, type EmailOutbox, type EmailStatus } from '@bytecrunch/contracts-domain';
+import { isAgreementClosed } from './agreement-lifecycle.js';
 import { sendAccessEmail, sendInvitationEmail, sendMemberInvitationEmail, sendRecipientLoginCode, sendSecurityEmail } from './email.js';
 import { hashInvitationToken } from './external-auth.js';
 import { decryptSecrets, encryptSecrets } from './integration-plugins.js';
@@ -31,11 +32,14 @@ export async function sendQueued(repository: Repository, email: Email & { subjec
   return emailStatus(item);
 }
 
-/** Whether the link or code still works. A newer invitation, for example, has replaced this one. */
+/** Whether the link or code still works. A newer invitation may have replaced this one, or the agreement was cancelled. */
 async function stillWanted(repository: Repository, item: EmailOutbox, input: Record<string, string>): Promise<boolean> {
   const hash = (url: string | undefined, name: string) => hashInvitationToken(new URL(url!).searchParams.get(name) ?? '');
   switch (item.kind) {
-    case 'invitation': return (await repository.getInvitationByTokenHash(hash(input.invitationUrl, 'token')))?.status === 'pending';
+    case 'invitation': {
+      const invitation = await repository.getInvitationByTokenHash(hash(input.invitationUrl, 'token')); if (invitation?.status !== 'pending') return false;
+      const agreement = await repository.getAgreement(invitation.tenantId, invitation.agreementId); return Boolean(agreement && !isAgreementClosed(agreement));
+    }
     case 'access': return (await repository.getAccessChallengeByTokenHash(hash(input.accessUrl, 'accessToken')))?.status === 'pending';
     case 'member_invitation': return (await repository.getEntityMemberInvitationByTokenHash(hash(input.invitationUrl, 'token')))?.status === 'pending';
     case 'login_code': return (await repository.getRecipientLoginChallenge(item.subjectId ?? ''))?.status === 'pending';

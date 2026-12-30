@@ -2,9 +2,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import { MAX_CONTRACT_PDF_BYTES, type CreateExternalContractSchema, type ExternalContract, type UpdateExternalContractSchema, type UploadContractPdf } from '@bytecrunch/contracts-domain';
 import type { z } from 'zod';
 import { artifactStorage } from './artifact-storage.js';
-import type { Repository, StoredDocument } from './repository.js';
+import { ContractChangedError, type Repository, type StoredDocument } from './repository.js';
 
-type Actor = { tenantId: string; name: string };
+type Actor = { id: string; tenantId: string; name: string };
 
 async function storePdf(tenantId: string, contractId: string, upload: UploadContractPdf): Promise<{ file: NonNullable<ExternalContract['file']>; stored: StoredDocument }> {
   const bytes = new Uint8Array(Buffer.from(upload.contentBase64, 'base64'));
@@ -22,8 +22,8 @@ async function discard(stored: StoredDocument | undefined): Promise<void> {
   await artifactStorage().remove(stored?.storageKey ?? null).catch((error: unknown) => console.error('Could not remove a contract file.', error));
 }
 
-async function save(repository: Repository, contract: ExternalContract, stored: StoredDocument | null | undefined): Promise<ExternalContract> {
-  try { await repository.saveExternalContract(contract, stored); } catch (error) { if (stored) await discard(stored); throw error; }
+async function save(repository: Repository, contract: ExternalContract, stored: StoredDocument | null | undefined, previousUpdatedAt?: string): Promise<ExternalContract> {
+  try { await repository.saveExternalContract(contract, stored, previousUpdatedAt); } catch (error) { if (stored) await discard(stored); throw error; }
   return contract;
 }
 
@@ -31,15 +31,17 @@ export async function addExternalContract(repository: Repository, actor: Actor, 
   const { file: upload, ...details } = input;
   const id = `ext_${randomUUID()}`; const now = new Date().toISOString();
   const pdf = upload && await storePdf(actor.tenantId, id, upload);
-  return save(repository, { ...details, id, tenantId: actor.tenantId, file: pdf?.file ?? null, addedBy: actor.name, createdAt: now, updatedBy: actor.name, updatedAt: now }, pdf?.stored);
+  const visibility = (await repository.getCustomerEntity(actor.tenantId))?.contractRules.newContractVisibility ?? 'company';
+  return save(repository, { ...details, id, tenantId: actor.tenantId, ownerAccountId: actor.id, access: { visibility, accountIds: [] }, file: pdf?.file ?? null, addedBy: actor.name, createdAt: now, updatedBy: actor.name, updatedAt: now }, pdf?.stored);
 }
 
 export async function updateExternalContract(repository: Repository, actor: Actor, current: ExternalContract, input: z.output<typeof UpdateExternalContractSchema>): Promise<ExternalContract> {
-  const { file: upload, ...details } = input;
+  const { file: upload, basedOnUpdatedAt, ...details } = input;
+  if (basedOnUpdatedAt && basedOnUpdatedAt !== current.updatedAt) throw new ContractChangedError();
   if (!details.link && !upload && (upload === null || !current.file)) throw new Error('Add the signed PDF, a link to it, or both.');
   const previous = upload === undefined ? undefined : await repository.getExternalContractFile(actor.tenantId, current.id);
   const pdf = upload && await storePdf(actor.tenantId, current.id, upload);
-  const saved = await save(repository, { ...current, ...details, file: pdf ? pdf.file : upload === null ? null : current.file, updatedBy: actor.name, updatedAt: new Date().toISOString() }, pdf ? pdf.stored : upload === null ? null : undefined);
+  const saved = await save(repository, { ...current, ...details, file: pdf ? pdf.file : upload === null ? null : current.file, updatedBy: actor.name, updatedAt: new Date().toISOString() }, pdf ? pdf.stored : upload === null ? null : undefined, current.updatedAt);
   await discard(previous);
   return saved;
 }
@@ -47,4 +49,9 @@ export async function updateExternalContract(repository: Repository, actor: Acto
 export async function readExternalContractFile(repository: Repository, contract: ExternalContract): Promise<Uint8Array | undefined> {
   const stored = await repository.getExternalContractFile(contract.tenantId, contract.id);
   return stored && artifactStorage().get({ ...stored, expectedSha256: stored.sha256 });
+}
+
+/** Changes who owns the record or who can open it, and nothing else. */
+export async function manageExternalContract(repository: Repository, actor: Actor, current: ExternalContract, change: Partial<Pick<ExternalContract, 'ownerAccountId' | 'access'>>): Promise<ExternalContract> {
+  return save(repository, { ...current, ...change, updatedBy: actor.name, updatedAt: new Date().toISOString() }, undefined, current.updatedAt);
 }

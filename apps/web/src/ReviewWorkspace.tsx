@@ -58,9 +58,9 @@ function DraftHighlightText({ original, draft, projection, activeRedlineId }: { 
 export type DraftSaveState = 'saved' | 'pending' | 'saving' | 'error';
 type EditorSnapshot = { content: string; selectionStart: number; selectionEnd: number };
 
-export function DirectContractEditor({ agreement, busy, activeRedlineId, onOpenRedline, onSave, onStateChange }: { agreement: Agreement; busy: boolean; activeRedlineId?: string | undefined; onOpenRedline?: ((id: string) => void) | undefined; onSave: (content: string) => Promise<boolean>; onStateChange?: ((state: DraftSaveState) => void) | undefined }) {
+export function DirectContractEditor({ agreement, busy, activeRedlineId, onOpenRedline, onSave, onStateChange }: { agreement: Agreement; busy: boolean; activeRedlineId?: string | undefined; onOpenRedline?: ((id: string) => void) | undefined; onSave: (content: string, base: string) => Promise<boolean>; onStateChange?: ((state: DraftSaveState) => void) | undefined }) {
   const projection = draftProjection(agreement); const hasSignatureBlocks = agreement.content.includes(SIGNATURE_BLOCKS_PLACEHOLDER); const projected = visibleDocumentContent(projection.content); const original = visibleDocumentContent(agreement.content); const [content, setContent] = useState(projected); const [saveState, setSaveState] = useState<DraftSaveState>('saved'); const [retry, setRetry] = useState(0);
-  const contentRef = useRef(projected); const projectedRef = useRef(projected); const submittedRef = useRef(projected); const onSaveRef = useRef(onSave); const retryTimer = useRef<number | undefined>(undefined);
+  const contentRef = useRef(projected); const projectedRef = useRef(projected); const submittedRef = useRef(projected); const baseRef = useRef(projected); const onSaveRef = useRef(onSave); const retryTimer = useRef<number | undefined>(undefined);
   const editorRef = useRef<HTMLTextAreaElement>(null);
   const undoStack = useRef<EditorSnapshot[]>([]); const redoStack = useRef<EditorSnapshot[]>([]); const selectionRef = useRef({ start: projected.length, end: projected.length }); const lastEdit = useRef<{ at: number; inputType: string; selectionEnd: number } | undefined>(undefined);
   const snapshot = (): EditorSnapshot => ({ content: contentRef.current, selectionStart: selectionRef.current.start, selectionEnd: selectionRef.current.end });
@@ -82,7 +82,7 @@ export function DirectContractEditor({ agreement, busy, activeRedlineId, onOpenR
     projectedRef.current = projected;
     if (contentRef.current === submittedRef.current || contentRef.current === projected) {
       const replacedLocalContent = contentRef.current !== projected;
-      contentRef.current = projected; submittedRef.current = projected; setContent(projected); setSaveState('saved');
+      contentRef.current = projected; submittedRef.current = projected; baseRef.current = projected; setContent(projected); setSaveState('saved');
       if (replacedLocalContent) { undoStack.current = []; redoStack.current = []; lastEdit.current = undefined; selectionRef.current = { start: projected.length, end: projected.length }; }
     }
   }, [projected, agreement.revision]);
@@ -95,8 +95,10 @@ export function DirectContractEditor({ agreement, busy, activeRedlineId, onOpenR
     setSaveState('pending');
     const timer = window.setTimeout(() => {
       const submitted = content; submittedRef.current = submitted; setSaveState('saving');
-      const persisted = hasSignatureBlocks ? `${submitted.trimEnd()}\n\n${SIGNATURE_BLOCKS_PLACEHOLDER}` : submitted;
-      void onSaveRef.current(persisted).then((ok) => {
+      const persisted = (text: string) => hasSignatureBlocks ? `${text.trimEnd()}\n\n${SIGNATURE_BLOCKS_PLACEHOLDER}` : text;
+      void onSaveRef.current(persisted(submitted), persisted(baseRef.current)).then((ok) => {
+        // Later typing starts from what was sent, unless the merged text is already shown.
+        if (ok && contentRef.current !== projectedRef.current) baseRef.current = submitted;
         if (ok) setSaveState(contentRef.current === submitted ? 'saved' : 'pending');
         else { setSaveState('error'); retryTimer.current = window.setTimeout(() => setRetry((value) => value + 1), 2000); }
       });
