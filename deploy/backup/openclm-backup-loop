@@ -1,0 +1,35 @@
+#!/bin/sh
+# Backs up at start, then every day at BACKUP_TIME (UTC). A failed backup is retried every 30 minutes.
+set -u
+rm -rf /tmp/openclm-backup.* /tmp/last-success
+
+for name in BACKUP_S3_ENDPOINT BACKUP_S3_BUCKET BACKUP_S3_ACCESS_KEY_ID BACKUP_S3_SECRET_ACCESS_KEY BACKUP_AGE_RECIPIENT; do
+  eval "value=\${$name:-}"
+  if [ -z "$value" ]; then
+    echo "BACKUPS ARE OFF: $name is not set. See docs/backups.md." >&2
+    exec tail -f /dev/null
+  fi
+done
+
+ping() {
+  [ -z "$1" ] || curl --fail --silent --show-error --max-time 20 --retry 3 --output /dev/null "$1" || echo "Could not reach the backup monitor." >&2
+}
+
+time=${BACKUP_TIME:-07:30}
+hour=${time%:*} minute=${time#*:}
+target=$(( ${hour#0} * 3600 + ${minute#0} * 60 ))
+
+while :; do
+  # One quick second try, so a passing fault (such as a file saved mid-copy) does not raise an alert.
+  if openclm-backup || { sleep 60; openclm-backup; }; then
+    touch /tmp/last-success
+    ping "${BACKUP_SUCCESS_URL:-}"
+    wait=$(( (target - $(date +%s) % 86400 + 86400) % 86400 ))
+    [ "$wait" -gt 0 ] || wait=86400
+  else
+    echo "BACKUP FAILED. Trying again in 30 minutes." >&2
+    ping "${BACKUP_FAILURE_URL:-}"
+    wait=1800
+  fi
+  sleep "$wait"
+done

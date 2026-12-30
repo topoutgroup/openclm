@@ -21,16 +21,7 @@ Webhook and notification delivery stop retrying after `DELIVERY_MAX_ATTEMPTS`; i
 
 ## Backup and recovery
 
-Back up PostgreSQL and artifact storage as one recovery set. Artifacts are content-addressed, so restoration can be verified against metadata digests.
-
-Example PostgreSQL backup:
-
-```bash
-pg_dump --format=custom --no-owner --file=contracts.dump "$DATABASE_URL"
-pg_restore --list contracts.dump
-```
-
-For filesystem storage, snapshot or copy the complete `ARTIFACT_STORAGE_PATH` using the volume provider's consistent snapshot mechanism. A cloud adapter must use its provider's versioning/retention and inventory export.
+The live Compose files back up the databases, artifacts and PDF seal every day. [Backups and alerts](./backups.md) covers setup, alerts, checking a backup and restoring. Other deployments must back up PostgreSQL and artifact storage as one recovery set, the database first. Artifacts are content-addressed, so restoration can be verified against metadata digests.
 
 Recovery drill:
 
