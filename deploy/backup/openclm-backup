@@ -1,0 +1,46 @@
+#!/bin/sh
+# Makes one backup: copies the databases, stored contracts, PDF seal and the secrets that go with them,
+# restores that copy into a throwaway database to prove it works, encrypts it and uploads it.
+set -euo pipefail
+umask 077
+
+work=$(mktemp -d /tmp/openclm-backup.XXXXXX)
+cleanup() {
+  [ ! -f "$work/check/postmaster.pid" ] || pg_ctl -D "$work/check" -m immediate stop >/dev/null 2>&1 || true
+  rm -rf "$work"
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM
+
+set_dir=$work/openclm-backup
+mkdir "$set_dir"
+
+# The databases go first. Files are written before the records that name them, so every file a record
+# names is already there when the files are copied.
+for database in contracts keycloak; do
+  pg_dump --format=custom --no-owner --no-acl --file="$set_dir/$database.dump" "$database"
+done
+cp -R /data/artifacts "$set_dir/artifacts"
+cp /data/seal/seal.p12 "$set_dir/seal.p12"
+for name in PDF_SEAL_PASSWORD PLUGIN_ENCRYPTION_KEY OIDC_CLIENT_SECRET WEBHOOK_SIGNING_SECRET KEYCLOAK_ADMIN_PASSWORD; do
+  eval "value=\${$name:?}"
+  printf '%s=%s\n' "$name" "$value"
+done > "$set_dir/secrets.env"
+(cd "$set_dir" && find . -type f ! -name SHA256SUMS -exec sha256sum {} + > "$work/sums" && mv "$work/sums" SHA256SUMS)
+
+openclm-restore verify "$set_dir" "$work/check"
+
+name=openclm-$(date -u +%Y-%m-%dT%H%M%SZ).tar.gz.age
+tar -C "$work" -czf - openclm-backup | age --encrypt --recipient "$BACKUP_AGE_RECIPIENT" --output "$work/$name"
+sum=$(sha256sum "$work/$name" | cut -d' ' -f1)
+
+url=${BACKUP_S3_ENDPOINT%/}/$BACKUP_S3_BUCKET/$name
+# The key is passed on standard input so it never shows in the process list.
+s3() {
+  printf 'user = "%s:%s"\n' "$BACKUP_S3_ACCESS_KEY_ID" "$BACKUP_S3_SECRET_ACCESS_KEY" |
+    curl --config - --fail --silent --show-error --connect-timeout 20 --retry 3 --aws-sigv4 "aws:amz:${BACKUP_S3_REGION:-auto}:s3" "$@"
+}
+s3 --header "x-amz-content-sha256: $sum" --upload-file "$work/$name" "$url" >/dev/null
+[ "$(s3 "$url" | sha256sum | cut -d' ' -f1)" = "$sum" ] || { echo "The uploaded copy of $name does not match." >&2; exit 1; }
+
+echo "Backup $name stored and checked ($(wc -c < "$work/$name") bytes)."

@@ -1,0 +1,70 @@
+#!/bin/sh
+# openclm-restore check FILE KEY     prove a downloaded backup opens and restores; changes nothing
+# openclm-restore secrets FILE KEY   print the secrets the restored installation needs
+# openclm-restore apply FILE KEY     restore into an empty installation (run as root, before the app starts)
+# KEY is the file holding the private key (AGE-SECRET-KEY-...). See docs/backups.md.
+set -euo pipefail
+umask 077
+
+fail() { echo "$1" >&2; exit 1; }
+
+# verify DIR SCRATCH: checks an unpacked backup by restoring it into a throwaway database server.
+verify() {
+  dir=$1 scratch=$2
+  (cd "$dir" && sha256sum -c SHA256SUMS >/dev/null) || fail "A file in the backup is damaged."
+  # Most stored contracts carry their own checksum in the file name.
+  find "$dir/artifacts" -type f | while read -r file; do
+    expected=$(basename "$file" | grep -oE '^[0-9a-f]{64}' || true)
+    [ -z "$expected" ] || [ "$(sha256sum "$file" | cut -d' ' -f1)" = "$expected" ] || fail "Stored file is damaged: ${file#"$dir"/artifacts/}"
+  done
+
+  initdb -D "$scratch" -U contracts -A trust --locale=C --encoding=UTF8 --no-sync > "$scratch.log" 2>&1 || { cat "$scratch.log" >&2; exit 1; }
+  pg_ctl -D "$scratch" -w -l "$scratch/log" -o "-k $scratch -c listen_addresses='' -c fsync=off -c shared_buffers=16MB -c max_connections=10" start >/dev/null
+  # Never the live server: these override the PG* settings this container uses for it.
+  export PGHOST="$scratch" PGPORT=5432 PGUSER=contracts PGPASSWORD=
+  for database in contracts keycloak; do
+    createdb "$database"
+    pg_restore --exit-on-error --no-owner --no-acl --dbname="$database" "$dir/$database.dump"
+  done
+  [ "$(psql -d keycloak -Atc 'SELECT count(*) FROM realm')" -ge 1 ] || fail "The sign-in database is empty."
+  psql -d contracts -v ON_ERROR_STOP=1 -At > "$scratch/keys" <<'SQL'
+SELECT payload->>'storageKey' FROM agreement_artifacts WHERE payload->>'storageKey' IS NOT NULL
+UNION ALL
+SELECT payload->>'storageKey' FROM external_contract_files WHERE payload->>'storageKey' IS NOT NULL;
+SQL
+  while read -r key; do
+    [ -f "$dir/artifacts/$key" ] || fail "A contract file is missing from the backup: $key"
+  done < "$scratch/keys"
+  agreements=$(psql -d contracts -Atc 'SELECT count(*) FROM agreements')
+  pg_ctl -D "$scratch" -m immediate stop >/dev/null
+  echo "Test restore passed: $agreements agreements, $(find "$dir/artifacts" -type f | wc -l) files."
+}
+
+if [ "${1:-}" = verify ]; then verify "$2" "$3"; exit; fi
+[ $# -eq 3 ] || { sed -n '2,5s/^# //p' "$0"; exit 2; }
+
+work=$(mktemp -d /tmp/openclm-restore.XXXXXX)
+trap 'rm -rf "$work"' EXIT
+age --decrypt --identity "$3" "$2" | tar -C "$work" -xzf -
+dir=$work/openclm-backup
+
+case $1 in
+  check) verify "$dir" "$work/check" ;;
+  secrets) cat "$dir/secrets.env" ;;
+  apply)
+    (cd "$dir" && sha256sum -c SHA256SUMS >/dev/null) || fail "A file in the backup is damaged."
+    for database in contracts keycloak; do
+      [ "$(psql -d "$database" -Atc "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'")" = 0 ] || fail "The $database database is not empty. Nothing was changed."
+    done
+    [ -z "$(ls -A /data/artifacts)" ] || fail "The contract files folder is not empty. Nothing was changed."
+    [ ! -e /data/seal/seal.p12 ] || fail "There is already a PDF seal. Nothing was changed."
+    for database in contracts keycloak; do
+      pg_restore --exit-on-error --single-transaction --no-owner --no-acl --dbname="$database" "$dir/$database.dump"
+    done
+    cp -R "$dir/artifacts/." /data/artifacts/
+    chown -R 1000:1000 /data/artifacts
+    cp "$dir/seal.p12" /data/seal/seal.p12
+    chmod 0444 /data/seal/seal.p12
+    echo "Restored. Set the secrets from 'openclm-restore secrets', then start the app." ;;
+  *) sed -n '2,5s/^# //p' "$0"; exit 2 ;;
+esac

@@ -50,6 +50,8 @@ jobs:
             dockerfile: apps/api/Dockerfile
           - name: web
             dockerfile: apps/web/Dockerfile
+          - name: backup
+            dockerfile: deploy/images/backup.Dockerfile
     steps:
       - uses: actions/checkout@v4
       - run: docker build --file ${{ matrix.dockerfile }} --tag bytecrunch-contracts-${{ matrix.name }}:${{ github.sha }} .

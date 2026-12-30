@@ -180,6 +180,42 @@ services:
       - api
       - keycloak
 
+  # Nightly encrypted backups to S3-compatible storage. Off until the BACKUP_* variables are set. See docs/backups.md.
+  backup:
+    build:
+      context: ..
+      dockerfile: deploy/images/backup.Dockerfile
+    init: true
+    restart: unless-stopped
+    environment:
+      PGHOST: postgres
+      PGUSER: contracts
+      PGPASSWORD: ${POSTGRES_PASSWORD:?}
+      BACKUP_S3_ENDPOINT: ${BACKUP_S3_ENDPOINT:-}
+      BACKUP_S3_REGION: ${BACKUP_S3_REGION:-auto}
+      BACKUP_S3_BUCKET: ${BACKUP_S3_BUCKET:-}
+      BACKUP_S3_ACCESS_KEY_ID: ${BACKUP_S3_ACCESS_KEY_ID:-}
+      BACKUP_S3_SECRET_ACCESS_KEY: ${BACKUP_S3_SECRET_ACCESS_KEY:-}
+      # Public key only. The private key must never be on this server.
+      BACKUP_AGE_RECIPIENT: ${BACKUP_AGE_RECIPIENT:-}
+      BACKUP_TIME: ${BACKUP_TIME:-07:30}
+      BACKUP_SUCCESS_URL: ${BACKUP_SUCCESS_URL:-}
+      BACKUP_FAILURE_URL: ${BACKUP_FAILURE_URL:-}
+      # Stored inside the encrypted backup, because a restored installation needs the same values.
+      PDF_SEAL_PASSWORD: ${PDF_SEAL_PASSWORD:?}
+      PLUGIN_ENCRYPTION_KEY: ${PLUGIN_ENCRYPTION_KEY:?}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:?}
+      WEBHOOK_SIGNING_SECRET: ${WEBHOOK_SIGNING_SECRET:?}
+      KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?}
+    volumes:
+      - artifact-data:/data/artifacts:ro
+      - seal:/data/seal:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      seal:
+        condition: service_completed_successfully
+
 networks:
   converter:
     internal: true
