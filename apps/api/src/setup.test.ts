@@ -83,6 +83,45 @@ describe('first-run setup', () => {
     expect((await app.request('/v1/installation/email', json('PUT', { ...without, host: 'mail.attacker.test' }))).status).toBe(409);
   });
 
+  it('will not carry a saved password over to an unprotected connection', async () => {
+    const { app } = await setup();
+    await app.request('/v1/installation/email', json('PUT', email(587, { security: 'starttls' })));
+    const { password, ...without } = email(587);
+    expect((await app.request('/v1/installation/email', json('PUT', without))).status).toBe(409);
+    expect((await app.request('/v1/installation/email', json('PUT', { ...without, port: 465, security: 'tls' }))).status).toBe(200);
+  });
+
+  it('keeps using the server settings until others are saved, and goes back to them on removal', async () => {
+    const { app } = await setup();
+    const server = await fakeSmtp();
+    Object.assign(config, { SMTP_HOST: '127.0.0.1', SMTP_PORT: server.port, SMTP_FROM: 'Server <server@acme.test>' });
+    const serverEmail = { host: '127.0.0.1', port: server.port, from: 'Server <server@acme.test>' };
+    expect(await (await app.request('/v1/installation')).json()).toMatchObject({ email: null, emailFromServer: true, serverEmail });
+    expect((await app.request('/v1/installation/email/test', json('POST'))).status).toBe(200);
+    expect(server.received.join('')).toContain('MAIL FROM:<server@acme.test>');
+
+    await app.request('/v1/installation/email', json('PUT', email(server.port)));
+    expect((await app.request('/v1/installation/email/test', json('POST'))).status).toBe(200);
+    expect(server.received.join('')).toContain('MAIL FROM:<contracts@acme.test>');
+
+    expect(await (await app.request('/v1/installation/email', { method: 'DELETE' })).json()).toMatchObject({ email: null, emailFromServer: true, serverEmail });
+    server.received.length = 0;
+    expect((await app.request('/v1/installation/email/test', json('POST'))).status).toBe(200);
+    expect(server.received.join('')).toContain('MAIL FROM:<server@acme.test>');
+  });
+
+  it('records what changed about email, never the password', async () => {
+    const { app } = await setup();
+    const put = async (body: unknown) => (await (await app.request('/v1/installation/email', json('PUT', body))).json() as { history: Array<{ changes: unknown[] }> }).history;
+    await put(email(2525));
+    const { password, ...without } = email(2525);
+    expect(await put(without)).toHaveLength(1);
+    expect((await put({ ...without, from: 'New <new@acme.test>' }))[0]!.changes).toEqual([{ field: 'email.from', before: 'Acme <contracts@acme.test>', after: 'New <new@acme.test>' }]);
+    const history = await put({ ...without, from: 'New <new@acme.test>', password: 'other-s3cret' });
+    expect(history[0]!.changes).toEqual([{ field: 'email.password', before: null, after: 'set' }]);
+    expect(JSON.stringify(history)).not.toContain('s3cret');
+  });
+
   it('refuses to log invitation links on a deployed server with no email', async () => {
     const { app } = await setup();
     Object.assign(config, { NODE_ENV: 'production', SMTP_HOST: undefined });

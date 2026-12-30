@@ -470,7 +470,7 @@ model UpdateEntityProfile { legalName: string; businessAddress: string | null; r
 model InstallationOwner { email: string; @doc("Owners set on the server cannot be removed through the API.") source: "server" | "app"; addedBy: string | null; addedAt: utcDateTime | null; }
 model InstallationChange { field: string; before: string | null; after: string | null; }
 model InstallationAuditEvent { id: string; type: "settings.updated" | "owner.added" | "owner.removed" | "email.updated" | "setup.completed"; actorAccountId: string; actorEmail: string; changes: InstallationChange[]; createdAt: utcDateTime; }
-model Installation { settings: InstallationSettings; owners: InstallationOwner[]; history: InstallationAuditEvent[]; email: EmailSettingsView | null; emailFromServer: boolean; setupCompletedAt: utcDateTime | null; }
+model Installation { settings: InstallationSettings; owners: InstallationOwner[]; history: InstallationAuditEvent[]; email: EmailSettingsView | null; emailFromServer: boolean; @doc("The server's own SMTP variables, used until settings are saved in the app.") serverEmail: { host: string; port: int32; from: string; } | null; setupCompletedAt: utcDateTime | null; }
 model AddInstallationOwner { email: string; }
 model EntityContext { @header("x-bytecrunch-entity-id") entityId?: string; }
 model AccountSummary { id: string; email: string; displayName: string; createdAt: utcDateTime; @doc("Set when only this company's SSO vouches for the email.") companySsoEntityId?: string; }

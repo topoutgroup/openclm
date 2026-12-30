@@ -220,6 +220,7 @@ export const api = {
   updateEntityProfile: (profile: { legalName: string; businessAddress: string | null; registrationNumber: string | null; jurisdiction: string | null }) =>
     request("/v1/entity/profile", CustomerEntitySchema, { method: "PUT", body: JSON.stringify(profile) }),
   updateEmailSettings: (settings: UpdateEmailSettings) => request("/v1/installation/email", InstallationViewSchema, { method: "PUT", body: JSON.stringify(settings) }),
+  removeEmailSettings: () => request("/v1/installation/email", InstallationViewSchema, { method: "DELETE" }),
   testEmail: () => request("/v1/installation/email/test", z.object({ sentTo: z.string() }), { method: "POST" }),
   completeSetup: () => request("/v1/installation/setup/complete", InstallationViewSchema, { method: "POST" }),
   updateEntityBranding: (branding: EntityBranding) =>

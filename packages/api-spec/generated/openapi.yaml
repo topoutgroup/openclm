@@ -3835,6 +3835,7 @@ components:
         - history
         - email
         - emailFromServer
+        - serverEmail
         - setupCompletedAt
       properties:
         settings:
@@ -3853,6 +3854,23 @@ components:
             - type: 'null'
         emailFromServer:
           type: boolean
+        serverEmail:
+          anyOf:
+            - type: object
+              properties:
+                host:
+                  type: string
+                port:
+                  type: integer
+                  format: int32
+                from:
+                  type: string
+              required:
+                - host
+                - port
+                - from
+            - type: 'null'
+          description: The server's own SMTP variables, used until settings are saved in the app.
         setupCompletedAt:
           anyOf:
             - type: string
