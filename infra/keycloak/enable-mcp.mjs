@@ -130,4 +130,17 @@ try {
   console.warn(`Could not make the realm report two-factor sign-in: ${error.message}`);
 }
 
+// 4. Keycloak gives every new account the realm's default role, except accounts from a realm file.
+//    Without it an assistant's request to stay connected (offline access) is refused after sign-in.
+const { id, name } = (await admin('GET', '')).defaultRole;
+const PAGE = 100;
+for (let first = 0; ; first += PAGE) {
+  const users = await admin('GET', `/users?briefRepresentation=true&first=${first}&max=${PAGE}`);
+  for (const user of users) {
+    const roles = await admin('GET', `/users/${user.id}/role-mappings/realm`);
+    if (!roles.some((role) => role.id === id)) await admin('POST', `/users/${user.id}/role-mappings/realm`, [{ id, name }]);
+  }
+  if (users.length < PAGE) break;
+}
+
 console.log(`Realm "${realm}" accepts MCP clients (CIMD and DCR) from: ${hosts.join(', ')}, and local apps.`);
