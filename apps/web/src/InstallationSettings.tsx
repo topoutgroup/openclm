@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { ArrowRight, Save, Send, Trash2, UserPlus } from 'lucide-react';
 import type { InstallationAuditEvent, InstallationSettings as Settings, InstallationView } from '@bytecrunch/contracts-domain';
+import { readBrandImage } from './brand-image';
 import { api } from './api';
 import { BusyMark, IconButton } from './components';
 import { EmailFields, emailDraft, emailUpdate, emptyEmail } from './EmailFields';
@@ -43,9 +44,8 @@ export function InstallationSettings({ currentEmail, onOwnershipLost, onError }:
   };
   const readImage = (file: File | undefined, field: 'logoDataUrl' | 'iconDataUrl') => {
     if (!file) return;
-    if (!['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml'].includes(file.type) || file.size > 300_000) { onError('Use a PNG, JPEG, WebP, or SVG image smaller than 300 KB.'); return; }
     onError(undefined);
-    const reader = new FileReader(); reader.onload = () => change({ [field]: String(reader.result) }); reader.readAsDataURL(file);
+    readBrandImage(file).then((image) => change({ [field]: image }), (cause: unknown) => onError(cause instanceof Error ? cause.message : 'This image could not be read.'));
   };
   const mailChanged = installation && JSON.stringify(mail) !== JSON.stringify(emailDraft(installation));
   const editMail = (value: typeof mail) => { setMail(value); setMailNotice(undefined); };
