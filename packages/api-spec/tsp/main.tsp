@@ -258,10 +258,53 @@ model Agreement {
   createdAt: utcDateTime;
   updatedAt: utcDateTime;
   executedAt: utcDateTime | null;
+  /** The sender's own tracking dates. Always null for a counterparty. */
+  keyDates: KeyDates | null;
   signatureNotificationsSentAt: utcDateTime | null;
   invalidatedSignatures: InvalidatedSignature[];
   signingEnvelope: SigningEnvelope | null;
   verificationCode: string | null;
+}
+
+model KeyDates { expiresOn: plainDate | null; renewsOn: plainDate | null; }
+model UpdateKeyDates { expiresOn?: plainDate | null; renewsOn?: plainDate | null; }
+
+model UploadContractPdf { fileName: string; contentBase64: string; }
+model ExternalContractFile { fileName: string; sha256: string; sizeBytes: int32; }
+model ExternalContractInput {
+  title: string;
+  counterparty: string;
+  /** Where it was signed, such as DocuSign or on paper. */
+  platform: string;
+  signedOn: plainDate;
+  /** Web address of the contract on the other platform. */
+  link?: url | null;
+  reference?: string | null;
+  notes?: string | null;
+  expiresOn?: plainDate | null;
+  renewsOn?: plainDate | null;
+}
+/** Needs a link, a PDF, or both. */
+model CreateExternalContract { ...ExternalContractInput; file?: UploadContractPdf; }
+/** Replaces every detail. Leave `file` out to keep the stored PDF, or send null to remove it. */
+model UpdateExternalContract { ...ExternalContractInput; file?: UploadContractPdf | null; }
+/** A contract signed outside this app. The app did not witness the signatures and never seals or verifies it. */
+model ExternalContract {
+  id: string;
+  tenantId: string;
+  title: string;
+  counterparty: string;
+  platform: string;
+  signedOn: plainDate;
+  link: url | null;
+  reference: string | null;
+  notes: string | null;
+  ...KeyDates;
+  file: ExternalContractFile | null;
+  addedBy: string;
+  createdAt: utcDateTime;
+  updatedBy: string;
+  updatedAt: utcDateTime;
 }
 
 model CreateAgreement {
@@ -679,6 +722,10 @@ interface AgreementOperations {
   @put @route("/{agreementId}/fields")
   saveFields(...EntityContext, @path agreementId: string, @body body: UpdateAgreementFields): Agreement | ErrorResponse;
 
+  /** Sets the expiry and renewal dates the sender tracks. Allowed at any time, including after signing. */
+  @put @route("/{agreementId}/key-dates")
+  saveKeyDates(...EntityContext, @path agreementId: string, @body body: UpdateKeyDates): Agreement | ErrorResponse;
+
   /** The current PDF of a Word agreement. */
   @get @route("/{agreementId}/preview")
   preview(...EntityContext, @path agreementId: string): FileContentResponse | ErrorResponse;
@@ -746,6 +793,19 @@ interface AgreementOperations {
 
   @post @route("/{agreementId}/parties/{partyId}/accept-entity")
   acceptEntity(@path agreementId: string, @path partyId: string): Agreement | ErrorResponse;
+}
+
+/** Contracts signed outside this app, kept as a record. */
+@route("/v1/external-contracts")
+@useAuth(ContractsOAuth2)
+interface ExternalContractOperations {
+  @get list(...EntityContext): ExternalContract[] | ErrorResponse;
+  @post create(...EntityContext, @body body: CreateExternalContract): { @statusCode statusCode: 201; @body contract: ExternalContract; } | ErrorResponse;
+  @get @route("/{contractId}") get(...EntityContext, @path contractId: string): ExternalContract | ErrorResponse;
+  @put @route("/{contractId}") update(...EntityContext, @path contractId: string, @body body: UpdateExternalContract): ExternalContract | ErrorResponse;
+  /** Deletes the record and its PDF for good. Administrators only. */
+  @delete @route("/{contractId}") remove(...EntityContext, @path contractId: string): { removed: true; } | ErrorResponse;
+  @get @route("/{contractId}/file") file(...EntityContext, @path contractId: string): FileContentResponse | ErrorResponse;
 }
 
 @route("/v1/integrations")

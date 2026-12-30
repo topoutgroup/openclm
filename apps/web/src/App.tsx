@@ -52,6 +52,7 @@ import {
   type AgreementFields,
   type CreateAgreement,
   type CreateTemplate,
+  type ExternalContract,
   type Notification,
   type CustomerEntity,
   type EntityBranding,
@@ -62,7 +63,7 @@ import { SigningSettings } from "./SigningSettings";
 import {
   api,
   statusLabel,
-  toWordUpload,
+  toUpload,
   type EntityMemberList,
   type EntityRole,
   type Passkey,
@@ -79,6 +80,8 @@ import { SetupWizard } from "./SetupWizard";
 import { InstallationSettings } from "./InstallationSettings";
 import { CompanyDetails } from "./CompanyDetails";
 import { WebhookManager } from "./WebhookManager";
+import { ExternalContractDetail, ExternalContractDialog, SignedElsewhereBadge } from "./ExternalContracts";
+import { KeyDateCell, KeyDatesPanel, UpcomingDates } from "./KeyDates";
 import { WordEditorDialog } from "./WordEditorDialog";
 import { AgreementFieldsDialog, BlanksDialog, FieldInputs, fieldValues } from "./AgreementFields";
 import {
@@ -148,6 +151,9 @@ function AdminApp() {
   const [showNotifications, setShowNotifications] = useState(false);
   const [selected, setSelected] = useState<Agreement>();
   const [creating, setCreating] = useState(false);
+  const [externalContracts, setExternalContracts] = useState<ExternalContract[]>([]);
+  const [openContractId, setOpenContractId] = useState<string>();
+  const [addingContract, setAddingContract] = useState(false);
   const [creatingEntity, setCreatingEntity] = useState(false);
   const [setupSkipped, setSetupSkipped] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -161,21 +167,29 @@ function AdminApp() {
       if (!nextUser.activeEntityId) {
         setUser(nextUser);
         setAgreements([]);
+        setExternalContracts([]);
         setTemplates([]);
         setNotifications([]);
         return;
       }
       api.selectEntity(nextUser.activeEntityId);
-      const [nextAgreements, nextTemplates, nextNotifications] =
+      const [nextAgreements, nextTemplates, nextNotifications, nextContracts] =
         await Promise.all([
           api.agreements(),
           api.templates(),
           api.notifications(),
+          api.externalContracts(),
         ]);
       setUser(nextUser);
       setAgreements(nextAgreements);
+      setExternalContracts(nextContracts);
       setTemplates(nextTemplates);
       setNotifications(nextNotifications);
+      const linkedContract = new URLSearchParams(window.location.search).get("contract");
+      if (linkedContract && nextContracts.some((item) => item.id === linkedContract)) {
+        window.history.replaceState({}, "", window.location.pathname);
+        openContract(linkedContract);
+      }
       if (selected)
         setSelected(nextAgreements.find((item) => item.id === selected.id));
       else {
@@ -216,7 +230,18 @@ function AdminApp() {
     return () => window.clearInterval(timer);
   }, [user]);
 
+  // Leaving the agreements page or changing company closes the open contract.
+  useEffect(() => {
+    if (view !== "agreements") setOpenContractId(undefined);
+  }, [view]);
+
+  function openContract(id: string) {
+    setSelected(undefined);
+    setOpenContractId(id);
+    setView("agreements");
+  }
   function openAgreement(agreement: Agreement) {
+    setOpenContractId(undefined);
     setSelected(agreement);
     setView("agreements");
   }
@@ -259,6 +284,8 @@ function AdminApp() {
   const activeMembership = user?.entities.find(
     (item) => item.entityId === user.activeEntityId,
   );
+  const canWriteAgreements = Boolean(activeMembership?.permissions.includes("agreements.write"));
+  const openedContract = externalContracts.find((item) => item.id === openContractId);
   useBrandColors(activeMembership?.entity.branding);
 
   if (!user && !loading) return <SignIn {...(error ? { error } : {})} />;
@@ -399,6 +426,7 @@ function AdminApp() {
                   onChange={(event) => {
                     api.selectEntity(event.target.value);
                     setSelected(undefined);
+                    setOpenContractId(undefined);
                     void refresh();
                   }}
                 >
@@ -486,7 +514,9 @@ function AdminApp() {
           <Dashboard
             agreements={agreements}
             counts={counts}
+            externalContracts={externalContracts}
             onOpen={openAgreement}
+            onOpenContract={(contract) => openContract(contract.id)}
             onCreate={() => setCreating(true)}
           />
         )}
@@ -497,10 +527,25 @@ function AdminApp() {
           />
         )}
         {view === "agreements" &&
-          (selected ? (
+          (openedContract ? (
+            <ExternalContractDetail
+              key={openedContract.id}
+              contract={openedContract}
+              canEdit={canWriteAgreements}
+              canDelete={Boolean(activeMembership?.permissions.includes("entity.manage"))}
+              onBack={() => setOpenContractId(undefined)}
+              onSaved={(contract) => setExternalContracts((items) => items.map((item) => (item.id === contract.id ? contract : item)))}
+              onDeleted={() => {
+                setExternalContracts((items) => items.filter((item) => item.id !== openedContract.id));
+                setOpenContractId(undefined);
+              }}
+              onError={setError}
+            />
+          ) : selected ? (
             <AgreementDetail
               agreement={selected}
               user={user!}
+              canWrite={canWriteAgreements}
               onBack={() => setSelected(undefined)}
               onUpdate={(agreement) => {
                 setSelected(agreement);
@@ -513,7 +558,13 @@ function AdminApp() {
               onError={setError}
             />
           ) : (
-            <AgreementList agreements={agreements} onOpen={openAgreement} />
+            <AgreementList
+              agreements={agreements}
+              externalContracts={externalContracts}
+              onOpen={openAgreement}
+              onOpenContract={(contract) => openContract(contract.id)}
+              {...(canWriteAgreements ? { onAddContract: () => setAddingContract(true) } : {})}
+            />
           ))}
         {view === "templates" && user && (
           <TemplateWorkspace
@@ -566,6 +617,16 @@ function AdminApp() {
             openAgreement(agreement);
           }}
           onError={setError}
+        />
+      )}
+      {addingContract && (
+        <ExternalContractDialog
+          onClose={() => setAddingContract(false)}
+          onSaved={(contract) => {
+            setExternalContracts((items) => [contract, ...items]);
+            setAddingContract(false);
+            openContract(contract.id);
+          }}
         />
       )}
       {creatingEntity && (
@@ -1282,12 +1343,16 @@ function CustomerEntityOnboarding({
 function Dashboard({
   agreements,
   counts,
+  externalContracts,
   onOpen,
+  onOpenContract,
   onCreate,
 }: {
   agreements: Agreement[];
   counts: Record<string, number>;
+  externalContracts: ExternalContract[];
   onOpen: (agreement: Agreement) => void;
+  onOpenContract: (contract: ExternalContract) => void;
   onCreate: () => void;
 }) {
   const attention = agreements.filter(
@@ -1355,6 +1420,7 @@ function Dashboard({
           </div>
         </section>
       )}
+      <UpcomingDates agreements={agreements} contracts={externalContracts} onOpenAgreement={onOpen} onOpenContract={onOpenContract} />
       <section className="section-block">
         <div className="section-title">
           <div>
@@ -1392,10 +1458,16 @@ function Metric({
 
 function AgreementList({
   agreements,
+  externalContracts,
   onOpen,
+  onOpenContract,
+  onAddContract,
 }: {
   agreements: Agreement[];
+  externalContracts: ExternalContract[];
   onOpen: (agreement: Agreement) => void;
+  onOpenContract: (contract: ExternalContract) => void;
+  onAddContract?: () => void;
 }) {
   return (
     <div className="page">
@@ -1405,8 +1477,13 @@ function AgreementList({
           <h1>Agreements</h1>
           <p>The current record of every negotiation and execution.</p>
         </div>
+        {onAddContract && (
+          <button className="button button-secondary" onClick={onAddContract}>
+            <Plus /> Add signed contract
+          </button>
+        )}
       </div>
-      <AgreementTable agreements={agreements} onOpen={onOpen} />
+      <AgreementTable agreements={agreements} externalContracts={externalContracts} onOpen={onOpen} onOpenContract={onOpenContract} />
     </div>
   );
 }
@@ -1686,7 +1763,7 @@ function WordTemplateEditor({
       note={!base && newVersion ? "This key already exists. Publishing will create its next immutable version." : "Select a blank and choose a field to replace it. With New field you name your own, and the app asks for its value in each agreement. If the document has its own signature lines, use the signature fields there. Otherwise signatures are added at signature_blocks, or at the end."}
       onReplace={(file) => { onReplace(file); setReplaced(true); }}
       onClose={onClose}
-      onSave={async (document) => onSave({ key, name, description, document: await toWordUpload(document, fileName) })}
+      onSave={async (document) => onSave({ key, name, description, document: await toUpload(document, fileName) })}
     >
       <div className="word-editor-fields">
         <label>
@@ -1931,11 +2008,20 @@ function TemplateEditorModal({
 
 function AgreementTable({
   agreements,
+  externalContracts = [],
   onOpen,
+  onOpenContract,
 }: {
   agreements: Agreement[];
+  externalContracts?: ExternalContract[];
   onOpen: (agreement: Agreement) => void;
+  onOpenContract?: (contract: ExternalContract) => void;
 }) {
+  const rows = [
+    ...agreements.map((agreement) => ({ updatedAt: agreement.updatedAt, agreement, contract: undefined })),
+    ...externalContracts.map((contract) => ({ updatedAt: contract.updatedAt, agreement: undefined, contract })),
+  ];
+  if (externalContracts.length) rows.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   return (
     <div className="table-wrap">
       <table>
@@ -1945,12 +2031,26 @@ function AgreementTable({
             <th>Status</th>
             <th>Participants</th>
             <th>Revision</th>
+            <th>Key date</th>
             <th>Updated</th>
             <th />
           </tr>
         </thead>
         <tbody>
-          {agreements.map((agreement) => (
+          {rows.map(({ agreement, contract }) => contract ? (
+            <tr key={contract.id} onClick={() => onOpenContract?.(contract)}>
+              <td>
+                <strong>{contract.title}</strong>
+                <span>{contract.counterparty} · {contract.platform}</span>
+              </td>
+              <td><SignedElsewhereBadge /></td>
+              <td>—</td>
+              <td>—</td>
+              <td><KeyDateCell dates={contract} /></td>
+              <td>{new Date(contract.updatedAt).toLocaleDateString()}</td>
+              <td><ChevronRight /></td>
+            </tr>
+          ) : (
             <tr key={agreement.id} onClick={() => onOpen(agreement)}>
               <td>
                 <strong>{agreement.title}</strong>
@@ -1965,6 +2065,7 @@ function AgreementTable({
               <td className="mono">
                 R{String(agreement.revision).padStart(2, "0")}
               </td>
+              <td><KeyDateCell dates={agreement.keyDates} /></td>
               <td>{new Date(agreement.updatedAt).toLocaleDateString()}</td>
               <td>
                 <ChevronRight />
@@ -2071,12 +2172,14 @@ function EmptyState({ onCreate }: { onCreate: () => void }) {
 function AgreementDetail({
   agreement,
   user,
+  canWrite,
   onBack,
   onUpdate,
   onError,
 }: {
   agreement: Agreement;
   user: User;
+  canWrite: boolean;
   onBack: () => void;
   onUpdate: (agreement: Agreement) => void;
   onError: (message: string) => void;
@@ -2613,6 +2716,11 @@ function AgreementDetail({
               </form>
             )}
           </div>
+          <KeyDatesPanel
+            dates={agreement.keyDates}
+            canEdit={canWrite}
+            onSave={async (dates) => onUpdate(await api.saveKeyDates(agreement.id, dates))}
+          />
           <div className="signatories">
             <span className="bc-eyebrow">// PARTIES & PARTICIPANTS</span>
             {agreement.parties.map((party) => (
@@ -2757,7 +2865,7 @@ function AgreementDetail({
           note={agreement.status === "draft" ? undefined : "Saved changes stay private until you send them to the counterparty."}
           onClose={() => setWordSource(undefined)}
           onSave={async (document) => {
-            onUpdate(await api.saveAgreementDocument(agreement.id, await toWordUpload(document, wordFile.fileName)));
+            onUpdate(await api.saveAgreementDocument(agreement.id, await toUpload(document, wordFile.fileName)));
             setWordSource(undefined);
           }}
         />

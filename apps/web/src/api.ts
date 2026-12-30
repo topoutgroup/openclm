@@ -36,6 +36,10 @@ import {
   type PasskeyProof,
   type SigningSettings,
   type UpdateEmailSettings,
+  ExternalContractSchema,
+  type CreateExternalContract,
+  type UpdateExternalContract,
+  type KeyDates,
   type CreateWebhook,
   type UpdateWebhook,
   WebhookDeliverySchema,
@@ -194,7 +198,7 @@ async function download(path: string): Promise<void> {
   setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
-export async function toWordUpload(document: Blob, fileName: string): Promise<UploadWordDocument> {
+export async function toUpload(document: Blob, fileName: string): Promise<UploadWordDocument> {
   const dataUrl = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(reader.result as string);
@@ -369,6 +373,13 @@ export const api = {
       method: "POST",
       body: JSON.stringify(input),
     }),
+  externalContracts: () => request("/v1/external-contracts", z.array(ExternalContractSchema)),
+  createExternalContract: (input: CreateExternalContract) => request("/v1/external-contracts", ExternalContractSchema, { method: "POST", body: JSON.stringify(input) }),
+  updateExternalContract: (id: string, input: UpdateExternalContract) => request(`/v1/external-contracts/${id}`, ExternalContractSchema, { method: "PUT", body: JSON.stringify(input) }),
+  deleteExternalContract: (id: string) => request(`/v1/external-contracts/${id}`, z.object({ removed: z.literal(true) }), { method: "DELETE" }),
+  externalContractFile: async (id: string) => (await fetchFile(`/v1/external-contracts/${id}/file`)).blob,
+  downloadExternalContract: (id: string) => download(`/v1/external-contracts/${id}/file`),
+  saveKeyDates: (id: string, dates: KeyDates) => request(`/v1/agreements/${id}/key-dates`, AgreementSchema, { method: "PUT", body: JSON.stringify(dates) }),
   agreements: () => request("/v1/agreements", z.array(AgreementSchema)),
   agreement: (id: string) => request(`/v1/agreements/${id}`, AgreementSchema),
   agreementArtifacts: (id: string) =>

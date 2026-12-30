@@ -19,7 +19,12 @@ export interface Agreement {
   content: string; contentSha256: string; participants: Participant[]; parties: Party[]; suggestions: Suggestion[];
   documentComments: DocumentComment[]; reviewRound: number; reviewAssignedTo: 'sender' | 'counterparty' | null;
   createdByParticipantId: string | null; createdAt: string; updatedAt: string; executedAt: string | null;
-  verificationCode: string | null;
+  verificationCode: string | null; keyDates: { expiresOn: string | null; renewsOn: string | null } | null;
+}
+export interface ExternalContract {
+  id: string; tenantId: string; title: string; counterparty: string; platform: string; signedOn: string; link: string | null; reference: string | null;
+  notes: string | null; expiresOn: string | null; renewsOn: string | null; file: { fileName: string; sha256: string; sizeBytes: number } | null;
+  addedBy: string; createdAt: string; updatedBy: string; updatedAt: string;
 }
 export interface Template { id: string; key: string; name: string; version: number; description: string; content: string; createdAt: string }
 export interface Me {

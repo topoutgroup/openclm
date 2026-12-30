@@ -602,6 +602,10 @@ export const ReviewTurnSchema = z.object({
 export const AgreementDocumentSchema = WordDocumentSchema.extend({ text: z.string().min(1) });
 export type AgreementDocument = z.infer<typeof AgreementDocumentSchema>;
 
+/** Calendar dates (YYYY-MM-DD) a contract holder wants to keep track of. They never change a contract's status. */
+export const KeyDatesSchema = z.object({ expiresOn: z.iso.date().nullable().default(null), renewsOn: z.iso.date().nullable().default(null) });
+export type KeyDates = z.infer<typeof KeyDatesSchema>;
+
 export const AgreementSchema = z.object({
   id: z.string().min(1),
   tenantId: z.string().min(1),
@@ -634,6 +638,8 @@ export const AgreementSchema = z.object({
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),
   executedAt: z.string().datetime().nullable(),
+  // The sender's own tracking dates. Always null for a counterparty.
+  keyDates: KeyDatesSchema.nullable().default(null),
   signatureNotificationsSentAt: z.string().datetime().nullable().default(null),
   invalidatedSignatures: z.array(InvalidatedSignatureSchema).default([]),
   signingEnvelope: SigningEnvelopeSchema.nullable().default(null),
@@ -695,6 +701,45 @@ export const CreateAgreementSchema = z.object({
   message: 'At least one participant or legal party is required.',
 });
 export type CreateAgreement = z.infer<typeof CreateAgreementSchema>;
+
+export const MAX_CONTRACT_PDF_BYTES = 15 * 1024 * 1024;
+export const UploadContractPdfSchema = z.object({
+  fileName: z.string().min(1).max(255).regex(/\.pdf$/i, 'Upload the signed contract as a PDF.'),
+  contentBase64: z.base64().min(1).max(Math.ceil(MAX_CONTRACT_PDF_BYTES / 3) * 4),
+});
+export type UploadContractPdf = z.infer<typeof UploadContractPdfSchema>;
+
+const ExternalContractDetailsSchema = z.object({
+  title: z.string().trim().min(1).max(200),
+  counterparty: z.string().trim().min(1).max(240),
+  /** Where it was signed, such as DocuSign or on paper. */
+  platform: z.string().trim().min(1).max(100),
+  signedOn: z.iso.date(),
+  link: z.url({ protocol: /^https?$/, error: 'Use a web address that starts with https:// or http://.' }).max(2000).nullable().default(null),
+  reference: z.string().trim().max(255).nullable().default(null),
+  notes: z.string().trim().max(2000).nullable().default(null),
+  ...KeyDatesSchema.shape,
+});
+
+/** A contract signed outside this app. It is a record only: the app did not witness the signatures and never seals or verifies it. */
+export const ExternalContractSchema = ExternalContractDetailsSchema.extend({
+  id: z.string().min(1), tenantId: z.string().min(1),
+  file: z.object({ fileName: z.string().min(1).max(255), sha256: z.string().length(64), sizeBytes: z.number().int().positive() }).nullable(),
+  addedBy: z.string().min(1), createdAt: z.string().datetime(),
+  updatedBy: z.string().min(1), updatedAt: z.string().datetime(),
+});
+export type ExternalContract = z.infer<typeof ExternalContractSchema>;
+
+const endsAfterSigning = (value: { signedOn: string; expiresOn: string | null }) => !value.expiresOn || value.expiresOn >= value.signedOn;
+const endsAfterSigningIssue = { path: ['expiresOn'], message: 'The expiry date cannot be before the signing date.' };
+export const CreateExternalContractSchema = ExternalContractDetailsSchema.extend({ file: UploadContractPdfSchema.optional() })
+  .refine((value) => value.link || value.file, { message: 'Add the signed PDF, a link to it, or both.' })
+  .refine(endsAfterSigning, endsAfterSigningIssue);
+export type CreateExternalContract = z.input<typeof CreateExternalContractSchema>;
+/** Replaces every detail. Leave `file` out to keep the stored PDF, or send null to remove it. */
+export const UpdateExternalContractSchema = ExternalContractDetailsSchema.extend({ file: UploadContractPdfSchema.nullable().optional() })
+  .refine(endsAfterSigning, endsAfterSigningIssue);
+export type UpdateExternalContract = z.input<typeof UpdateExternalContractSchema>;
 
 export const CreateSuggestionSchema = z.object({
   authorSubjectId: z.string().min(1),

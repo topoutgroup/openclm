@@ -27,6 +27,7 @@ export function describeAgreement(agreement: Agreement, webUrl: string, contentO
     templateKey: rest.templateKey,
     templateVersion: rest.templateVersion,
     executedAt: rest.executedAt,
+    keyDates: rest.keyDates,
     verificationCode: rest.verificationCode,
     webUrl: `${webUrl}/agreements/${agreement.id}`,
     parties: rest.parties.map((party) => ({

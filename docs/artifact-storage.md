@@ -6,6 +6,8 @@ Each executed revision retains a signing snapshot, frozen signing PDF, sealed ex
 
 Word files for templates and agreements use the same storage under `<entity>/documents/<sha256>.docx`, with their keys in the `documents` table. Back them up with the evidence: an agreement in review cannot be previewed or signed without its file.
 
+PDFs of contracts signed on other platforms are stored under `<entity>/external-contracts/<contract>/`, with their keys in the `external_contract_files` table. They are the company's own copies, not signing evidence, so replacing or deleting one removes its bytes.
+
 ## Built-in adapters
 
 - `database` stores base64 content in the artifact metadata record. It is convenient for tests and local development and is rejected by production configuration.
@@ -13,11 +15,12 @@ Word files for templates and agreements use the same storage under `<entity>/doc
 
 ## Adapter contract
 
-An adapter implements three operations:
+An adapter implements four operations:
 
 1. `put(key, bytes, expectedSha256)` writes immutable bytes or verifies that identical bytes already occupy the key.
 2. `get(...)` returns bytes and verifies the stored SHA-256 digest before release.
 3. `healthCheck()` reports whether the backend is reachable for readiness checks.
+4. `remove(key)` deletes a file. It is used only for contracts signed elsewhere, never for evidence.
 
 Cloud-specific concerns stay inside the adapter. A GCS adapter may use generations and retention policies; OCI may use Object Storage retention rules; an S3-compatible adapter may use object lock; and an Arweave adapter may return a transaction identifier as the opaque key. An adapter must not report a successful write until the durability level required by the deployment has been reached.
 

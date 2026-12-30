@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
-import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { access, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { resolve, sep } from 'node:path';
 import { config } from './config.js';
 
@@ -8,6 +8,8 @@ export interface ArtifactStorage {
   readonly driver: 'database' | 'filesystem';
   put(key: string, content: Uint8Array, expectedSha256: string): Promise<{ storageKey: string | null; contentBase64: string | null }>;
   get(input: { storageKey: string | null; contentBase64: string | null; expectedSha256: string }): Promise<Uint8Array>;
+  /** Only for files that are not signing evidence. Removing a missing file is not an error. */
+  remove(storageKey: string | null): Promise<void>;
   healthCheck(): Promise<boolean>;
 }
 
@@ -25,6 +27,7 @@ class DatabaseArtifactStorage implements ArtifactStorage {
     if (digest(content) !== input.expectedSha256) throw new Error('Stored artifact failed its integrity check.');
     return content;
   }
+  async remove() {}
   async healthCheck() { return true; }
 }
 
@@ -56,6 +59,8 @@ class FilesystemArtifactStorage implements ArtifactStorage {
     if (digest(content) !== input.expectedSha256) throw new Error('Stored artifact failed its integrity check.');
     return content;
   }
+
+  async remove(storageKey: string | null) { if (storageKey) await rm(this.path(storageKey), { force: true }); }
 
   async healthCheck() {
     try {
