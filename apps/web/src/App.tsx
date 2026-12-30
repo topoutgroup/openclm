@@ -58,7 +58,6 @@ import {
   type EntityBranding,
   type Template,
 } from "@bytecrunch/contracts-domain";
-import logo from "./assets/logo.svg";
 import {
   api,
   statusLabel,
@@ -74,7 +73,7 @@ import {
   type Integration,
 } from "./api";
 import ExternalPortal from "./ExternalPortal";
-import { useInstallation } from "./installation";
+import { ProductLogo, useBrandColors, useInstallation } from "./installation";
 import { SetupWizard } from "./SetupWizard";
 import { InstallationSettings } from "./InstallationSettings";
 import { WordEditorDialog } from "./WordEditorDialog";
@@ -100,7 +99,6 @@ import {
   Dialog,
   IconButton,
   InlineAlert,
-  PlatformCredit,
   ThemeToggle,
 } from "./components";
 
@@ -120,11 +118,12 @@ function App() {
 }
 
 function VerificationPage() {
+  useBrandColors();
   const code = decodeURIComponent(window.location.pathname.slice('/verify/'.length));
   const [result, setResult] = useState<PublicVerification>(); const [error, setError] = useState<string>(); const [busy, setBusy] = useState(false);
   useEffect(() => { if (!code) { setError('The verification code is missing.'); return; } void api.verifyAgreement(code).then(setResult).catch((cause) => setError(cause instanceof Error ? cause.message : 'Verification failed.')); }, [code]);
   return <main className="membership-invitation verification-page"><section>
-    <img src={logo} alt="" /><span className="bc-eyebrow bc-text-orange">// DOCUMENT VERIFICATION</span>
+    <ProductLogo compact /><span className="bc-eyebrow bc-text-orange">// DOCUMENT VERIFICATION</span>
     {result ? <>
       <h1>{result.validation?.documentIntegrityValid ? 'Document integrity verified' : 'Document could not be verified'}</h1>
       <p><strong>{result.title}</strong> was completed on {new Date(result.executedAt).toLocaleString()}.</p>
@@ -257,16 +256,7 @@ function AdminApp() {
   const activeMembership = user?.entities.find(
     (item) => item.entityId === user.activeEntityId,
   );
-  useEffect(() => {
-    const root = document.documentElement;
-    const branding = activeMembership?.entity.branding;
-    root.style.setProperty("--bc-orange", branding?.primaryColor ?? "#ed650f");
-    root.style.setProperty("--bc-blue", branding?.secondaryColor ?? "#05a9ef");
-    return () => {
-      root.style.removeProperty("--bc-orange");
-      root.style.removeProperty("--bc-blue");
-    };
-  }, [activeMembership?.entity.branding]);
+  useBrandColors(activeMembership?.entity.branding);
 
   if (!user && !loading) return <SignIn {...(error ? { error } : {})} />;
   // Offered to installation owners until it is finished, and again from the Installation page.
@@ -562,7 +552,6 @@ function AdminApp() {
           />
         )}
       </main>
-      <PlatformCredit />
       {creating && (
         <CreateAgreementModal
           templates={latestTemplates(templates)}
@@ -687,13 +676,13 @@ function EnvironmentLabel() {
 }
 
 function SignIn({ error }: { error?: string }) {
-  const { productName, logoDataUrl } = useInstallation();
+  useBrandColors();
   const [companySlug, setCompanySlug] = useState('');
   return (
     <main className="signin">
       <div className="bc-bytewave" />
       <section>
-        <img src={logoDataUrl ?? logo} alt={productName} />
+        <ProductLogo />
         <span className="bc-eyebrow">// AGREEMENT INFRASTRUCTURE</span>
         <h1>Contracts move faster when the workflow is clear.</h1>
         <p>
@@ -763,6 +752,7 @@ function PersonalWork({
 }
 
 function RecipientInboxPage() {
+  useBrandColors();
   const { productName } = useInstallation();
   const [items, setItems] = useState<RecipientInboxItem[]>();
   const [passkeys, setPasskeys] = useState<Passkey[]>([]);
@@ -918,7 +908,7 @@ function RecipientInboxPage() {
     <main className="recipient-inbox-page">
       <header>
         <div>
-          <img src={logo} alt="" />
+          <ProductLogo compact />
           <strong>{productName}</strong>
         </div>
         {items && (
@@ -1142,7 +1132,7 @@ function CustomerEntityOnboarding({
   user: User;
   onCreated: (entityId: string) => void;
 }) {
-  const { productName } = useInstallation();
+  const { accentColor, secondaryColor } = useInstallation();
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [entity, setEntity] = useState<CustomerEntity>();
   const [legalName, setLegalName] = useState("");
@@ -1152,7 +1142,7 @@ function CustomerEntityOnboarding({
   const [jurisdiction, setJurisdiction] = useState("");
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
-  const [branding, setBranding] = useState<EntityBranding>({ displayName: null, primaryColor: '#ed650f', secondaryColor: '#05a9ef', logoDataUrl: null, markDataUrl: null });
+  const [branding, setBranding] = useState<EntityBranding>({ displayName: null, primaryColor: accentColor, secondaryColor, logoDataUrl: null, markDataUrl: null });
   const suggestedSlug = (value: string) =>
     value
       .toLowerCase()
@@ -1189,7 +1179,7 @@ function CustomerEntityOnboarding({
   return (
     <main className="entity-onboarding">
       <section className="entity-onboarding-intro">
-        <img src={logo} alt={productName} />
+        <ProductLogo />
         <span className="bc-eyebrow bc-text-orange">
           // WELCOME, {user.name.toUpperCase()}
         </span>
@@ -3240,7 +3230,7 @@ function MembershipInvitationPage() {
   return (
     <main className="membership-invitation">
       <section>
-        <img src={logo} alt="" />
+        <ProductLogo compact />
         <span className="bc-eyebrow bc-text-orange">
           // CUSTOMER ENTITY INVITATION
         </span>
@@ -3789,7 +3779,7 @@ function IntegrationSettings({ entity, canManage, onSaved, onError }: { entity: 
       </div>
       <form className="branding-settings" onSubmit={(event) => void save(event)}>
         <div className="branding-preview" style={{ '--preview-primary': branding.primaryColor, '--preview-secondary': branding.secondaryColor } as CSSProperties}>
-          <div className="branding-preview-logo"><img src={branding.logoDataUrl ?? logo} alt="Square logo preview" /></div>
+          <div className="branding-preview-logo">{branding.logoDataUrl ? <img src={branding.logoDataUrl} alt="Square logo preview" /> : <ProductLogo compact />}</div>
           {branding.markDataUrl ? <img className="branding-preview-lockup" src={branding.markDataUrl} alt={`${branding.displayName ?? entity.legalName} logomark preview`} /> : <strong>{branding.displayName ?? entity.legalName}</strong>}
           <span>CONTRACTS</span>
         </div>

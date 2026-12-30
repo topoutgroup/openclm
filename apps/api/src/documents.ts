@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { MAX_WORD_DOCUMENT_BYTES, customFieldsIn, type Agreement, type AgreementDocument, type CreateTemplateSchema, type Template, type UploadWordDocument, type WordDocument } from '@bytecrunch/contracts-domain';
 import type { z } from 'zod';
 import { artifactStorage } from './artifact-storage.js';
-import { readArtifactContent } from './artifacts.js';
+import { agreementBrand, readArtifactContent } from './artifacts.js';
 import { convertDocxToPdf } from './document-converter.js';
 import { BLANK, fillDocx, readDocx } from './docx.js';
 import { orderedSignatories, prepareDocumentPdf } from './pdf.js';
@@ -82,8 +82,7 @@ export function renderDocumentPdf(repository: Repository, agreement: Agreement):
   if (existing) { rendered.delete(key); rendered.set(key, existing); return existing; }
   const result = (async () => {
     const filled = fillDocx(await readWordDocument(repository, agreement.tenantId, document), values, blocks);
-    const { settings } = await repository.getInstallation();
-    return prepareDocumentPdf(await convertDocxToPdf(filled), agreement, blocks.map((block) => block.id), settings.productName);
+    return prepareDocumentPdf(await convertDocxToPdf(filled), agreement, blocks.map((block) => block.id), await agreementBrand(repository, agreement));
   })();
   rendered.set(key, result); result.catch(() => rendered.delete(key));
   if (rendered.size > MAX_RENDERED) rendered.delete(rendered.keys().next().value!);

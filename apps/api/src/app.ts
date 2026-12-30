@@ -370,7 +370,7 @@ export function createApp(repository: Repository): Hono {
   app.get('/public/recipient/passkeys', recipientSessionMiddleware(), async (context) => context.json((await repository.listPasskeyCredentials(currentRecipientSession(context).accountId)).map(publicPasskey)));
   app.post('/public/recipient/passkeys/registration/options', recipientSessionMiddleware(), async (context) => {
     const recipient = currentRecipientSession(context); const account = await repository.getAccount(recipient.accountId); if (!account) return context.json({ error: 'not_found', message: 'Recipient account not found.' }, 404); const credentials = await repository.listPasskeyCredentials(account.id);
-    const options = await generateRegistrationOptions({ rpName: 'Bytecrunch Contracts', rpID: webauthnRPID(), userID: new TextEncoder().encode(account.id), userName: account.email, userDisplayName: account.displayName, attestationType: 'none', excludeCredentials: credentials.map((item) => ({ id: item.id, transports: item.transports as AuthenticatorTransportFuture[] })), authenticatorSelection: { residentKey: 'required', userVerification: 'required' } }); const challenge = PasskeyChallengeSchema.parse({ id: `passkey_challenge_${randomUUID()}`, accountId: account.id, purpose: 'registration', challenge: options.challenge, status: 'pending', attempts: 0, expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(), createdAt: isoNow() }); await repository.createPasskeyChallenge(challenge); return context.json({ requestId: challenge.id, options });
+    const options = await generateRegistrationOptions({ rpName: (await repository.getInstallation()).settings.productName, rpID: webauthnRPID(), userID: new TextEncoder().encode(account.id), userName: account.email, userDisplayName: account.displayName, attestationType: 'none', excludeCredentials: credentials.map((item) => ({ id: item.id, transports: item.transports as AuthenticatorTransportFuture[] })), authenticatorSelection: { residentKey: 'required', userVerification: 'required' } }); const challenge = PasskeyChallengeSchema.parse({ id: `passkey_challenge_${randomUUID()}`, accountId: account.id, purpose: 'registration', challenge: options.challenge, status: 'pending', attempts: 0, expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(), createdAt: isoNow() }); await repository.createPasskeyChallenge(challenge); return context.json({ requestId: challenge.id, options });
   });
   app.post('/public/recipient/passkeys/registration/verify', recipientSessionMiddleware(), async (context) => {
     const recipient = currentRecipientSession(context); const parsed = z.object({ requestId: z.string().min(1), response: z.object({ id: z.string().min(1), response: z.object({ transports: z.array(z.string()).optional() }).passthrough() }).passthrough() }).parse(await context.req.json()); const challenge = await repository.getPasskeyChallenge(parsed.requestId);
@@ -486,7 +486,7 @@ export function createApp(repository: Repository): Hono {
       const account = await repository.getAccount(invitation.acceptedByAccountId);
       const agreement = await repository.getAgreement(invitation.tenantId, invitation.agreementId);
       const recentlySent = invitation.recoverySentAt && Date.now() - new Date(invitation.recoverySentAt).getTime() < 60_000;
-      if (access && account && agreement && !recentlySent) { await issueAccessChallenge(repository, access, account.email, account.displayName, agreement.title); invitation.recoverySentAt = isoNow(); await repository.saveInvitation(invitation); }
+      if (access && account && agreement && !recentlySent) { await issueAccessChallenge(repository, access, account.email, account.displayName, agreement.title, agreement.tenantId); invitation.recoverySentAt = isoNow(); await repository.saveInvitation(invitation); }
       return context.json({ accepted: false, verificationRequired: true, message: 'This invitation was already accepted. We sent a fresh, single-use return link to the invited email address.' }, 202);
     }
     if (invitation.status !== 'pending') return context.json({ error: 'invalid_invitation', message: 'This invitation is no longer active. Ask the sender for a new invitation.' }, 410);
@@ -1002,17 +1002,17 @@ async function createAndSendInvitation(repository: Repository, agreement: Agreem
   await repository.createInvitation(invitation);
   if (participant.status === 'not_invited' || participant.status === 'invited') participant.status = 'invited'; agreement.updatedAt = isoNow(); await emitAgreementEvent(repository, 'agreement.sent_for_review', agreement);
   const invitationUrl = `${config.WEB_URL}/invite?token=${encodeURIComponent(token)}`;
-  await sendInvitationEmail(repository, { email: participant.email, name: participant.name, agreementTitle: agreement.title, inviterName, invitationUrl });
+  await sendInvitationEmail(repository, { entityId: agreement.tenantId, email: participant.email, name: participant.name, agreementTitle: agreement.title, inviterName, invitationUrl });
   // The link is a signing credential for this participant, so only the email carries it.
   return publicInvitation(invitation);
 }
 
-async function issueAccessChallenge(repository: Repository, access: import('@bytecrunch/contracts-domain').AgreementAccess, email: string, name: string, agreementTitle: string) {
+async function issueAccessChallenge(repository: Repository, access: import('@bytecrunch/contracts-domain').AgreementAccess, email: string, name: string, agreementTitle: string, entityId: string) {
   const { token, tokenHash } = createInvitationToken();
   const challenge = AccessChallengeSchema.parse({ id: `challenge_${randomUUID()}`, accountId: access.accountId, agreementAccessId: access.id, tokenHash, status: 'pending', expiresAt: new Date(Date.now() + 15 * 60 * 1000).toISOString(), createdAt: isoNow(), acceptedAt: null });
   await repository.createAccessChallenge(challenge);
   const accessUrl = `${config.WEB_URL}/invite?accessToken=${encodeURIComponent(token)}`;
-  await sendAccessEmail(repository, { email, name, agreementTitle, accessUrl });
+  await sendAccessEmail(repository, { entityId, email, name, agreementTitle, accessUrl });
   return accessUrl;
 }
 

@@ -460,9 +460,9 @@ model ConfigurePluginInstallation { configuration: Record<unknown>; enabled?: bo
 model EntityMembershipRecord { id: string; accountId: string; entityId: string; roles: EntityRole[]; permissions: EntityPermission[]; status: "invited" | "active" | "suspended"; createdAt: utcDateTime; }
 model EntityMembership is EntityMembershipRecord { entity: CustomerEntity; }
 model CurrentAccount { id: string; email: string; name: string; activeEntityId: string | null; entities: EntityMembership[]; scopes: string[]; @doc("Whether this account may manage installation settings.") installationOwner: boolean; @doc("True for an installation owner until first-run setup is finished.") setupRequired: boolean; }
-model InstallationSettings { @doc("Shown wherever a company has not set its own name.") @minLength(1) @maxLength(60) productName: string; logoDataUrl: string | null; accentColor: string; }
+model InstallationSettings { @doc("Shown wherever a company has not set its own name.") @minLength(1) @maxLength(60) productName: string; @doc("Shown on the sign-in page.") logoDataUrl: string | null; @doc("Square symbol, also the browser tab icon.") iconDataUrl: string | null; accentColor: string; secondaryColor: string; supportEmail: string | null; footerText: string | null; @doc("Where users can get the source code of this version.") sourceUrl: url; }
 model PublicInstallation { ...InstallationSettings; environment: "development" | "test" | "staging" | "production"; }
-model UpdateInstallationSettings { @minLength(1) @maxLength(60) productName: string; logoDataUrl?: string | null; accentColor?: string; }
+model UpdateInstallationSettings { @minLength(1) @maxLength(60) productName: string; logoDataUrl?: string | null; iconDataUrl?: string | null; accentColor?: string; secondaryColor?: string; supportEmail?: string | null; @minLength(1) @maxLength(160) footerText?: string | null; sourceUrl?: url; }
 model EmailSettings { host: string; port: int32; security: "starttls" | "tls" | "none"; username: string; from: string; }
 model EmailSettingsView { ...EmailSettings; passwordSet: boolean; }
 model UpdateEmailSettings { ...EmailSettings; @doc("Omit to keep the saved password for the same server and user.") password?: string; }

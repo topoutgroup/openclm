@@ -8,6 +8,7 @@ import { pdflibAddPlaceholder } from '@signpdf/placeholder-pdf-lib';
 import { SignPdf } from '@signpdf/signpdf';
 import { P12Signer } from '@signpdf/signer-p12';
 import { extractSignature, SUBFILTER_ETSI_CADES_DETACHED } from '@signpdf/utils';
+import { DEFAULT_PRODUCT_NAME } from '@bytecrunch/contracts-domain';
 import { config } from './config.js';
 
 export type PdfSealResult = {
@@ -51,12 +52,12 @@ async function sealCredentials(): Promise<{ bytes: Buffer; passphrase: string; p
   throw new Error('The PDF seal is not configured for this deployment.');
 }
 
-export async function sealPdf(input: Uint8Array, sealedAt: string): Promise<PdfSealResult> {
+export async function sealPdf(input: Uint8Array, sealedAt: string, appName = DEFAULT_PRODUCT_NAME): Promise<PdfSealResult> {
   const credentials = await sealCredentials(); const document = await PDFDocument.load(input);
   pdflibAddPlaceholder({
     pdfDoc: document, reason: 'Seal the executed agreement and its transaction evidence', contactInfo: config.PDF_SEAL_CONTACT,
     name: config.PDF_SEAL_NAME, location: config.PDF_SEAL_LOCATION, signingTime: new Date(sealedAt), signatureLength: 16_384,
-    subFilter: SUBFILTER_ETSI_CADES_DETACHED, widgetRect: [0, 0, 0, 0], appName: 'ByteCrunch Contracts',
+    subFilter: SUBFILTER_ETSI_CADES_DETACHED, widgetRect: [0, 0, 0, 0], appName: /^[\x20-\x7e]+$/.test(appName) ? appName : 'Contracts',
   });
   const prepared = await document.save({ useObjectStreams: false, addDefaultPage: false, updateFieldAppearances: false });
   const bytes = await new SignPdf().sign(Buffer.from(prepared), new P12Signer(credentials.bytes, { passphrase: credentials.passphrase }), new Date(sealedAt));

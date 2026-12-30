@@ -183,6 +183,7 @@ export function registerEntityRoutes(
     await repository.createEntityMemberInvitation(invitation);
     const invitationUrl = `${config.WEB_URL}/membership?token=${encodeURIComponent(token)}`;
     await sendMemberInvitationEmail(repository, {
+      entityId: entity.id,
       email,
       inviterName: user.name,
       entityName: entity.legalName,

@@ -2,32 +2,38 @@ import { Monitor, Moon, Sun, X } from 'lucide-react';
 import { useEffect, useId, useRef, type ButtonHTMLAttributes, type HTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react';
 import type { EntityBranding } from '@bytecrunch/contracts-domain';
 import loader from '../assets/loader.svg';
-import defaultLogo from '../assets/logo.svg';
-import { useInstallation } from '../installation';
+import { stockLogo, useInstallation } from '../installation';
 import { useTheme, type ThemePreference } from '../theme';
 
 export function cx(...classes: Array<string | false | null | undefined>): string {
   return classes.filter(Boolean).join(' ');
 }
 
+/** The animated ByteCrunch mark, or a plain spinner once the installation has a brand of its own. */
 export function BusyMark() {
-  return <img className="busy-mark" src={loader} alt="" aria-hidden="true" />;
+  const installation = useInstallation();
+  const stock = installation.ready && stockLogo(installation);
+  return stock ? <img className="busy-mark" src={loader} alt="" aria-hidden="true" /> : <span className="busy-mark busy-ring" aria-hidden="true" />;
 }
 
 export function BrandIdentity({ branding, className }: { branding?: EntityBranding | null | undefined; className?: string }) {
-  const { productName } = useInstallation();
+  const installation = useInstallation();
+  const { ready, productName, logoDataUrl, iconDataUrl } = installation;
+  const ownBrand = Boolean(branding?.displayName || branding?.markDataUrl || branding?.logoDataUrl);
   const name = branding?.displayName ?? productName;
-  const squareLogo = branding?.logoDataUrl ?? defaultLogo;
+  const lockup = branding?.markDataUrl ?? (ownBrand ? null : logoDataUrl);
+  const symbol = branding?.logoDataUrl ?? iconDataUrl ?? logoDataUrl ?? stockLogo(installation);
+  if (!ready && !ownBrand) return <span className={cx('brand-identity', className)} />;
   return (
     <span className={cx('brand-identity', className)}>
-      {branding?.markDataUrl ? (
+      {lockup ? (
         <>
-          <img className="brand-lockup-image" src={branding.markDataUrl} alt={name} />
-          <img className="brand-logo-image brand-compact-image" src={squareLogo} alt="" aria-hidden="true" />
+          <img className="brand-lockup-image" src={lockup} alt={name} />
+          <img className="brand-logo-image brand-compact-image" src={symbol ?? lockup} alt="" aria-hidden="true" />
         </>
       ) : (
         <>
-          <img className="brand-logo-image" src={squareLogo} alt="" aria-hidden="true" />
+          {symbol && <img className="brand-logo-image" src={symbol} alt="" aria-hidden="true" />}
           <strong className="brand-display-name">{name}</strong>
         </>
       )}
@@ -37,8 +43,13 @@ export function BrandIdentity({ branding, className }: { branding?: EntityBrandi
 }
 
 export function PlatformCredit() {
-  const { productName } = useInstallation();
-  return <small className="platform-credit">© {new Date().getFullYear()} {productName}</small>;
+  const { ready, productName, footerText, supportEmail, sourceUrl } = useInstallation();
+  if (!ready) return null;
+  return <small className="platform-credit">
+    <span>{footerText ?? `© ${new Date().getFullYear()} ${productName}`}</span>
+    {supportEmail && <a href={`mailto:${supportEmail}`}>Support</a>}
+    <a href={sourceUrl} target="_blank" rel="noreferrer">Source code</a>
+  </small>;
 }
 
 export function Eyebrow({ color = 'default', className, ...props }: HTMLAttributes<HTMLSpanElement> & { color?: 'default' | 'orange' | 'blue' }) {

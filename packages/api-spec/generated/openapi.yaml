@@ -3936,7 +3936,12 @@ components:
       required:
         - productName
         - logoDataUrl
+        - iconDataUrl
         - accentColor
+        - secondaryColor
+        - supportEmail
+        - footerText
+        - sourceUrl
       properties:
         productName:
           type: string
@@ -3947,8 +3952,28 @@ components:
           anyOf:
             - type: string
             - type: 'null'
+          description: Shown on the sign-in page.
+        iconDataUrl:
+          anyOf:
+            - type: string
+            - type: 'null'
+          description: Square symbol, also the browser tab icon.
         accentColor:
           type: string
+        secondaryColor:
+          type: string
+        supportEmail:
+          anyOf:
+            - type: string
+            - type: 'null'
+        footerText:
+          anyOf:
+            - type: string
+            - type: 'null'
+        sourceUrl:
+          type: string
+          format: uri
+          description: Where users can get the source code of this version.
     Integration:
       type: object
       required:
@@ -4681,7 +4706,12 @@ components:
       required:
         - productName
         - logoDataUrl
+        - iconDataUrl
         - accentColor
+        - secondaryColor
+        - supportEmail
+        - footerText
+        - sourceUrl
         - environment
       properties:
         productName:
@@ -4693,8 +4723,28 @@ components:
           anyOf:
             - type: string
             - type: 'null'
+          description: Shown on the sign-in page.
+        iconDataUrl:
+          anyOf:
+            - type: string
+            - type: 'null'
+          description: Square symbol, also the browser tab icon.
         accentColor:
           type: string
+        secondaryColor:
+          type: string
+        supportEmail:
+          anyOf:
+            - type: string
+            - type: 'null'
+        footerText:
+          anyOf:
+            - type: string
+            - type: 'null'
+        sourceUrl:
+          type: string
+          format: uri
+          description: Where users can get the source code of this version.
         environment:
           type: string
           enum:
@@ -5398,8 +5448,27 @@ components:
           anyOf:
             - type: string
             - type: 'null'
+        iconDataUrl:
+          anyOf:
+            - type: string
+            - type: 'null'
         accentColor:
           type: string
+        secondaryColor:
+          type: string
+        supportEmail:
+          anyOf:
+            - type: string
+            - type: 'null'
+        footerText:
+          anyOf:
+            - type: string
+            - type: 'null'
+          minLength: 1
+          maxLength: 160
+        sourceUrl:
+          type: string
+          format: uri
     UpdateReviewDraft:
       type: object
       required:

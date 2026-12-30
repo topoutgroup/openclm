@@ -1,6 +1,6 @@
 # Bytecrunch Contracts design system
 
-The application uses the Bytecrunch brand language: square geometry, hairline structure, restrained surfaces, orange for primary action, blue for information and focus, and monospace labels for technical metadata. The design system is a code boundary, not only a visual reference.
+The application uses the Bytecrunch brand language: square geometry, hairline structure, restrained surfaces, a primary accent for action, a secondary accent for information and focus, and monospace labels for technical metadata. The design system is a code boundary, not only a visual reference.
 
 ## Layers
 
@@ -13,7 +13,7 @@ The application uses the Bytecrunch brand language: square geometry, hairline st
 | Reusable components | `apps/web/src/design-components.css` and `components/ui.tsx` | Buttons, icon buttons, dialogs, loading marks, fields, badges, cards |
 | Product composition | `apps/web/src/styles.css` | Contract-specific layouts and stateful product surfaces |
 
-Components should consume semantic tokens such as `--surface-2`, `--text-3`, and `--border-1`. Raw colors are reserved for the token definitions and the theme-independent contract-paper surface. This keeps both themes coherent without making a legal document look like dark application chrome.
+Components should consume semantic tokens such as `--surface-2`, `--text-3`, and `--border-1`. The two accents, `--bc-orange` and `--bc-blue`, keep their original names but are set at runtime by `useBrandColors`; their lighter and darker shades are derived from them. Raw colors are reserved for the token definitions and the theme-independent contract-paper surface. This keeps both themes coherent without making a legal document look like dark application chrome.
 
 The source design system specifies Geist and Geist Mono. This self-contained app keeps those names at the front of its font stacks but does not load a font CDN; it falls back to the local system stack until distributable brand font files are available.
 
@@ -25,7 +25,7 @@ Do not set classes on `document.documentElement` from page components. Use `useT
 
 ## Component rules
 
-- Use `Button` for standard actions. Its `busy` state combines disabling, `aria-busy`, consistent copy, and the Bytecrunch 4×4 loading mark.
+- Use `Button` for standard actions. Its `busy` state combines disabling, `aria-busy`, consistent copy, and the loading mark: the Bytecrunch 4×4 mark by default, a plain spinner once the installation has its own brand.
 - Use `IconButton` for icon-only actions; its required `label` supplies an accessible name and tooltip.
 - Use `Dialog` for every overlay. The current template, agreement, entity, review, signature, and reopen-review flows all share its Escape handling, initial focus, focus containment, focus restoration, backdrop dismissal, body scroll locking, and busy-state close protection.
 - Use `Input`, `Textarea`, and `Select` for new forms so labels, descriptions, errors, and ARIA relationships stay synchronized. `Card`, `Badge`, and `Eyebrow` provide the remaining common display primitives.

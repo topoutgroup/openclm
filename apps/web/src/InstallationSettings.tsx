@@ -1,11 +1,11 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { ArrowRight, Save, Trash2, UserPlus } from 'lucide-react';
-import type { InstallationAuditEvent, InstallationView } from '@bytecrunch/contracts-domain';
+import type { InstallationAuditEvent, InstallationSettings as Settings, InstallationView } from '@bytecrunch/contracts-domain';
 import { api } from './api';
 import { BusyMark, IconButton } from './components';
 import { useInstallation } from './installation';
 
-const fieldLabels: Record<string, string> = { productName: 'Product name', logoDataUrl: 'Logo', accentColor: 'Accent colour', email: 'Email server' };
+const fieldLabels: Record<string, string> = { productName: 'Product name', logoDataUrl: 'Logo', iconDataUrl: 'Square symbol', accentColor: 'Primary colour', secondaryColor: 'Secondary colour', supportEmail: 'Support email', footerText: 'Footer text', sourceUrl: 'Source code link', email: 'Email server' };
 
 function describe(event: InstallationAuditEvent): string {
   return event.changes.map((change) => event.type === 'owner.added' ? `Added ${change.after} as an owner`
@@ -15,9 +15,9 @@ function describe(event: InstallationAuditEvent): string {
 }
 
 export function InstallationSettings({ currentEmail, onOwnershipLost, onError }: { currentEmail: string; onOwnershipLost: () => void; onError: (message: string | undefined) => void }) {
-  const { setProductName } = useInstallation();
+  const { update } = useInstallation();
   const [installation, setInstallation] = useState<InstallationView>();
-  const [name, setName] = useState('');
+  const [draft, setDraft] = useState<Settings>();
   const [ownerEmail, setOwnerEmail] = useState('');
   const [busy, setBusy] = useState<string>();
 
@@ -27,11 +27,20 @@ export function InstallationSettings({ currentEmail, onOwnershipLost, onError }:
     catch (cause) { onError(cause instanceof Error ? cause.message : 'Could not update the installation.'); }
     finally { setBusy(undefined); }
   };
-  useEffect(() => { void run('load', api.installation, (value) => setName(value.settings.productName)); }, []);
+  useEffect(() => { void run('load', api.installation, (value) => setDraft(value.settings)); }, []);
 
+  const change = (values: Partial<Settings>) => setDraft((current) => current && { ...current, ...values });
   const saveSettings = (event: FormEvent) => {
     event.preventDefault();
-    void run('settings', () => api.updateInstallationSettings({ productName: name }), (value) => { setName(value.settings.productName); setProductName(value.settings.productName); });
+    if (!draft) return;
+    const settings = { ...draft, supportEmail: draft.supportEmail?.trim() || null, footerText: draft.footerText?.trim() || null };
+    void run('settings', () => api.updateInstallationSettings(settings), (value) => { setDraft(value.settings); update(value.settings); });
+  };
+  const readImage = (file: File | undefined, field: 'logoDataUrl' | 'iconDataUrl') => {
+    if (!file) return;
+    if (!['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml'].includes(file.type) || file.size > 300_000) { onError('Use a PNG, JPEG, WebP, or SVG image smaller than 300 KB.'); return; }
+    onError(undefined);
+    const reader = new FileReader(); reader.onload = () => change({ [field]: String(reader.result) }); reader.readAsDataURL(file);
   };
   const addOwner = (event: FormEvent) => { event.preventDefault(); void run('owner', () => api.addInstallationOwner(ownerEmail), () => setOwnerEmail('')); };
   const removeOwner = async (email: string) => {
@@ -55,9 +64,22 @@ export function InstallationSettings({ currentEmail, onOwnershipLost, onError }:
         <section className="member-admin-grid installation-grid">
           <form className="member-invite-card" onSubmit={saveSettings}>
             <span className="bc-eyebrow bc-text-orange">// PRODUCT</span>
-            <h2>Product name</h2>
-            <label>Name<input required maxLength={60} value={name} onChange={(event) => setName(event.target.value)} /><small>Shown on the sign-in page, in the browser tab, and wherever a company has not set its own name.</small></label>
-            <button className="button button-accent" disabled={Boolean(busy) || !name.trim() || name.trim() === installation.settings.productName}>{busy === 'settings' ? <><BusyMark /> Saving…</> : <><Save /> Save name</>}</button>
+            <h2>Product brand</h2>
+            {draft && <>
+              <label>Name<input required maxLength={60} value={draft.productName} onChange={(event) => change({ productName: event.target.value })} /><small>Shown on the sign-in page, in the browser tab, and wherever a company has not set its own name.</small></label>
+              {([['logoDataUrl', 'Logo', 'Shown on the sign-in page.'], ['iconDataUrl', 'Square symbol', 'Used as the browser tab icon and in small spaces.']] as const).map(([field, label, hint]) => <div className="installation-image" key={field}>
+                <label>{label}<input type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" onChange={(event) => { readImage(event.target.files?.[0], field); event.target.value = ''; }} /><small>{hint} PNG, JPEG, WebP or SVG, up to 300 KB.</small></label>
+                {draft[field] && <div><img src={draft[field]} alt={`${label} preview`} /><button type="button" className="button button-secondary button-small" onClick={() => change({ [field]: null })}>Remove {label.toLowerCase()}</button></div>}
+              </div>)}
+              <div className="form-split">
+                <label>Primary colour<input type="color" value={draft.accentColor} onChange={(event) => change({ accentColor: event.target.value })} /></label>
+                <label>Secondary colour<input type="color" value={draft.secondaryColor} onChange={(event) => change({ secondaryColor: event.target.value })} /></label>
+              </div>
+              <label>Support email<input type="email" maxLength={320} value={draft.supportEmail ?? ''} onChange={(event) => change({ supportEmail: event.target.value })} placeholder="help@example.com" /><small>Optional. Shown in the footer and at the end of every email.</small></label>
+              <label>Footer text<input maxLength={160} value={draft.footerText ?? ''} onChange={(event) => change({ footerText: event.target.value })} placeholder={`© ${new Date().getFullYear()} ${draft.productName}`} /><small>Optional. Replaces the copyright line.</small></label>
+              <label>Source code link<input required type="url" maxLength={500} value={draft.sourceUrl} onChange={(event) => change({ sourceUrl: event.target.value })} /><small>The licence requires offering users the source code of the version you run. Change this if you run your own modified copy.</small></label>
+              <button className="button button-accent" disabled={Boolean(busy) || !draft.productName.trim() || JSON.stringify(draft) === JSON.stringify(installation.settings)}>{busy === 'settings' ? <><BusyMark /> Saving…</> : <><Save /> Save brand</>}</button>
+            </>}
           </form>
           <div className="member-list-card">
             <div className="section-title"><div><span className="bc-eyebrow">// OWNERS</span><h2>Who can change these settings</h2></div></div>

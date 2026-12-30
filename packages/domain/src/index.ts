@@ -158,6 +158,9 @@ const BrandImageDataUrlSchema = z.string()
   .regex(/^data:image\/(?:png|jpeg|webp|svg\+xml);base64,[A-Za-z0-9+/]+=*$/, 'Use a PNG, JPEG, WebP, or SVG image.')
   .refine(safeSvgDataUrl, 'SVG brand images may only contain self-contained, inactive vector content.')
   .nullable();
+export const DEFAULT_PRIMARY_COLOR = '#ed650f';
+export const DEFAULT_SECONDARY_COLOR = '#05a9ef';
+const BrandColorSchema = z.string().regex(/^#[0-9a-fA-F]{6}$/);
 export const EntityBrandingSchema = z.object({
   displayName: z.string().min(1).max(120).nullable().default(null),
   primaryColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).default('#ed650f'),
@@ -182,16 +185,39 @@ export const CustomerEntitySchema = z.object({
 export type CustomerEntity = z.infer<typeof CustomerEntitySchema>;
 
 export const DEFAULT_PRODUCT_NAME = 'ByteCrunch Contracts';
+const SourceUrlSchema = z.string().trim().url().max(500).regex(/^https?:\/\//i, 'Use a web address that starts with https://.');
 export const InstallationSettingsSchema = z.object({
   productName: z.string().trim().min(1).max(60).default(DEFAULT_PRODUCT_NAME),
+  // The logo is the sign-in lockup; the icon is the square symbol, also used as the tab icon.
   logoDataUrl: BrandImageDataUrlSchema.default(null),
-  accentColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).default('#ed650f'),
+  iconDataUrl: BrandImageDataUrlSchema.default(null),
+  accentColor: BrandColorSchema.default(DEFAULT_PRIMARY_COLOR),
+  secondaryColor: BrandColorSchema.default(DEFAULT_SECONDARY_COLOR),
+  supportEmail: z.string().email().max(320).nullable().default(null),
+  footerText: z.string().trim().min(1).max(160).nullable().default(null),
+  // The AGPL requires offering users the source of the version they are using.
+  sourceUrl: SourceUrlSchema.default('https://github.com/topoutgroup/openclm'),
 });
 export type InstallationSettings = z.infer<typeof InstallationSettingsSchema>;
+
+/** A company's own name and colours win; anything it left at the default follows the installation. */
+export function effectiveBrand(settings: InstallationSettings, branding?: EntityBranding | null): { name: string; accentColor: string; secondaryColor: string } {
+  const own = (color: string | undefined, untouched: string) => (color && color.toLowerCase() !== untouched ? color : undefined);
+  return {
+    name: branding?.displayName ?? settings.productName,
+    accentColor: own(branding?.primaryColor, DEFAULT_PRIMARY_COLOR) ?? settings.accentColor,
+    secondaryColor: own(branding?.secondaryColor, DEFAULT_SECONDARY_COLOR) ?? settings.secondaryColor,
+  };
+}
 export const UpdateInstallationSettingsSchema = z.strictObject({
   productName: z.string().trim().min(1).max(60),
   logoDataUrl: BrandImageDataUrlSchema.optional(),
-  accentColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+  iconDataUrl: BrandImageDataUrlSchema.optional(),
+  accentColor: BrandColorSchema.optional(),
+  secondaryColor: BrandColorSchema.optional(),
+  supportEmail: z.string().trim().email().max(320).nullable().optional(),
+  footerText: z.string().trim().min(1).max(160).nullable().optional(),
+  sourceUrl: SourceUrlSchema.optional(),
 });
 const emailFields = {
   host: z.string().trim().min(1).max(255),
@@ -678,6 +704,8 @@ export const NotificationSchema = z.object({
 });
 export type Notification = z.infer<typeof NotificationSchema>;
 export const NotificationOutboxSchema = z.object({
+  // Whose brand the email carries. Older queued items have none.
+  tenantId: z.string().min(1).nullable().default(null),
   id: z.string().min(1), notificationId: z.string().min(1), recipientEmail: z.string().email(), subject: z.string().min(1), body: z.string().min(1),
   actionUrl: z.string().url(), status: z.enum(['pending', 'sending', 'delivered', 'failed', 'dead_letter']), attempts: z.number().int().nonnegative(),
   nextAttemptAt: z.string().datetime(), lastError: z.string().nullable(), createdAt: z.string().datetime(), deliveredAt: z.string().datetime().nullable(),

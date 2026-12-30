@@ -7,11 +7,11 @@
 :root {
     /* ---- Brand ---- */
     --bc-orange: #ed650f; /* "byte" — primary brand accent */
-    --bc-orange-600: #d3550a;
-    --bc-orange-300: #f59154;
+    --bc-orange-600: color-mix(in oklab, var(--bc-orange) 88%, black);
+    --bc-orange-300: color-mix(in oklab, var(--bc-orange) 68%, white);
     --bc-blue: #05a9ef; /* "crunch" — secondary brand accent */
-    --bc-blue-600: #0490cc;
-    --bc-blue-300: #5cc6f5;
+    --bc-blue-600: color-mix(in oklab, var(--bc-blue) 86%, black);
+    --bc-blue-300: color-mix(in oklab, var(--bc-blue) 68%, white);
 
     /* ---- Ink / neutral ramp (dark scale) ---- */
     --bc-ink-950: #0a0a0a; /* page background */
