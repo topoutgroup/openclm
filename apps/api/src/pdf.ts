@@ -1,8 +1,9 @@
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import fontkit from '@pdf-lib/fontkit';
-import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFString, StandardFonts, rgb, type PDFFont, type PDFPage } from 'pdf-lib';
+import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFString, StandardFonts, rgb, type PDFFont, type PDFImage, type PDFPage } from 'pdf-lib';
 import { DEFAULT_PRIMARY_COLOR, DEFAULT_PRODUCT_NAME, DOCUMENT_PRESENTATION, formatDocumentDate, type Agreement, type Participant } from '@bytecrunch/contracts-domain';
+import { logoSize, type BrandLogo } from './brand-logo.js';
 import { config } from './config.js';
 import { SIGNATURE_SLOT_HOST } from './docx.js';
 
@@ -19,7 +20,7 @@ const hex = (value: string) => rgb(Number.parseInt(value.slice(1, 3), 16) / 255,
 const COLORS = {
   paper: hex(DOCUMENT_PRESENTATION.paperBackground), ink: hex(DOCUMENT_PRESENTATION.text), muted: hex(DOCUMENT_PRESENTATION.muted),
   signature: hex(DOCUMENT_PRESENTATION.signatureInk), signed: hex(DOCUMENT_PRESENTATION.signedRule), 
-  line: rgb(0.32, 0.32, 0.32), fieldLine: rgb(0.68, 0.67, 0.64),
+  line: rgb(0.32, 0.32, 0.32), fieldLine: rgb(0.68, 0.67, 0.64), plate: hex('#0a0a0a'),
 };
 
 type Fonts = { regular: PDFFont; semibold: PDFFont; italic: PDFFont; mono: PDFFont };
@@ -58,12 +59,24 @@ function contractPage(document: PDFDocument, pageNumber: number): Cursor {
   return { page, y: PAGE.height - PAGE.top - DOCUMENT_PRESENTATION.bodyFontSizePx * CSS_TO_POINTS, pageNumber, kind: 'contract' };
 }
 
+/** Draws the logo at the top left. Returns where the name goes next to it, or null when the logo contains the name. */
+function drawLogo(document: PDFDocument, page: PDFPage): number | null {
+  const logo = brandOf(document).logo; const image = logos.get(document);
+  if (!logo || !image) return PAGE.left;
+  const { width, height } = logo.kind === 'lockup' ? logoSize(logo, 150, 26) : logoSize(logo, 22, 22);
+  const inset = logo.plateOnLight ? 5 : 0; const y = PAGE.height - 32 - height / 2;
+  if (inset) page.drawRectangle({ x: PAGE.left, y: y - inset, width: width + inset * 2, height: height + inset * 2, color: COLORS.plate });
+  page.drawImage(image, { x: PAGE.left + inset, y, width, height });
+  return logo.kind === 'lockup' ? null : PAGE.left + width + inset * 2 + 8;
+}
+
 function appendixPage(document: PDFDocument, fonts: Fonts, pageNumber: number, agreement: Agreement): Cursor {
   const page = document.addPage([PAGE.width, PAGE.height]);
-  page.drawText(brandOf(document).name.toUpperCase(), { x: PAGE.left, y: PAGE.height - 35, size: 8, font: fonts.semibold, color: hex(brandOf(document).accentColor) });
+  const nameX = drawLogo(document, page);
+  if (nameX !== null) page.drawText(brandOf(document).name.toUpperCase(), { x: nameX, y: PAGE.height - 35, size: 8, font: fonts.semibold, color: hex(brandOf(document).accentColor) });
   page.drawText(`Agreement ${agreement.id} · revision ${agreement.revision}`, { x: PAGE.left, y: 28, size: 7, font: fonts.regular, color: COLORS.muted });
   page.drawText(String(pageNumber), { x: PAGE.width - PAGE.right - 8, y: 28, size: 7, font: fonts.regular, color: COLORS.muted });
-  return { page, y: PAGE.height - PAGE.top, pageNumber, kind: 'appendix' };
+  return { page, y: PAGE.height - PAGE.top - (logos.has(document) ? 28 : 0), pageNumber, kind: 'appendix' };
 }
 
 function ensureSpace(document: PDFDocument, fonts: Fonts, cursor: Cursor, agreement: Agreement, space: number): Cursor {
@@ -141,7 +154,13 @@ function pdfSafe(brand: PdfBrand): PdfBrand {
   try { assertSupportedText(brand.name); return brand; } catch { return { ...brand, name: 'Contracts' }; }
 }
 
-export type PdfBrand = { name: string; accentColor: string };
+export type PdfBrand = { name: string; accentColor: string; logo?: BrandLogo | null };
+const logos = new WeakMap<PDFDocument, PDFImage>();
+/** A logo that cannot be embedded leaves the name in its place, for the same reason. */
+async function embedLogo(document: PDFDocument): Promise<void> {
+  const logo = brandOf(document).logo;
+  if (logo) try { logos.set(document, await document.embedPng(logo.png)); } catch { /* The name is drawn instead. */ }
+}
 const brands = new WeakMap<PDFDocument, PdfBrand>();
 const DEFAULT_BRAND: PdfBrand = { name: DEFAULT_PRODUCT_NAME, accentColor: DEFAULT_PRIMARY_COLOR };
 const brandOf = (document: PDFDocument) => brands.get(document) ?? DEFAULT_BRAND;
@@ -185,7 +204,7 @@ export async function renderAgreementPdf(agreement: Agreement, executed = false,
   cursor = drawWrapped(document, fonts, cursor, agreement, content, { size: DOCUMENT_PRESENTATION.bodyFontSizePx * CSS_TO_POINTS, leading: DOCUMENT_PRESENTATION.bodyFontSizePx * DOCUMENT_PRESENTATION.lineHeight * CSS_TO_POINTS });
   cursor.y -= DOCUMENT_PRESENTATION.paddingPx * CSS_TO_POINTS;
   cursor = await drawSignatureBlocks(document, fonts, cursor, agreement);
-  if (executed) drawCompletionRecord(document, fonts, cursor.pageNumber + 1, agreement);
+  if (executed) { await embedLogo(document); drawCompletionRecord(document, fonts, cursor.pageNumber + 1, agreement); }
   return document.save({ useObjectStreams: false, addDefaultPage: false, updateFieldAppearances: false });
 }
 
@@ -238,7 +257,7 @@ export async function renderExecutedDocumentPdf(signingPdf: Uint8Array, agreemen
   // Someone nominated after the document was frozen has no place in it, so their block goes on its own page.
   const unplaced = signers.filter((participant) => participant.signature && !slots.some((slot) => slot.participantId === participant.id));
   if (unplaced.length) await drawSignatureBlocks(document, fonts, contractPage(document, document.getPageCount() + 1), { ...agreement, participants: unplaced });
-  drawCompletionRecord(document, fonts, document.getPageCount() + 1, agreement); deterministicMetadata(document, agreement, true);
+  await embedLogo(document); drawCompletionRecord(document, fonts, document.getPageCount() + 1, agreement); deterministicMetadata(document, agreement, true);
   return document.save({ useObjectStreams: false, addDefaultPage: false, updateFieldAppearances: false });
 }
 
@@ -255,6 +274,7 @@ async function drawSignatureMark(document: PDFDocument, fonts: Fonts, page: PDFP
 
 export async function renderCompletionCertificatePdf(agreement: Agreement, executedPdfSha256: string, sealSummary: string, brand = DEFAULT_BRAND): Promise<Uint8Array> {
   const document = await PDFDocument.create(); brands.set(document, pdfSafe(brand)); const fonts = await embedFonts(document); deterministicMetadata(document, agreement, true);
+  await embedLogo(document);
   let cursor = appendixPage(document, fonts, 1, agreement);
   cursor = drawWrapped(document, fonts, cursor, agreement, 'COMPLETION CERTIFICATE', { size: 18, font: fonts.semibold, gap: 14 });
   cursor = drawWrapped(document, fonts, cursor, agreement, `This certificate is a human-readable summary of the electronic transaction evidence retained by ${brandOf(document).name}. It is not an X.509 certificate and does not by itself establish a qualified electronic signature.`, { color: COLORS.muted, gap: 12 });

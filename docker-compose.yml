@@ -34,6 +34,7 @@ services:
       KC_HEALTH_ENABLED: "true"
     volumes:
       - ./infra/keycloak/realm.json:/opt/keycloak/data/import/bytecrunch-realm.json:ro
+      - ./infra/keycloak/theme/openclm:/opt/keycloak/themes/openclm:ro
     ports:
       - "8080:8080"
     depends_on:

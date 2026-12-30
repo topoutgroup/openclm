@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { ArrowRight, Save, Send, Trash2, UserPlus } from 'lucide-react';
 import type { InstallationAuditEvent, InstallationSettings as Settings, InstallationView } from '@bytecrunch/contracts-domain';
+import { readBrandImage } from './brand-image';
 import { api } from './api';
 import { BusyMark, IconButton } from './components';
 import { EmailFields, emailDraft, emailUpdate, emptyEmail } from './EmailFields';
@@ -43,9 +44,8 @@ export function InstallationSettings({ currentEmail, onOwnershipLost, onError }:
   };
   const readImage = (file: File | undefined, field: 'logoDataUrl' | 'iconDataUrl') => {
     if (!file) return;
-    if (!['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml'].includes(file.type) || file.size > 300_000) { onError('Use a PNG, JPEG, WebP, or SVG image smaller than 300 KB.'); return; }
     onError(undefined);
-    const reader = new FileReader(); reader.onload = () => change({ [field]: String(reader.result) }); reader.readAsDataURL(file);
+    readBrandImage(file).then((image) => change({ [field]: image }), (cause: unknown) => onError(cause instanceof Error ? cause.message : 'This image could not be read.'));
   };
   const mailChanged = installation && JSON.stringify(mail) !== JSON.stringify(emailDraft(installation));
   const editMail = (value: typeof mail) => { setMail(value); setMailNotice(undefined); };
@@ -89,7 +89,7 @@ export function InstallationSettings({ currentEmail, onOwnershipLost, onError }:
             <h2>Product brand</h2>
             {draft && <>
               <label>Name<input required maxLength={60} value={draft.productName} onChange={(event) => change({ productName: event.target.value })} /><small>Shown on the sign-in page, in the browser tab, and wherever a company has not set its own name.</small></label>
-              {([['logoDataUrl', 'Logo', 'Shown on the sign-in page.'], ['iconDataUrl', 'Square symbol', 'Used as the browser tab icon and in small spaces.']] as const).map(([field, label, hint]) => <div className="installation-image" key={field}>
+              {([['logoDataUrl', 'Logo', 'Shown on the sign-in page, in emails and on signed PDFs.'], ['iconDataUrl', 'Square symbol', 'Used as the browser tab icon and in small spaces.']] as const).map(([field, label, hint]) => <div className="installation-image" key={field}>
                 <label>{label}<input type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" onChange={(event) => { readImage(event.target.files?.[0], field); event.target.value = ''; }} /><small>{hint} PNG, JPEG, WebP or SVG, up to 300 KB.</small></label>
                 {draft[field] && <div><img src={draft[field]} alt={`${label} preview`} /><button type="button" className="button button-secondary button-small" onClick={() => change({ [field]: null })}>Remove {label.toLowerCase()}</button></div>}
               </div>)}

@@ -2,6 +2,7 @@
   "realm": "bytecrunch",
   "enabled": true,
   "displayName": "Bytecrunch Contracts",
+  "loginTheme": "openclm",
   "registrationAllowed": false,
   "loginWithEmailAllowed": true,
   "duplicateEmailsAllowed": false,

@@ -46,7 +46,14 @@ async function installationView(repository: Repository): Promise<InstallationVie
 
 // The sign-in page needs the product name before anyone has a session.
 export function registerPublicInstallationRoute(app: Hono, repository: Repository): void {
-  app.get('/public/installation', async (context) => context.json(PublicInstallationSchema.parse({ ...(await repository.getInstallation()).settings, environment: config.NODE_ENV })));
+  app.get('/public/installation', async (context) => {
+    // The identity provider's sign-in page, on another address, shows this brand too. It is public, so any
+    // page may read it, but never with someone's session.
+    if (context.req.header('origin') !== new URL(config.WEB_URL).origin) {
+      context.header('access-control-allow-origin', '*'); context.header('access-control-allow-credentials', undefined);
+    }
+    return context.json(PublicInstallationSchema.parse({ ...(await repository.getInstallation()).settings, environment: config.NODE_ENV }));
+  });
 }
 
 export function registerInstallationRoutes(app: Hono, repository: Repository): void {

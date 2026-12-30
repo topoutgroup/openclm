@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { ArrowRight, Send, UserPlus } from 'lucide-react';
 import { DEFAULT_PRIMARY_COLOR, DEFAULT_PRODUCT_NAME, DEFAULT_SECONDARY_COLOR, effectiveBrand, type EntityRole, type InstallationView } from '@bytecrunch/contracts-domain';
+import { readBrandImage } from './brand-image';
 import { api, type User } from './api';
 import { BusyMark } from './components';
 import { EmailFields, emailDraft, emailUpdate, emptyEmail } from './EmailFields';
@@ -82,8 +83,8 @@ export function SetupWizard({ user, onDone, onSkip }: { user: User; onDone: (ent
 
   const readImage = (file: File | undefined, field: 'logoDataUrl' | 'markDataUrl') => {
     if (!file) return;
-    if (!['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml'].includes(file.type) || file.size > 300_000) { setError('Use a PNG, JPEG, WebP, or SVG image smaller than 300 KB.'); return; }
-    const reader = new FileReader(); reader.onload = () => setBrand((value) => ({ ...value, [field]: String(reader.result) })); reader.readAsDataURL(file);
+    setError(undefined);
+    readBrandImage(file).then((image) => setBrand((value) => ({ ...value, [field]: image })), (cause: unknown) => setError(cause instanceof Error ? cause.message : 'This image could not be read.'));
   };
   const saveBrand = (event: FormEvent) => {
     event.preventDefault();

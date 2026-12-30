@@ -97,9 +97,13 @@ Owner access requires a verified email from the deployment's own identity provid
 
 ## Product brand
 
-Under **Installation**, an owner sets the product name, logo, square symbol (also the browser tab icon), two colours, support email, footer text and source code link. They apply to sign-in, the recipient inbox, onboarding, passkey prompts and emails that belong to no company. A company's own name and colours still win inside its workspace, on the agreements and invitations it sends, and on its completion certificates. Emails and PDFs use names and colours, not logos.
+Under **Installation**, an owner sets the product name, logo, square symbol (also the browser tab icon), two colours, support email, footer text and source code link. They apply to sign-in, the recipient inbox, onboarding, passkey prompts and emails that belong to no company. A company's own name and colours still win inside its workspace, on the agreements and invitations it sends, and on its completion certificates.
 
-These values are readable without signing in, because the sign-in page needs them. The source code link stays visible because the AGPL requires offering users the source of the version you run; change it if you run a modified copy. The bundled Keycloak sign-in page takes its name from `displayName` in `infra/keycloak/realm.json`.
+These values are readable without signing in, because the sign-in page needs them. The source code link stays visible because the AGPL requires offering users the source of the version you run; change it if you run a modified copy.
+
+**Emails and PDFs** carry the logo too: the wide logo if there is one, otherwise the square symbol next to the name. A company with any branding of its own never gets the installation's logo. In a signed PDF the logo is on the completion record and the certificate, not on the contract pages, which stay exactly as they were signed. Logos are converted to PNG on the server, and one that would vanish against the background gets a contrasting panel. One upload is enough: SVG stays SVG on screen. An SVG with live text depends on fonts that the server and other visitors may not have, so the browser turns it into a large PNG when it is picked. One saved through the API with live text shows the name instead in emails and PDFs.
+
+**The bundled Keycloak sign-in pages** use the theme in `infra/keycloak/theme/openclm`, which reads the brand from `API_URL` in the visitor's browser, so a change shows without a restart. If the API does not answer, they show the last known brand or the realm's `displayName`. `infra/keycloak/enable-mcp.mjs` switches the theme on for an existing realm, unless an administrator already chose another one. If you run your own Keycloak, copy the theme to its `themes` folder and set `API_URL` for it. The name in Keycloak's own emails and authenticator apps still comes from the realm's `displayName`.
 
 New signed PDFs and certificates show each signer's email address. Documents that are already sealed are not changed.
 

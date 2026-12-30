@@ -6,6 +6,7 @@ import {
   type AgreementArtifact,
 } from "@bytecrunch/contracts-domain";
 import type { Repository } from "./repository.js";
+import { brandLogo } from './brand-logo.js';
 import { artifactStorage } from "./artifact-storage.js";
 import { signingSettings } from "./installation.js";
 import { config } from "./config.js";
@@ -18,7 +19,7 @@ import { runExecutedAgreementExports } from './integration-plugins.js';
 /** The company that owns an agreement brands its PDFs. */
 export async function agreementBrand(repository: Repository, agreement: Agreement) {
   const [{ settings }, entity] = await Promise.all([repository.getInstallation(), repository.getCustomerEntity(agreement.tenantId)]);
-  return effectiveBrand(settings, entity?.branding);
+  return { ...effectiveBrand(settings, entity?.branding), logo: await brandLogo(settings, entity?.branding) };
 }
 
 const now = () => new Date().toISOString();
