@@ -70,7 +70,7 @@ A contract signed on another platform is an `ExternalContract`, not an agreement
 
 Expiry and renewal dates (`keyDates` on agreements) are private to the sender, are not part of the content hash.
 
-An hourly worker (`apps/api/src/date-reminders.ts`) queues a notification and an email before a signed contract expires or renews. Each company chooses the lead times and which roles get them (`dateReminders` on the company, 60, 30 and 7 days by default). The id of a reminder is derived from the contract, date, lead time and recipient, so restarts and several API instances never send one twice. Days are counted in UTC.
+An hourly check (`apps/api/src/date-reminders.ts`, run from the list in `hourly-checks.ts`) queues a notification and an email before a signed contract expires or renews. Each company chooses the lead times and which roles get them (`dateReminders` on the company, 60, 30 and 7 days by default). The id of a reminder is derived from the contract, date, lead time and recipient, so restarts and several API instances never send one twice. Days are counted in UTC.
 
 ## Signing boundary
 

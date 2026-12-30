@@ -4,7 +4,6 @@ import { config } from './config.js';
 import type { DatedContract, Repository } from './repository.js';
 
 const DAY_MS = 86_400_000;
-const HOUR_MS = 3_600_000;
 const addDays = (day: string, days: number) => new Date(Date.parse(day) + days * DAY_MS).toISOString().slice(0, 10);
 const longDate = (day: string) => new Date(day).toLocaleDateString('en-US', { timeZone: 'UTC', year: 'numeric', month: 'long', day: 'numeric' });
 
@@ -61,9 +60,4 @@ export async function queueDateReminders(repository: Repository, today = new Dat
     } catch (error) { console.error(`Date reminders failed for ${entity.id}`, error); }
   }
   return queued;
-}
-
-export function startDateReminderWorker(repository: Repository): () => void {
-  const run = () => void queueDateReminders(repository).catch((error) => console.error('Date reminders failed', error)); run();
-  const timer = setInterval(run, HOUR_MS); timer.unref(); return () => clearInterval(timer);
 }
