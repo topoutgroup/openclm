@@ -48,9 +48,11 @@ Templates, agreements, sender details, members, and policies follow the active e
 1. An administrator opens **People**, enters the recipient's email, and selects one or more role bundles.
 2. The server invalidates an older pending invitation for the same entity and email, stores only a token hash, and sends a seven-day link.
 3. Opening the link previews the customer entity, masked recipient address, roles, and expiry without consuming it.
-4. The recipient authenticates through the configured OIDC provider. The callback requires a verified email claim and returns to the invitation.
+4. The recipient signs in through the configured OIDC provider. The callback requires a verified email claim and returns to the invitation. With the bundled Keycloak, someone without an account chooses **Create your account** first (see below).
 5. Explicit acceptance requires an exact match with the verified invited email, creates or reactivates only that entity membership, and consumes the invitation.
 6. Administrators may edit role bundles or suspend entity access. The server prevents removal or suspension of the final active administrator.
+
+**Accounts for invited people.** Open registration stays off in the bundled Keycloak. The API has no rights there either: it only lists who asked for an account, at `GET /internal/sign-in-server/accounts`, and the `keycloak-mcp` service, which has those rights, reads that list every five seconds. It creates the user without a password and with an unverified email, and Keycloak emails a link to choose a password. Opening that link is what verifies the address, because the administrator who sent the invitation may know the invitation link too. Someone who already has a password or a linked identity is sent nothing and signs in as usual, and the page does not reveal which of the two applies. This needs a working email server and `OPENCLM_API_URL` on that service. With another identity provider, create the account there.
 
 An entity invitation grants application access only. It does not prove that the member has legal authority to bind the entity; signing capacity and intent are captured separately per agreement.
 
@@ -85,7 +87,23 @@ This direct federation avoids a user-visible account-linking ceremony when the s
 
 ## Roles and permissions
 
-Initial role bundles are administrator, template manager, contract manager, signatory, and viewer. Runtime permissions are explicit: entity/member management, template read/write, agreement read/write, and agreement signing. Entity-scoped route families enforce these membership permissions, and administrators can invite members and assign multiple bundles. A staff signature additionally requires the requested participant to be the agreement creator and to be linked to the authenticated account; entity-level signing permission cannot be used to sign as another participant. Custom roles, invitation revoke/resend controls, recent-authentication policy, and broader resource-level authorization coverage remain future milestones.
+Initial role bundles are administrator, template manager, contract manager, signatory, and viewer. Runtime permissions are explicit: entity/member management, template read/write, agreement read/write, and agreement signing. Entity-scoped route families enforce these membership permissions, and administrators can invite members and assign multiple bundles. A staff signature additionally requires the signer to be one of the people chosen to sign the agreement for the company, linked to the authenticated account; entity-level signing permission cannot be used to sign as another participant. Custom roles, invitation revoke/resend controls, recent-authentication policy, and broader resource-level authorization coverage remain future milestones.
+
+## Contracts inside the company
+
+These rules apply to the company that owns a contract. The counterparty sees none of it. Contracts signed elsewhere follow the same owner and access rules.
+
+- **Owner.** Whoever creates a contract looks after it and gets its notifications. The owner or an administrator can hand it to a colleague who can edit contracts. If the owner leaves the company, administrators get the notifications.
+- **Who signs.** Anyone who can edit the contract can choose one or more colleagues with signing permission, until the first signature. After that, the contract has to be reopened for changes. All of them must sign.
+- **Access.** Every member with `agreements.read` sees a contract unless the owner or an administrator limits it. A limited contract is open to its owner, its signers, the people asked to approve it, the people listed and administrators. For everyone else the API answers 404, as if it did not exist. Reading a contract does not allow editing it; that still needs `agreements.write`.
+- **Approval.** Anyone who can edit a contract can ask up to 20 colleagues to approve it. Everyone asked must approve before the company can send the contract for signature or sign it. An approval covers one exact text: any later edit cancels it. Nobody can approve a request they made, and an answer is final. The requester, the owner or an administrator can withdraw a request.
+- **Company rules.** Under **Settings, Contract rules**, administrators can require approval by someone on a list for every contract, and make new contracts limited by default. Both are off to begin with, and changing them does not change who sees existing contracts.
+
+The counterparty can still open signing and sign before the company has approved. The company's own signature waits for the approval.
+
+### Two people saving at once
+
+Every agreement has a `version` that goes up with each save. A save based on an older version is refused with 409 (`agreement_changed`), so nobody overwrites a colleague's change without seeing it. Text and field edits also send the copy they started from: changes in different places are combined, and only overlapping ones are refused. API clients can send `If-Match: "<version>"` on any `/v1/agreements/{id}` request to act only on the version they read. Without it, single requests work as before.
 
 ## Installation owners
 
@@ -103,7 +121,11 @@ These values are readable without signing in, because the sign-in page needs the
 
 **Emails and PDFs** carry the logo too: the wide logo if there is one, otherwise the square symbol next to the name. A company with any branding of its own never gets the installation's logo. In a signed PDF the logo is on the completion record and the certificate, not on the contract pages, which stay exactly as they were signed. Logos are converted to PNG on the server, and one that would vanish against the background gets a contrasting panel. One upload is enough: SVG stays SVG on screen. An SVG with live text depends on fonts that the server and other visitors may not have, so the browser turns it into a large PNG when it is picked. One saved through the API with live text shows the name instead in emails and PDFs.
 
-**The bundled Keycloak sign-in pages** use the theme in `infra/keycloak/theme/openclm`, which reads the brand from `API_URL` in the visitor's browser, so a change shows without a restart. If the API does not answer, they show the last known brand or the realm's `displayName`. `infra/keycloak/enable-mcp.mjs` switches the theme on for an existing realm, unless an administrator already chose another one. If you run your own Keycloak, copy the theme to its `themes` folder and set `API_URL` for it. The name in Keycloak's own emails and authenticator apps still comes from the realm's `displayName`.
+**The bundled Keycloak sign-in pages** use the theme in `infra/keycloak/theme/openclm`, which reads the brand from `API_URL` in the visitor's browser, so a change shows without a restart. If the API does not answer, they show the last known brand or the realm's `displayName`. `infra/keycloak/enable-mcp.mjs` switches the theme on for an existing realm, unless an administrator already chose another one. If you run your own Keycloak, copy the theme to its `themes` folder and set `API_URL` for it.
+
+**The bundled Keycloak's own emails**, such as password resets, and the name in authenticator apps and passkey prompts, follow the same settings. With `OPENCLM_API_URL` set, `enable-mcp.mjs` keeps running and copies the product name, logo, colour, support email and email server from the app to the realm, usually within 30 seconds of a change. Keycloak needs its own copy of the email password and stores it in its database without encrypting it, unlike the app. A name, email theme or email server that an administrator set by hand in Keycloak is left alone; clear it there to follow the app again. The logo in these emails is a linked image, because Keycloak cannot attach one, so some mail programs show the name until images are allowed. Authenticator entries that people already have keep their old name.
+
+The script reads these settings from `/internal/sign-in-server`, which needs the OIDC client secret and refuses requests that came through a proxy.
 
 New signed PDFs and certificates show each signer's email address. Documents that are already sealed are not changed.
 

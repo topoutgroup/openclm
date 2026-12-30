@@ -43,6 +43,8 @@ global account -> customer-entity membership -> TypeSpec API -> Zod validation -
 - A template key is stable inside one customer entity. Publishing an edit creates the next immutable version for that entity; it does not alter another entity's library or any agreement that already snapshots a template version. Agreement creation resolves the latest version of the selected key.
 - Role-to-permission bundles are domain policy and live in `packages/domain`; API authorization and membership creation consume the same policy rather than maintaining parallel permission lists.
 - Reopening a signing revision requires an explicit destructive confirmation from an unsigned reviewer. A participant who has already approved and signed cannot initiate reopening. Every attached signature is removed from the active document but retained in `invalidatedSignatures` with its original content hash, actor, time, and invalidation reason before a new review turn begins.
+- The sender can cancel any agreement that is not fully signed (`/void`), or take a sent one back to correct it (`/reopen`). An outside signatory who has not signed can decline. Signatures given so far move to `invalidatedSignatures` and stay as evidence, and `closure` records who ended the agreement and why, visible to both sides. A review is taken back only while the other side has no unsent work, because that work is private. `apps/api/src/agreement-lifecycle.ts` holds these rules.
+- PDF text is drawn with Source Serif, then Noto Sans for scripts it lacks (`apps/api/src/pdf-text.ts`). A character that no bundled font can draw, such as an emoji, is refused before a signature is recorded, so an accepted signature can always be printed. Arabic, Hebrew, Devanagari and Thai are drawn as outlines, so that text cannot be selected in the PDF.
 
 ## Authentication
 
@@ -62,13 +64,26 @@ Fields such as `{{counterparty.legal_name}}` are typed as ordinary text, in the 
 
 A template can have its own fields, written `{{custom.proposal_due_date}}`. They need no separate definition: the names come from the document text, the app asks for each value when an agreement is created, and the API refuses names the document does not have. Values live in `fields` on the agreement and may contain line breaks. They can be changed in a draft or during the sender's review turn, where changes wait in `fieldsDraft` like document edits. An empty field prints as a blank line, never as raw field text. Text templates support custom fields too, but fill them once, at creation, because the text is edited directly afterwards. Before a document goes out, the web app lists empty custom fields and leftover `____` lines, other than signature lines, and lets the sender continue; the API does not enforce this.
 
-The content hash of a Word agreement covers the file's digest and the filled text. The sender's edits stay in `documentDraft` until they send the review. Counterparties comment on the document but do not edit it: text redlines are tied to character positions, which a Word file does not have.
+The content hash of a Word agreement covers the file's digest and the filled text. The sender's direct edits stay in `documentDraft` until they send the review.
+
+Redlines in a Word agreement are ordinary `suggestions`: their anchors are positions in `content`, the filled text, and `docx-redlines.ts` maps those positions onto the runs of the file. The stored .docx never contains tracked changes. `GET …/redlines` hands out a filled copy in which every open suggestion is a Word tracked change, without author properties, comments or other private parts. A party edits that copy in the browser (SuperDoc's suggesting mode) or in Word and sends it back with `PUT …/redlines`. The API does not store the upload and does not trust its tracked changes: it reads the upload with all changes accepted, compares the wording with the agreement line by line, and replaces that party's unsent suggestions with the differences, so an edit made with tracking turned off is found too. Only wording is compared. Changes to formatting or pictures are dropped, which the editor says. An edit on top of the other side's open redline becomes a counterproposal, and a field value is always replaced as a whole.
+
+Accepting a suggestion writes it into the .docx with the formatting around it, raises the revision and moves the other open anchors along. `values` on the document records the field values that `content` was filled with, so anchors also survive a changed detail. The preview shows open suggestions as struck and underlined text. Signing needs every suggestion closed, so the frozen PDF never contains any. Direct edits and redlines exclude each other: one is refused while the other is open.
 
 ## Contracts signed elsewhere
 
 A contract signed on another platform is an `ExternalContract`, not an agreement. It has its own tables and routes (`/v1/external-contracts`), so it can never satisfy an `agreement_executed` condition, receive the platform seal or a certificate, or appear in public verification. The app checks only that an uploaded file is a PDF of at most 15 MB. The PDF uses the same artifact storage as executed agreements. Reading needs `agreements.read`, adding and editing need `agreements.write`, and deleting needs `entity.manage`.
 
-Expiry and renewal dates (`keyDates` on agreements) are private to the sender, are not part of the content hash, and trigger no notifications.
+Expiry and renewal dates (`keyDates` on agreements) are private to the sender, are not part of the content hash.
+
+An hourly check (`apps/api/src/date-reminders.ts`, run from the list in `hourly-checks.ts`) queues a notification and an email before a signed contract expires or renews. Each company chooses the lead times and which roles get them (`dateReminders` on the company, 60, 30 and 7 days by default). The id of a reminder is derived from the contract, date, lead time and recipient, so restarts and several API instances never send one twice. Days are counted in UTC.
+
+The same hourly list runs `signer-reminders.ts`, which reminds people who still have to sign (`signerReminders` on the company, 3, 7 and 14 days after signatures were requested by default). Someone who has not opened their invitation gets a new link, which replaces the old one; anyone else gets a notification and an email that leads to their inbox. Nothing is sent more than seven days after the last step, to people who were never invited, or to people who sign inside a connected app.
+
+## Outgoing email
+
+Notification emails wait in `notification_outbox`. Emails that carry a link or code (invitations, access links, sign-in codes, security notices) go through `email_outbox` (`apps/api/src/email-queue.ts`). The first attempt is made at once, and later ones follow after 10 seconds, then at doubling intervals of up to an hour, until the link or code expires or two days have passed. The contents are encrypted with `PLUGIN_ENCRYPTION_KEY` and removed once the email is sent or given up. An email is dropped if its link was replaced meanwhile, and not retried if the server refuses the address. The status of the latest email is shown next to each invitation.
+Bulk export and deletion (`/v1/contracts/*`) cover both kinds. The rules for what can be deleted, and what stays on record, are in [artifact storage](artifact-storage.md#exporting-and-deleting-contracts).
 
 ## Signing boundary
 

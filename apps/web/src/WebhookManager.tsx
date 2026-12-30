@@ -14,6 +14,8 @@ const events: Array<[EventName, string]> = [
   ['agreement.partially_signed', 'Signed by one party'],
   ['agreement.executed', 'Fully signed'],
   ['agreement.signature_invalidated', 'Reopened after signing started'],
+  ['agreement.voided', 'Cancelled by your company'],
+  ['agreement.declined', 'Declined by the other side'],
 ];
 const eventLabel = (type: string) => type === 'webhook.test' ? 'Test event' : events.find(([name]) => name === type)?.[1] ?? type;
 const statusLabels: Record<WebhookDelivery['status'], string> = { pending: 'Waiting to send', sending: 'Sending', delivered: 'Delivered', failed: 'Failed, will retry', dead_letter: 'Not delivered' };

@@ -110,6 +110,30 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/ExchangeInvitation'
+  /public/entity-member-invitations/account:
+    post:
+      operationId: ExternalParticipantOperations_requestMemberAccount
+      description: Emails the invited address a link to choose a password, if it has no account yet.
+      parameters: []
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '202':
+          description: The request has been accepted for processing, but processing has not yet completed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemberAccountRequested'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExchangeInvitation'
   /public/entity-member-invitations/preview:
     get:
       operationId: ExternalParticipantOperations_previewEntityMemberInvitation
@@ -512,6 +536,26 @@ paths:
                 anyOf:
                   - $ref: '#/components/schemas/ExternalView'
                   - $ref: '#/components/schemas/ErrorResponse'
+  /public/session/decline:
+    post:
+      operationId: ExternalParticipantOperations_decline
+      description: Turns the agreement down for this side. This cannot be undone.
+      parameters: []
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/ExternalView'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CloseAgreement'
   /public/session/finalize:
     post:
       operationId: ExternalParticipantOperations_finalizeSession
@@ -583,6 +627,45 @@ paths:
             '*/*':
               schema:
                 contentMediaType: '*/*'
+  /public/session/redlines:
+    get:
+      operationId: ExternalParticipantOperations_sessionRedlines
+      description: The filled Word file with every open suggestion as a tracked change.
+      parameters: []
+      responses:
+        '200':
+          description: The request has succeeded.
+          headers:
+            content-disposition:
+              required: true
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+            '*/*':
+              schema:
+                contentMediaType: '*/*'
+    put:
+      operationId: ExternalParticipantOperations_saveSessionRedlines
+      description: Compares an edited copy of the Word file with the agreement. The differences in wording replace your own unsent suggestions; a colleague's stay, and the answer is 409 if the copy changes the same words. The file is not stored.
+      parameters: []
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/ExternalView'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UploadWordDocument'
   /public/session/reopen-review:
     post:
       operationId: ExternalParticipantOperations_reopenReview
@@ -668,6 +751,8 @@ paths:
                   $ref: '#/components/schemas/SignatureInput'
                 passkey:
                   $ref: '#/components/schemas/VerifyPasskey'
+                contentSha256:
+                  type: string
               required:
                 - intentConfirmed
   /public/session/sign/passkey:
@@ -903,6 +988,129 @@ paths:
                 anyOf:
                   - $ref: '#/components/schemas/Agreement'
                   - $ref: '#/components/schemas/ErrorResponse'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+  /v1/agreements/{agreementId}/access:
+    put:
+      operationId: AgreementOperations_changeAccess
+      description: Owner and administrators only.
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+        - name: agreementId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/Agreement'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ContractAccess'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+  /v1/agreements/{agreementId}/approval:
+    post:
+      operationId: AgreementOperations_requestApproval
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+        - name: agreementId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/Agreement'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RequestApproval'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+    delete:
+      operationId: AgreementOperations_withdrawApproval
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+        - name: agreementId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/Agreement'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+  /v1/agreements/{agreementId}/approval/decision:
+    post:
+      operationId: AgreementOperations_decideApproval
+      description: Only for the people who were asked. The answer is final for this request.
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+        - name: agreementId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/Agreement'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DecideApproval'
       security:
         - ContractsOAuth2:
             - agreements:read
@@ -1189,7 +1397,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/UploadWordDocument'
+              $ref: '#/components/schemas/SaveAgreementDocument'
       security:
         - ContractsOAuth2:
             - agreements:read
@@ -1340,6 +1548,39 @@ paths:
             - templates:read
             - templates:write
             - webhooks:manage
+  /v1/agreements/{agreementId}/owner:
+    put:
+      operationId: AgreementOperations_changeOwner
+      description: Hands the agreement to a colleague. Owner and administrators only.
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+        - name: agreementId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/Agreement'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChangeOwner'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
   /v1/agreements/{agreementId}/participants/{participantId}/invite:
     post:
       operationId: AgreementOperations_invite
@@ -1451,6 +1692,103 @@ paths:
             '*/*':
               schema:
                 contentMediaType: '*/*'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+  /v1/agreements/{agreementId}/redlines:
+    get:
+      operationId: AgreementOperations_redlines
+      description: The filled Word file with every open suggestion as a tracked change.
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+        - name: agreementId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The request has succeeded.
+          headers:
+            content-disposition:
+              required: true
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+            '*/*':
+              schema:
+                contentMediaType: '*/*'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+    put:
+      operationId: AgreementOperations_saveRedlines
+      description: Compares an edited copy of the Word file with the agreement. The differences in wording replace your own unsent suggestions; a colleague's stay, and the answer is 409 if the copy changes the same words. The file is not stored.
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+        - name: agreementId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/Agreement'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UploadWordDocument'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+  /v1/agreements/{agreementId}/reopen:
+    post:
+      operationId: AgreementOperations_reopenAgreement
+      description: Takes a sent agreement back to correct it. Signatures already given stop counting.
+      parameters:
+        - name: agreementId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/Agreement'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReopenReview'
       security:
         - ContractsOAuth2:
             - agreements:read
@@ -1626,6 +1964,39 @@ paths:
             - templates:read
             - templates:write
             - webhooks:manage
+  /v1/agreements/{agreementId}/signers:
+    put:
+      operationId: AgreementOperations_changeSigners
+      description: Chooses who signs for the company. Refused once anyone has signed.
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+        - name: agreementId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/Agreement'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChangeSigners'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
   /v1/agreements/{agreementId}/suggestions:
     post:
       operationId: AgreementOperations_suggest
@@ -1787,6 +2158,179 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/ResolveSuggestion'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+  /v1/agreements/{agreementId}/void:
+    post:
+      operationId: AgreementOperations_voidAgreement
+      description: Cancels an agreement that is not fully signed. Signatures already given stop counting. This cannot be undone.
+      parameters:
+        - name: agreementId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/Agreement'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CloseAgreement'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+  /v1/colleagues:
+    get:
+      operationId: ColleagueOperations_list
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - type: array
+                    items:
+                      $ref: '#/components/schemas/Colleague'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+  /v1/contracts/delete:
+    post:
+      operationId: ContractOperations_delete
+      description: Deletes for good every contract that may be deleted. The answer covers each one. Administrators only.
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - type: array
+                    items:
+                      $ref: '#/components/schemas/ContractDeletionResult'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeleteContracts'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+  /v1/contracts/delete/check:
+    post:
+      operationId: ContractOperations_checkDeletion
+      description: Says which contracts could be deleted, and changes nothing. Administrators only.
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - type: array
+                    items:
+                      $ref: '#/components/schemas/ContractDeletionResult'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SelectedContracts'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+  /v1/contracts/deletions:
+    get:
+      operationId: ContractOperations_deletions
+      description: The 200 most recent deletions. Administrators only.
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - type: array
+                    items:
+                      $ref: '#/components/schemas/ContractDeletion'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+  /v1/contracts/export:
+    post:
+      operationId: ContractOperations_export
+      description: A ZIP with a folder for each contract and a contracts.csv that lists them all.
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+      responses:
+        '200':
+          description: The request has succeeded.
+          headers:
+            content-disposition:
+              required: true
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+            '*/*':
+              schema:
+                contentMediaType: '*/*'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SelectedContracts'
       security:
         - ContractsOAuth2:
             - agreements:read
@@ -2024,6 +2568,60 @@ paths:
             - templates:read
             - templates:write
             - webhooks:manage
+  /v1/entity/contract-rules:
+    put:
+      operationId: EntityContractRulesOperations_update
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/CustomerEntity'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ContractRules'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+  /v1/entity/date-reminders:
+    put:
+      operationId: EntityDateReminderOperations_update
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/CustomerEntity'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DateReminders'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
   /v1/entity/positions:
     get:
       operationId: EntityPositionOperations_get
@@ -2064,6 +2662,33 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/UpdateCompanyPositions'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+  /v1/entity/signer-reminders:
+    put:
+      operationId: EntitySignerReminderOperations_update
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/CustomerEntity'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SignerReminders'
       security:
         - ContractsOAuth2:
             - agreements:read
@@ -2241,6 +2866,39 @@ paths:
             - templates:read
             - templates:write
             - webhooks:manage
+  /v1/external-contracts/{contractId}/access:
+    put:
+      operationId: ExternalContractOperations_changeAccess
+      description: Owner and administrators only.
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+        - name: contractId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/ExternalContract'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ContractAccess'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
   /v1/external-contracts/{contractId}/file:
     get:
       operationId: ExternalContractOperations_file
@@ -2266,6 +2924,39 @@ paths:
             '*/*':
               schema:
                 contentMediaType: '*/*'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+  /v1/external-contracts/{contractId}/owner:
+    put:
+      operationId: ExternalContractOperations_changeOwner
+      description: Owner and administrators only.
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+        - name: contractId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/ExternalContract'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChangeOwner'
       security:
         - ContractsOAuth2:
             - agreements:read
@@ -3326,6 +4017,14 @@ components:
       schema:
         type: string
   schemas:
+    AccountRequestState:
+      type: string
+      enum:
+        - none
+        - working
+        - done
+        - failed
+      description: '`done` means the sign-in server handled the request. It does not say whether the address already had an account.'
     AccountSummary:
       type: object
       required:
@@ -3387,7 +4086,12 @@ components:
         - signatureNotificationsSentAt
         - invalidatedSignatures
         - signingEnvelope
+        - closure
         - verificationCode
+        - version
+        - ownerAccountId
+        - access
+        - approvals
       properties:
         id:
           type: string
@@ -3502,10 +4206,31 @@ components:
           anyOf:
             - $ref: '#/components/schemas/SigningEnvelope'
             - type: 'null'
+        closure:
+          anyOf:
+            - $ref: '#/components/schemas/AgreementClosure'
+            - type: 'null'
         verificationCode:
           anyOf:
             - type: string
             - type: 'null'
+        version:
+          type: integer
+          format: int32
+          description: Goes up with every save. Send it in `If-Match` to be told when someone else changed the agreement first.
+        ownerAccountId:
+          anyOf:
+            - type: string
+            - type: 'null'
+          description: Who in the company looks after the agreement; null means whoever created it. Always null for a counterparty.
+        access:
+          $ref: '#/components/schemas/ContractAccess'
+          description: Who in the company can open the agreement. A counterparty never sees the company's choice.
+        approvals:
+          type: array
+          items:
+            $ref: '#/components/schemas/Approval'
+          description: Internal approval requests, oldest first. Always empty for a counterparty.
     AgreementArtifact:
       type: object
       required:
@@ -3588,7 +4313,34 @@ components:
           type: string
         eventSha256:
           type: string
+        actorName:
+          type: string
+          description: Who acted, where recorded.
+        detail:
+          type: string
         createdAt:
+          type: string
+          format: date-time
+    AgreementClosure:
+      type: object
+      required:
+        - side
+        - byName
+        - reason
+        - at
+      properties:
+        side:
+          type: string
+          enum:
+            - sender
+            - counterparty
+        byName:
+          type: string
+        reason:
+          anyOf:
+            - type: string
+            - type: 'null'
+        at:
           type: string
           format: date-time
     AgreementCondition:
@@ -3616,6 +4368,7 @@ components:
         - fileName
         - sizeBytes
         - text
+        - values
       properties:
         sha256:
           type: string
@@ -3626,6 +4379,11 @@ components:
           format: int32
         text:
           type: string
+        values:
+          type: object
+          additionalProperties:
+            type: string
+          description: The field values that the agreement's `content` was filled with.
       description: The text keeps its unfilled fields.
     AgreementParty:
       type: object
@@ -3659,6 +4417,131 @@ components:
         - declined
         - voided
         - expired
+    Approval:
+      type: object
+      required:
+        - id
+        - contentSha256
+        - revision
+        - requestedBy
+        - requestedAt
+        - message
+        - approvers
+        - withdrawnAt
+      properties:
+        id:
+          type: string
+        contentSha256:
+          type: string
+        revision:
+          type: integer
+          format: int32
+        requestedBy:
+          type: object
+          properties:
+            accountId:
+              type: string
+            name:
+              type: string
+          required:
+            - accountId
+            - name
+        requestedAt:
+          type: string
+          format: date-time
+        message:
+          type: string
+        approvers:
+          type: array
+          items:
+            $ref: '#/components/schemas/Approver'
+        withdrawnAt:
+          anyOf:
+            - type: string
+              format: date-time
+            - type: 'null'
+      description: Covers one exact text. Any later edit leaves it behind.
+    ApprovalDecision:
+      type: string
+      enum:
+        - approved
+        - changes_requested
+    Approver:
+      type: object
+      required:
+        - accountId
+        - name
+        - email
+        - decision
+        - note
+        - decidedAt
+        - listed
+      properties:
+        accountId:
+          type: string
+        name:
+          type: string
+        email:
+          type: string
+        decision:
+          anyOf:
+            - $ref: '#/components/schemas/ApprovalDecision'
+            - type: 'null'
+        note:
+          type: string
+        decidedAt:
+          anyOf:
+            - type: string
+              format: date-time
+            - type: 'null'
+        listed:
+          type: boolean
+    ChangeOwner:
+      type: object
+      required:
+        - accountId
+      properties:
+        accountId:
+          type: string
+    ChangeSigners:
+      type: object
+      required:
+        - accountIds
+      properties:
+        accountIds:
+          type: array
+          items:
+            type: string
+          minItems: 1
+          maxItems: 10
+    CloseAgreement:
+      type: object
+      properties:
+        reason:
+          type: string
+    Colleague:
+      type: object
+      required:
+        - accountId
+        - name
+        - email
+        - canWrite
+        - canSign
+        - isAdministrator
+      properties:
+        accountId:
+          type: string
+        name:
+          type: string
+        email:
+          type: string
+        canWrite:
+          type: boolean
+        canSign:
+          type: boolean
+        isAdministrator:
+          type: boolean
+      description: Someone in the company who can open contracts.
     CompanyPosition:
       type: object
       required:
@@ -3786,6 +4669,124 @@ components:
         proof:
           $ref: '#/components/schemas/VerifyPasskey'
           description: An answer to the prompt from /v1/passkeys/confirm. Not needed after a two-factor sign-in.
+    ContractAccess:
+      type: object
+      required:
+        - visibility
+        - accountIds
+      properties:
+        visibility:
+          $ref: '#/components/schemas/ContractVisibility'
+        accountIds:
+          type: array
+          items:
+            type: string
+      description: With `restricted`, only the owner, the company's signers, people asked to approve, administrators and the listed accounts can open the contract.
+    ContractDeletion:
+      type: object
+      required:
+        - id
+        - tenantId
+        - kind
+        - contractId
+        - title
+        - counterparty
+        - status
+        - signedOn
+        - fileSha256
+        - deletedBy
+        - deletedAt
+      properties:
+        id:
+          type: string
+        tenantId:
+          type: string
+        kind:
+          $ref: '#/components/schemas/ContractKind'
+        contractId:
+          type: string
+        title:
+          type: string
+        counterparty:
+          anyOf:
+            - type: string
+            - type: 'null'
+        status:
+          anyOf:
+            - $ref: '#/components/schemas/AgreementStatus'
+            - type: 'null'
+        signedOn:
+          anyOf:
+            - type: string
+              format: date
+            - type: 'null'
+        fileSha256:
+          anyOf:
+            - type: string
+            - type: 'null'
+        deletedBy:
+          type: string
+        deletedAt:
+          type: string
+          format: date-time
+      description: What is kept after a contract is deleted.
+    ContractDeletionResult:
+      type: object
+      required:
+        - kind
+        - id
+        - title
+        - reason
+      properties:
+        kind:
+          $ref: '#/components/schemas/ContractKind'
+        id:
+          type: string
+        title:
+          anyOf:
+            - type: string
+            - type: 'null'
+        reason:
+          anyOf:
+            - type: string
+            - type: 'null'
+      description: '`reason` says why a contract has to stay, and is null when it can be, or was, deleted.'
+    ContractKind:
+      type: string
+      enum:
+        - agreement
+        - external
+    ContractRef:
+      type: object
+      required:
+        - kind
+        - id
+      properties:
+        kind:
+          $ref: '#/components/schemas/ContractKind'
+        id:
+          type: string
+    ContractRules:
+      type: object
+      required:
+        - approvalRequired
+        - approverAccountIds
+        - newContractVisibility
+      properties:
+        approvalRequired:
+          type: boolean
+          description: Someone on the approver list must approve the exact text before the company sends it for signature or signs it.
+        approverAccountIds:
+          type: array
+          items:
+            type: string
+        newContractVisibility:
+          $ref: '#/components/schemas/ContractVisibility'
+    ContractVisibility:
+      type: string
+      enum:
+        - company
+        - restricted
     CreateAgreement:
       type: object
       required:
@@ -4102,6 +5103,9 @@ components:
         - jurisdiction
         - branding
         - requireStrongSigning
+        - dateReminders
+        - signerReminders
+        - contractRules
         - createdAt
       properties:
         id:
@@ -4127,9 +5131,66 @@ components:
         requireStrongSigning:
           type: boolean
           description: Members must confirm with a passkey, or be signed in with two factors, to sign.
+        dateReminders:
+          $ref: '#/components/schemas/DateReminders'
+        signerReminders:
+          $ref: '#/components/schemas/SignerReminders'
+        contractRules:
+          $ref: '#/components/schemas/ContractRules'
         createdAt:
           type: string
           format: date-time
+    DateReminders:
+      type: object
+      required:
+        - daysBefore
+        - roles
+      properties:
+        daysBefore:
+          type: array
+          items:
+            type: integer
+            format: int32
+          maxItems: 6
+        roles:
+          type: array
+          items:
+            type: string
+            enum:
+              - administrator
+              - contract_manager
+          minItems: 1
+      description: Emails before a signed contract expires or renews. Leave daysBefore empty to send none.
+    DecideApproval:
+      type: object
+      required:
+        - decision
+        - contentSha256
+      properties:
+        decision:
+          $ref: '#/components/schemas/ApprovalDecision'
+        note:
+          type: string
+          maxLength: 2000
+        contentSha256:
+          type: string
+      description: '`note` is required when changes are requested. `contentSha256` is the text that was read.'
+    DeleteContracts:
+      type: object
+      required:
+        - contracts
+        - confirmation
+      properties:
+        contracts:
+          type: array
+          items:
+            $ref: '#/components/schemas/ContractRef'
+          minItems: 1
+          maxItems: 500
+        confirmation:
+          type: string
+          enum:
+            - DELETE_PERMANENTLY
     DocumentComment:
       type: object
       required:
@@ -4227,6 +5288,15 @@ components:
           type: string
         passwordSet:
           type: boolean
+    EmailStatus:
+      type: string
+      enum:
+        - sending
+        - retrying
+        - sent
+        - refused
+        - failed
+      description: What happened to the email. Failed sends are tried again until the link in them expires; `refused` means the address was turned down.
     EntityBranding:
       type: object
       required:
@@ -4334,6 +5404,8 @@ components:
             - type: string
               format: date-time
             - type: 'null'
+        emailStatus:
+          $ref: '#/components/schemas/EmailStatus'
         invitationUrl:
           type: string
           format: uri
@@ -4344,6 +5416,8 @@ components:
         - emailHint
         - roles
         - expiresAt
+        - canCreateAccount
+        - accountRequest
       properties:
         entityName:
           type: string
@@ -4356,6 +5430,11 @@ components:
         expiresAt:
           type: string
           format: date-time
+        canCreateAccount:
+          type: boolean
+          description: Whether the sign-in server can create an account for the invited person.
+        accountRequest:
+          $ref: '#/components/schemas/AccountRequestState'
     EntityMemberList:
       type: object
       required:
@@ -4544,6 +5623,8 @@ components:
         - createdAt
         - updatedBy
         - updatedAt
+        - ownerAccountId
+        - access
       properties:
         id:
           type: string
@@ -4595,6 +5676,12 @@ components:
         updatedAt:
           type: string
           format: date-time
+        ownerAccountId:
+          anyOf:
+            - type: string
+            - type: 'null'
+        access:
+          $ref: '#/components/schemas/ContractAccess'
       description: A contract signed outside this app. The app did not witness the signatures and never seals or verifies it.
     ExternalContractFile:
       type: object
@@ -5085,6 +6172,8 @@ components:
           type: string
           enum:
             - review_reopened
+            - agreement_voided
+            - agreement_declined
     Invitation:
       type: object
       required:
@@ -5137,6 +6226,8 @@ components:
             - type: string
               format: date-time
             - type: 'null'
+        emailStatus:
+          $ref: '#/components/schemas/EmailStatus'
     InviteEntityMember:
       type: object
       required:
@@ -5205,6 +6296,13 @@ components:
           anyOf:
             - $ref: '#/components/schemas/EntityDetails'
             - type: 'null'
+    MemberAccountRequested:
+      type: object
+      required:
+        - accountRequest
+      properties:
+        accountRequest:
+          $ref: '#/components/schemas/AccountRequestState'
     Mention:
       type: object
       required:
@@ -5238,6 +6336,7 @@ components:
         - title
         - body
         - agreementId
+        - externalContractId
         - threadId
         - actorName
         - readAt
@@ -5258,7 +6357,13 @@ components:
         body:
           type: string
         agreementId:
-          type: string
+          anyOf:
+            - type: string
+            - type: 'null'
+        externalContractId:
+          anyOf:
+            - type: string
+            - type: 'null'
         threadId:
           anyOf:
             - type: string
@@ -5921,6 +7026,7 @@ components:
           enum:
             - review
             - sign
+            - approve
             - waiting
             - complete
         updatedAt:
@@ -5979,6 +7085,20 @@ components:
           type: string
           enum:
             - VOID_SIGNATURES_AND_REOPEN
+    RequestApproval:
+      type: object
+      required:
+        - approverAccountIds
+      properties:
+        approverAccountIds:
+          type: array
+          items:
+            type: string
+          minItems: 1
+          maxItems: 20
+        message:
+          type: string
+          maxLength: 2000
     RequestRecipientCode:
       type: object
       required:
@@ -6033,6 +7153,30 @@ components:
             - type: string
               format: date-time
             - type: 'null'
+    SaveAgreementDocument:
+      type: object
+      required:
+        - fileName
+        - contentBase64
+      properties:
+        fileName:
+          type: string
+        contentBase64:
+          type: string
+        basedOnSha256:
+          type: string
+      description: '`basedOnSha256` is the file the edit started from. If someone saved a newer one, the answer is 409.'
+    SelectedContracts:
+      type: object
+      required:
+        - contracts
+      properties:
+        contracts:
+          type: array
+          items:
+            $ref: '#/components/schemas/ContractRef'
+          minItems: 1
+          maxItems: 500
     SendReview:
       type: object
       properties:
@@ -6052,6 +7196,9 @@ components:
             - true
         signature:
           $ref: '#/components/schemas/SignatureInput'
+        contentSha256:
+          type: string
+          description: The text that was read. If the agreement changed since then, the answer is 409.
         passkey:
           $ref: '#/components/schemas/VerifyPasskey'
           description: Needed when the company requires its members to confirm with a passkey.
@@ -6166,6 +7313,18 @@ components:
           type: string
         consentVersion:
           type: string
+    SignerReminders:
+      type: object
+      required:
+        - daysAfter
+      properties:
+        daysAfter:
+          type: array
+          items:
+            type: integer
+            format: int32
+          maxItems: 6
+      description: Days after signatures were requested on which people who have not signed get a reminder. Empty turns them off.
     SigningCapacity:
       type: string
       enum:
@@ -6396,6 +7555,11 @@ components:
           type: object
           additionalProperties:
             type: string
+        base:
+          type: object
+          additionalProperties:
+            type: string
+      description: "`base` holds the values the change started from, so a colleague's changes to other fields are kept."
     UpdateCompanyPositions:
       type: object
       required:
@@ -6524,6 +7688,10 @@ components:
           anyOf:
             - $ref: '#/components/schemas/UploadContractPdf'
             - type: 'null'
+        basedOnUpdatedAt:
+          type: string
+          format: date-time
+          description: The `updatedAt` last read. If the record changed since then, the answer is 409.
       description: Replaces every detail. Leave `file` out to keep the stored PDF, or send null to remove it.
     UpdateInstallationSettings:
       type: object
@@ -6579,6 +7747,9 @@ components:
       properties:
         content:
           type: string
+        base:
+          type: string
+      description: "`base` is the text the edit started from, so a colleague's changes elsewhere are kept. Overlapping edits answer 409."
     UpdateSigningRule:
       type: object
       required:

@@ -29,7 +29,7 @@ function liveChangeRanges(before: string, after: string): Array<{ start: number;
   const flush = () => { if (active) raw.push(active); active = undefined; };
   while (i < a.length || j < b.length) {
     if (i < a.length && j < b.length && a[i] === b[j]) { const token = b[j]!; if (active && /^\s+$/.test(token)) { active.end += token.length; offset += token.length; } else { flush(); offset += token.length; } i++; j++; }
-    else if (j < b.length && (i === a.length || table[i]![j + 1]! >= table[i + 1]![j]!)) { const token = b[j]!; active ??= { start: offset, end: offset, deletion: false }; active.end += token.length; offset += token.length; j++; }
+    else if (j < b.length && (i === a.length || table[i]![j + 1]! > table[i + 1]![j]!)) { const token = b[j]!; active ??= { start: offset, end: offset, deletion: false }; active.end += token.length; offset += token.length; j++; }
     else { active ??= { start: offset, end: offset, deletion: false }; active.deletion = true; i++; }
   }
   flush(); const clustered: typeof raw = [];
@@ -58,9 +58,9 @@ function DraftHighlightText({ original, draft, projection, activeRedlineId }: { 
 export type DraftSaveState = 'saved' | 'pending' | 'saving' | 'error';
 type EditorSnapshot = { content: string; selectionStart: number; selectionEnd: number };
 
-export function DirectContractEditor({ agreement, busy, activeRedlineId, onOpenRedline, onSave, onStateChange }: { agreement: Agreement; busy: boolean; activeRedlineId?: string | undefined; onOpenRedline?: ((id: string) => void) | undefined; onSave: (content: string) => Promise<boolean>; onStateChange?: ((state: DraftSaveState) => void) | undefined }) {
+export function DirectContractEditor({ agreement, busy, activeRedlineId, onOpenRedline, onSave, onStateChange }: { agreement: Agreement; busy: boolean; activeRedlineId?: string | undefined; onOpenRedline?: ((id: string) => void) | undefined; onSave: (content: string, base: string) => Promise<boolean>; onStateChange?: ((state: DraftSaveState) => void) | undefined }) {
   const projection = draftProjection(agreement); const hasSignatureBlocks = agreement.content.includes(SIGNATURE_BLOCKS_PLACEHOLDER); const projected = visibleDocumentContent(projection.content); const original = visibleDocumentContent(agreement.content); const [content, setContent] = useState(projected); const [saveState, setSaveState] = useState<DraftSaveState>('saved'); const [retry, setRetry] = useState(0);
-  const contentRef = useRef(projected); const projectedRef = useRef(projected); const submittedRef = useRef(projected); const onSaveRef = useRef(onSave); const retryTimer = useRef<number | undefined>(undefined);
+  const contentRef = useRef(projected); const projectedRef = useRef(projected); const submittedRef = useRef(projected); const baseRef = useRef(projected); const onSaveRef = useRef(onSave); const retryTimer = useRef<number | undefined>(undefined);
   const editorRef = useRef<HTMLTextAreaElement>(null);
   const undoStack = useRef<EditorSnapshot[]>([]); const redoStack = useRef<EditorSnapshot[]>([]); const selectionRef = useRef({ start: projected.length, end: projected.length }); const lastEdit = useRef<{ at: number; inputType: string; selectionEnd: number } | undefined>(undefined);
   const snapshot = (): EditorSnapshot => ({ content: contentRef.current, selectionStart: selectionRef.current.start, selectionEnd: selectionRef.current.end });
@@ -82,7 +82,7 @@ export function DirectContractEditor({ agreement, busy, activeRedlineId, onOpenR
     projectedRef.current = projected;
     if (contentRef.current === submittedRef.current || contentRef.current === projected) {
       const replacedLocalContent = contentRef.current !== projected;
-      contentRef.current = projected; submittedRef.current = projected; setContent(projected); setSaveState('saved');
+      contentRef.current = projected; submittedRef.current = projected; baseRef.current = projected; setContent(projected); setSaveState('saved');
       if (replacedLocalContent) { undoStack.current = []; redoStack.current = []; lastEdit.current = undefined; selectionRef.current = { start: projected.length, end: projected.length }; }
     }
   }, [projected, agreement.revision]);
@@ -95,8 +95,10 @@ export function DirectContractEditor({ agreement, busy, activeRedlineId, onOpenR
     setSaveState('pending');
     const timer = window.setTimeout(() => {
       const submitted = content; submittedRef.current = submitted; setSaveState('saving');
-      const persisted = hasSignatureBlocks ? `${submitted.trimEnd()}\n\n${SIGNATURE_BLOCKS_PLACEHOLDER}` : submitted;
-      void onSaveRef.current(persisted).then((ok) => {
+      const persisted = (text: string) => hasSignatureBlocks ? `${text.trimEnd()}\n\n${SIGNATURE_BLOCKS_PLACEHOLDER}` : text;
+      void onSaveRef.current(persisted(submitted), persisted(baseRef.current)).then((ok) => {
+        // Later typing starts from what was sent, unless the merged text is already shown.
+        if (ok && contentRef.current !== projectedRef.current) baseRef.current = submitted;
         if (ok) setSaveState(contentRef.current === submitted ? 'saved' : 'pending');
         else { setSaveState('error'); retryTimer.current = window.setTimeout(() => setRetry((value) => value + 1), 2000); }
       });
@@ -141,20 +143,22 @@ function diffWords(before: string, after: string): Array<{ value: string; kind: 
   const result: Array<{ value: string; kind: 'same' | 'removed' | 'added' }> = []; let i = 0; let j = 0;
   while (i < a.length || j < b.length) {
     if (i < a.length && j < b.length && a[i] === b[j]) { result.push({ value: a[i]!, kind: 'same' }); i++; j++; }
-    else if (j < b.length && (i === a.length || table[i]![j + 1]! >= table[i + 1]![j]!)) { result.push({ value: b[j]!, kind: 'added' }); j++; }
+    else if (j < b.length && (i === a.length || table[i]![j + 1]! > table[i + 1]![j]!)) { result.push({ value: b[j]!, kind: 'added' }); j++; }
     else { result.push({ value: a[i]!, kind: 'removed' }); i++; }
   }
   return result;
 }
 
-export function InlineDiff({ before, after }: { before: string; after: string }) {
-  return <div className="inline-diff">{diffWords(before, after).map((part, index) => part.kind === 'same' ? <span key={index}>{part.value}</span> : part.kind === 'removed' ? <del key={index}>{part.value}</del> : <ins key={index}>{part.value}</ins>)}</div>;
+export function InlineDiff({ before, after, prefix = '', suffix = '' }: { before: string; after: string; prefix?: string; suffix?: string }) {
+  // The words around the change show where it is. Cut words and other lines are left out.
+  const lead = /[^\n]*$/.exec(prefix)![0].replace(/^\S+\s/, '').trimStart(); const tail = /^[^\n]*/.exec(suffix)![0].replace(/\s\S+$/, ' ');
+  return <div className="inline-diff">{lead && <span className="diff-context">{lead}</span>}{diffWords(before, after).map((part, index) => part.kind === 'same' ? <span key={index}>{part.value}</span> : part.kind === 'removed' ? <del key={index}>{part.value}</del> : <ins key={index}>{part.value}</ins>)}{tail && <span className="diff-context">{tail}</span>}</div>;
 }
 
 export function RedlineCard({ suggestion, active, busy, canReply, canEdit, canResolve, onEdit, onRemove, onResolve, onReply, onSelect }: { suggestion: Suggestion; active?: boolean; busy: boolean; canReply: boolean; canEdit: boolean; canResolve: boolean; onEdit?: (replacementText: string, comment: string) => void; onRemove?: () => void; onResolve?: (resolution: 'accepted' | 'rejected') => void; onReply: (body: string) => void; onSelect?: () => void }) {
   const [editing, setEditing] = useState(false); const [replacementText, setReplacementText] = useState(suggestion.replacementText); const [comment, setComment] = useState(suggestion.comment);
   const cardRef = useRef<HTMLElement>(null); useEffect(() => { if (active) cardRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }, [active]);
-  return <article ref={cardRef} className={`redline-card ${suggestion.status} ${active ? 'active' : ''}`} onClick={onSelect}><header><span className="bc-eyebrow">// REDLINE</span><b>{canEdit ? 'draft' : suggestion.status}</b></header>{editing ? <form className="redline-edit" onSubmit={(event) => { event.preventDefault(); onEdit?.(replacementText, comment); setEditing(false); }}><label>Replace with<textarea required autoFocus value={replacementText} onChange={(event) => setReplacementText(event.target.value)} /></label><label>Reason or context<textarea value={comment} onChange={(event) => setComment(event.target.value)} /></label><div><button type="button" className="text-button" onClick={() => { setReplacementText(suggestion.replacementText); setComment(suggestion.comment); setEditing(false); }}>Cancel</button><button disabled={busy} className="button button-secondary button-small">Save changes</button></div></form> : <><InlineDiff before={suggestion.originalText} after={suggestion.replacementText} />{suggestion.comment && <p>{suggestion.comment}</p>}</>}<div className="thread">{suggestion.messages.map((message) => <div key={message.id}><strong>{message.authorName}</strong><p>{message.body}</p></div>)}</div>{suggestion.status === 'open' && canReply && !editing && <ReplyBox busy={busy} onReply={onReply} />}{suggestion.status === 'open' && !editing && (canEdit || canResolve) && <footer>{canEdit && <><button disabled={busy} onClick={(event) => { event.stopPropagation(); setEditing(true); }}><Pencil /> Edit</button><button disabled={busy} onClick={(event) => { event.stopPropagation(); onRemove?.(); }}><Trash2 /> Remove</button></>}{canResolve && <><button disabled={busy} onClick={(event) => { event.stopPropagation(); onResolve?.('rejected'); }}><X /> Keep original</button><button disabled={busy} onClick={(event) => { event.stopPropagation(); onResolve?.('accepted'); }}><Check /> Accept change</button></>}</footer>}</article>;
+  return <article ref={cardRef} className={`redline-card ${suggestion.status} ${active ? 'active' : ''}`} onClick={onSelect}><header><span className="bc-eyebrow">// REDLINE</span><b>{canEdit ? 'draft' : suggestion.status}</b></header>{editing ? <form className="redline-edit" onSubmit={(event) => { event.preventDefault(); onEdit?.(replacementText, comment); setEditing(false); }}><label>Replace with<textarea required autoFocus value={replacementText} onChange={(event) => setReplacementText(event.target.value)} /></label><label>Reason or context<textarea value={comment} onChange={(event) => setComment(event.target.value)} /></label><div><button type="button" className="text-button" onClick={() => { setReplacementText(suggestion.replacementText); setComment(suggestion.comment); setEditing(false); }}>Cancel</button><button disabled={busy} className="button button-secondary button-small">Save changes</button></div></form> : <><InlineDiff before={suggestion.originalText} after={suggestion.replacementText} prefix={suggestion.anchor?.prefix ?? ''} suffix={suggestion.anchor?.suffix ?? ''} />{suggestion.comment && <p>{suggestion.comment}</p>}</>}<div className="thread">{suggestion.messages.map((message) => <div key={message.id}><strong>{message.authorName}</strong><p>{message.body}</p></div>)}</div>{suggestion.status === 'open' && canReply && !editing && <ReplyBox busy={busy} onReply={onReply} />}{suggestion.status === 'open' && !editing && (canEdit || canResolve) && <footer>{canEdit && <><button disabled={busy} onClick={(event) => { event.stopPropagation(); setEditing(true); }}><Pencil /> Edit</button><button disabled={busy} onClick={(event) => { event.stopPropagation(); onRemove?.(); }}><Trash2 /> Remove</button></>}{canResolve && <><button disabled={busy} onClick={(event) => { event.stopPropagation(); onResolve?.('rejected'); }}><X /> Keep original</button><button disabled={busy} onClick={(event) => { event.stopPropagation(); onResolve?.('accepted'); }}><Check /> Accept change</button></>}</footer>}</article>;
 }
 
 function ReplyBox({ busy, onReply }: { busy: boolean; onReply: (body: string) => void }) {
@@ -168,6 +172,13 @@ export function DocumentCommentCard({ item, busy, canEdit, canResolve, onEdit, o
 
 export { BusyMark };
 
+export function isDraftSuggestion(agreement: Agreement, item: Suggestion): boolean { return item.status === 'open' && item.reviewRound === agreement.reviewRound; }
+
+/** Explains the document preview while changes are open. */
+export function RedlineLegend({ count }: { count: number }) {
+  return <>This preview shows {count} open redline{count === 1 ? '' : 's'}: <del className="legend-removed">removed</del> and <ins className="legend-added">added</ins> wording.</>;
+}
+
 /** Changes whenever the PDF of a Word agreement would look different. */
 export function documentPreviewVersion(agreement: Agreement): string {
   return JSON.stringify([
@@ -176,6 +187,7 @@ export function documentPreviewVersion(agreement: Agreement): string {
     agreement.contentSha256,
     agreement.documentDraft?.sha256,
     agreement.fieldsDraft,
+    agreement.suggestions.filter((item) => item.status === 'open').map((item) => [item.id, item.replacementText, item.anchor]),
     agreement.participants.map((item) => [item.id, item.role, item.name, item.title, item.capacity]),
   ]);
 }

@@ -90,7 +90,7 @@ describe('contracts API vertical slice', () => {
   it('claims deliveries once and lets entity administrators inspect and replay email dead letters', async () => {
     const repository = new MemoryRepository(); await repository.init(); const app = createApp(repository); const createdAt = new Date().toISOString();
     await repository.createNotification(
-      { id: 'note_delivery_test', tenantId: 'bytecrunch', recipientPersonId: 'person_delivery_test', recipientEmail: 'recipient@example.com', type: 'review.assigned', title: 'Review ready', body: 'Please review.', agreementId: 'agr_delivery_test', threadId: null, actorName: 'Admin', readAt: null, createdAt },
+      { id: 'note_delivery_test', tenantId: 'bytecrunch', recipientPersonId: 'person_delivery_test', recipientEmail: 'recipient@example.com', type: 'review.assigned', title: 'Review ready', body: 'Please review.', agreementId: 'agr_delivery_test', externalContractId: null, threadId: null, actorName: 'Admin', readAt: null, createdAt },
       { tenantId: null, id: 'out_delivery_test', notificationId: 'note_delivery_test', recipientEmail: 'recipient@example.com', subject: 'Review ready', body: 'Please review.', actionUrl: 'http://localhost:3000/invite', status: 'pending', attempts: 0, nextAttemptAt: createdAt, lastError: null, createdAt, deliveredAt: null },
     );
     const firstClaim = await repository.claimPendingOutbox(1); const secondClaim = await repository.claimPendingOutbox(1);
@@ -348,7 +348,7 @@ describe('contracts API vertical slice', () => {
     const created = await (await app.request('/v1/agreements', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: 'Account-bound NDA', templateKey: 'mutual-nda', participants: [], metadata: {}, parties: [{ role: 'counterparty', entity: {}, minimumSignatures: 1, participants: [{ email: 'bound@example.com', role: 'signatory', required: true }] }] }) })).json() as { id: string; createdByParticipantId: string };
     const stored = (await repository.getAgreement('bytecrunch', created.id))!; stored.status = 'out_for_signature'; stored.participants.find((item) => item.id === created.createdByParticipantId)!.personId = 'acct_another_user'; await repository.saveAgreement(stored);
     const response = await app.request(`/v1/agreements/${created.id}/sign`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ participantId: created.createdByParticipantId, intentConfirmed: true }) });
-    expect(response.status).toBe(409); expect(await response.json()).toMatchObject({ message: expect.stringContaining('linked to your account') });
+    expect(response.status).toBe(409); expect(await response.json()).toMatchObject({ message: expect.stringContaining('not chosen to sign') });
     expect(await repository.getAgreement('bytecrunch', created.id)).toMatchObject({ status: 'out_for_signature' });
   });
 

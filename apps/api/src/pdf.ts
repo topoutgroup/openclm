@@ -1,11 +1,9 @@
-import { readFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
-import fontkit from '@pdf-lib/fontkit';
-import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFString, StandardFonts, rgb, type PDFFont, type PDFImage, type PDFPage } from 'pdf-lib';
+import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFString, rgb, type PDFImage, type PDFPage } from 'pdf-lib';
 import { DEFAULT_PRIMARY_COLOR, DEFAULT_PRODUCT_NAME, DOCUMENT_PRESENTATION, formatDocumentDate, type Agreement, type Participant } from '@bytecrunch/contracts-domain';
 import { logoSize, type BrandLogo } from './brand-logo.js';
 import { config } from './config.js';
 import { SIGNATURE_SLOT_HOST } from './docx.js';
+import { assertPrintable, embedPdfFonts, unprintableCharacter, type PdfFonts as Fonts, type PdfTextFont } from './pdf-text.js';
 
 const CSS_TO_POINTS = 0.75;
 const PAGE = {
@@ -23,31 +21,35 @@ const COLORS = {
   line: rgb(0.32, 0.32, 0.32), fieldLine: rgb(0.68, 0.67, 0.64), plate: hex('#0a0a0a'),
 };
 
-type Fonts = { regular: PDFFont; semibold: PDFFont; italic: PDFFont; mono: PDFFont };
 type Cursor = { page: PDFPage; y: number; pageNumber: number; kind: 'contract' | 'appendix' };
-
-const require = createRequire(import.meta.url);
-const fontFiles = Promise.all([
-  readFile(require.resolve('@fontsource/source-serif-4/files/source-serif-4-latin-400-normal.woff')),
-  readFile(require.resolve('@fontsource/source-serif-4/files/source-serif-4-latin-600-normal.woff')),
-  readFile(require.resolve('@fontsource/source-serif-4/files/source-serif-4-latin-400-italic.woff')),
-]);
 
 function cleanContent(content: string): string { return content.replace(/\n*\{\{signature_blocks\}\}\s*/g, '\n').trim(); }
 
-function assertSupportedText(text: string): void {
-  const unsupported = text.match(/[^\u0000-\u024f\u2000-\u206f\u20a0-\u20cf\u2120-\u214f]/u)?.[0];
-  if (unsupported) throw new Error(`The PDF renderer cannot encode “${unsupported}”. Add the matching Source Serif 4 subset before signing this document.`);
+/** Everything a signed PDF says about the people and companies in it. */
+function printedDetails(agreement: Agreement): string {
+  return [...agreement.participants.flatMap((item) => [item.name, item.title, item.email, item.signature?.typedName]), ...agreement.parties.map((party) => party.entity.legalName)].filter(Boolean).join('\n');
 }
 
-function wrapLine(text: string, font: PDFFont, size: number, width: number): string[] {
+/** Checked before a signature is recorded, so a signed agreement can always be turned into its PDF. */
+export function assertAgreementPrintable(agreement: Agreement, typedName = ''): void {
+  assertPrintable(`${printedDetails(agreement)}\n${typedName}\n${agreement.document ? '' : cleanContent(agreement.content)}`);
+}
+
+function wrapLine(text: string, font: PdfTextFont, size: number, width: number): string[] {
   if (text.length === 0) return [''];
   const output: string[] = []; let line = '';
   for (const token of text.match(/\S+\s*/g) ?? []) {
     const candidate = line + token;
-    if (font.widthOfTextAtSize(candidate.trimEnd(), size) <= width) { line = candidate; continue; }
+    if (font.width(candidate.trimEnd(), size) <= width) { line = candidate; continue; }
     if (line) output.push(line.trimEnd());
     line = token.trimStart();
+    // Chinese and Japanese have no spaces, so a stretch wider than the page breaks between characters.
+    while (font.width(line.trimEnd(), size) > width) {
+      const characters = [...line]; let count = 1;
+      while (count < characters.length && font.width(characters.slice(0, count + 1).join(''), size) <= width) count++;
+      if (count >= characters.length) break;
+      output.push(characters.slice(0, count).join('')); line = characters.slice(count).join('');
+    }
   }
   if (line || output.length === 0) output.push(line.trimEnd());
   return output;
@@ -73,9 +75,9 @@ function drawLogo(document: PDFDocument, page: PDFPage): number | null {
 function appendixPage(document: PDFDocument, fonts: Fonts, pageNumber: number, agreement: Agreement): Cursor {
   const page = document.addPage([PAGE.width, PAGE.height]);
   const nameX = drawLogo(document, page);
-  if (nameX !== null) page.drawText(brandOf(document).name.toUpperCase(), { x: nameX, y: PAGE.height - 35, size: 8, font: fonts.semibold, color: hex(brandOf(document).accentColor) });
-  page.drawText(`Agreement ${agreement.id} · revision ${agreement.revision}`, { x: PAGE.left, y: 28, size: 7, font: fonts.regular, color: COLORS.muted });
-  page.drawText(String(pageNumber), { x: PAGE.width - PAGE.right - 8, y: 28, size: 7, font: fonts.regular, color: COLORS.muted });
+  if (nameX !== null) fonts.semibold.draw(page, brandOf(document).name.toUpperCase(), { x: nameX, y: PAGE.height - 35, size: 8, color: hex(brandOf(document).accentColor) });
+  fonts.regular.draw(page, `Agreement ${agreement.id} · revision ${agreement.revision}`, { x: PAGE.left, y: 28, size: 7, color: COLORS.muted });
+  fonts.regular.draw(page, String(pageNumber), { x: PAGE.width - PAGE.right - 8, y: 28, size: 7, color: COLORS.muted });
   return { page, y: PAGE.height - PAGE.top - (logos.has(document) ? 28 : 0), pageNumber, kind: 'appendix' };
 }
 
@@ -84,12 +86,12 @@ function ensureSpace(document: PDFDocument, fonts: Fonts, cursor: Cursor, agreem
   return cursor.kind === 'contract' ? contractPage(document, cursor.pageNumber + 1) : appendixPage(document, fonts, cursor.pageNumber + 1, agreement);
 }
 
-function drawWrapped(document: PDFDocument, fonts: Fonts, cursor: Cursor, agreement: Agreement, text: string, options: { size?: number; font?: PDFFont; color?: ReturnType<typeof rgb>; leading?: number; gap?: number } = {}): Cursor {
+function drawWrapped(document: PDFDocument, fonts: Fonts, cursor: Cursor, agreement: Agreement, text: string, options: { size?: number; font?: PdfTextFont; color?: ReturnType<typeof rgb>; leading?: number; gap?: number } = {}): Cursor {
   const size = options.size ?? 9; const font = options.font ?? fonts.regular; const leading = options.leading ?? size * 1.48;
   for (const sourceLine of text.split('\n')) {
     for (const line of wrapLine(sourceLine, font, size, PAGE.width - PAGE.left - PAGE.right)) {
       cursor = ensureSpace(document, fonts, cursor, agreement, leading);
-      if (line) cursor.page.drawText(line, { x: PAGE.left, y: cursor.y, size, font, color: options.color ?? COLORS.ink });
+      if (line) font.draw(cursor.page, line, { x: PAGE.left, y: cursor.y, size, color: options.color ?? COLORS.ink });
       cursor.y -= leading;
     }
   }
@@ -109,13 +111,13 @@ export function orderedSignatories(agreement: Agreement): Participant[] {
 function field(page: PDFPage, fonts: Fonts, x: number, y: number, width: number, label: string, value: string): void {
   const labelWidth = 64.5;
   page.drawText(label.toUpperCase(), { x, y: y + 2.25, size: 6, font: fonts.mono, color: COLORS.muted });
-  page.drawText(value, { x: x + labelWidth, y: y + 3.25, size: 8.25, font: fonts.regular, color: COLORS.ink, maxWidth: width - labelWidth });
+  fonts.regular.draw(page, value, { x: x + labelWidth, y: y + 3.25, size: 8.25, color: COLORS.ink, maxWidth: width - labelWidth });
   page.drawLine({ start: { x: x + labelWidth, y }, end: { x: x + width, y }, thickness: 0.6, color: COLORS.fieldLine });
 }
 
 async function drawSignatureBlock(document: PDFDocument, fonts: Fonts, page: PDFPage, agreement: Agreement, participant: Participant, x: number, top: number, width: number): Promise<void> {
   page.drawText('SIGNED FOR AND ON BEHALF OF', { x, y: top - 6.75, size: 6.75, font: fonts.mono, color: COLORS.muted });
-  page.drawText(participantParty(agreement, participant), { x, y: top - 22.5, size: 10.5, font: fonts.semibold, color: COLORS.ink, maxWidth: width });
+  fonts.semibold.draw(page, participantParty(agreement, participant), { x, y: top - 22.5, size: 10.5, color: COLORS.ink, maxWidth: width });
   const signatureLineY = top - 117;
   if (participant.signature?.method === 'drawn' && participant.signature.imageDataUrl) {
     try {
@@ -123,9 +125,9 @@ async function drawSignatureBlock(document: PDFDocument, fonts: Fonts, page: PDF
       if (!encoded) throw new Error('Missing drawn-signature payload.');
       const png = await document.embedPng(Buffer.from(encoded, 'base64')); const dimensions = png.scaleToFit(width, 54);
       page.drawImage(png, { x, y: signatureLineY + 2, width: dimensions.width, height: dimensions.height });
-    } catch { page.drawText(participant.signature.typedName, { x, y: signatureLineY + 8, size: 24, font: fonts.italic, color: COLORS.signature, maxWidth: width }); }
+    } catch { fonts.italic.draw(page, participant.signature.typedName, { x, y: signatureLineY + 8, size: 24, color: COLORS.signature, maxWidth: width }); }
   } else if (participant.signature) {
-    page.drawText(participant.signature.typedName, { x, y: signatureLineY + 8, size: 24, font: fonts.italic, color: COLORS.signature, maxWidth: width });
+    fonts.italic.draw(page, participant.signature.typedName, { x, y: signatureLineY + 8, size: 24, color: COLORS.signature, maxWidth: width });
   }
   page.drawLine({ start: { x, y: signatureLineY }, end: { x: x + width, y: signatureLineY }, thickness: 0.75, color: participant.signature ? COLORS.signed : COLORS.line });
   page.drawText('SIGNATURE', { x, y: signatureLineY - 9.75, size: 6, font: fonts.mono, color: COLORS.muted });
@@ -151,7 +153,7 @@ async function drawSignatureBlocks(document: PDFDocument, fonts: Fonts, cursor: 
 
 /** A name the embedded fonts cannot draw must not stop a signature from being recorded. */
 function pdfSafe(brand: PdfBrand): PdfBrand {
-  try { assertSupportedText(brand.name); return brand; } catch { return { ...brand, name: 'Contracts' }; }
+  return unprintableCharacter(brand.name) ? { ...brand, name: 'Contracts' } : brand;
 }
 
 export type PdfBrand = { name: string; accentColor: string; logo?: BrandLogo | null };
@@ -172,12 +174,9 @@ function deterministicMetadata(document: PDFDocument, agreement: Agreement, exec
   document.setCreationDate(new Date(agreement.createdAt)); document.setModificationDate(timestamp); document.setSubject(`Agreement ${agreement.id}, revision ${agreement.revision}`);
 }
 
-async function embedFonts(document: PDFDocument): Promise<Fonts> {
-  document.registerFontkit(fontkit); const [regular, semibold, italic] = await fontFiles;
-  return {
-    regular: await document.embedFont(regular, { subset: true }), semibold: await document.embedFont(semibold, { subset: true }),
-    italic: await document.embedFont(italic, { subset: true }), mono: await document.embedFont(StandardFonts.Helvetica),
-  };
+function embedFonts(document: PDFDocument, agreement: Agreement, content = ''): Promise<Fonts> {
+  const brand = brandOf(document).name;
+  return embedPdfFonts(document, [brand, brand.toUpperCase(), agreement.title, printedDetails(agreement), content].join('\n'));
 }
 
 function drawCompletionRecord(document: PDFDocument, fonts: Fonts, pageNumber: number, agreement: Agreement): void {
@@ -198,8 +197,8 @@ function drawCompletionRecord(document: PDFDocument, fonts: Fonts, pageNumber: n
 
 export async function renderAgreementPdf(agreement: Agreement, executed = false, brand = DEFAULT_BRAND): Promise<Uint8Array> {
   const content = cleanContent(agreement.content);
-  assertSupportedText(content + agreement.participants.map((participant) => `${participant.name}${participant.title ?? ''}${participant.signature?.typedName ?? ''}`).join(''));
-  const document = await PDFDocument.create(); brands.set(document, pdfSafe(brand)); const fonts = await embedFonts(document); deterministicMetadata(document, agreement, executed);
+  if (!executed) assertAgreementPrintable(agreement);
+  const document = await PDFDocument.create(); brands.set(document, pdfSafe(brand)); const fonts = await embedFonts(document, agreement, content); deterministicMetadata(document, agreement, executed);
   let cursor = contractPage(document, 1);
   cursor = drawWrapped(document, fonts, cursor, agreement, content, { size: DOCUMENT_PRESENTATION.bodyFontSizePx * CSS_TO_POINTS, leading: DOCUMENT_PRESENTATION.bodyFontSizePx * DOCUMENT_PRESENTATION.lineHeight * CSS_TO_POINTS });
   cursor.y -= DOCUMENT_PRESENTATION.paddingPx * CSS_TO_POINTS;
@@ -216,7 +215,7 @@ type Slot = { participantId: string; kind: 'signature' | 'date'; page: number; r
  * They are kept inside the PDF, so the signed digest covers them.
  */
 export async function prepareDocumentPdf(bytes: Uint8Array, agreement: Agreement, participantIds: string[], brand = DEFAULT_BRAND): Promise<Uint8Array> {
-  assertSupportedText(agreement.participants.map((participant) => participant.name).join(''));
+  assertAgreementPrintable(agreement);
   const document = await PDFDocument.load(bytes, { updateMetadata: false }); brands.set(document, pdfSafe(brand)); const slots: Slot[] = [];
   document.getPages().forEach((page, pageIndex) => {
     const annotations = page.node.Annots(); if (!annotations) return;
@@ -244,13 +243,12 @@ function readSlots(document: PDFDocument): Slot[] {
 
 /** Stamps signatures onto the exact PDF that was signed, then adds the completion record. */
 export async function renderExecutedDocumentPdf(signingPdf: Uint8Array, agreement: Agreement, brand = DEFAULT_BRAND): Promise<Uint8Array> {
-  assertSupportedText(agreement.participants.map((participant) => `${participant.name}${participant.title ?? ''}${participant.signature?.typedName ?? ''}`).join(''));
-  const document = await PDFDocument.load(signingPdf, { updateMetadata: false }); brands.set(document, pdfSafe(brand)); const fonts = await embedFonts(document); const slots = readSlots(document);
+  const document = await PDFDocument.load(signingPdf, { updateMetadata: false }); brands.set(document, pdfSafe(brand)); const fonts = await embedFonts(document, agreement); const slots = readSlots(document);
   const signers = orderedSignatories(agreement);
   for (const participant of signers.filter((item) => item.signature)) {
     for (const slot of slots.filter((item) => item.participantId === participant.id)) {
       const page = document.getPage(slot.page); const [x, y, width, height] = slot.rect;
-      if (slot.kind === 'date') { page.drawText(formatDocumentDate(participant.signature!.signedAt), { x, y: y + 2.5, size: 9, font: fonts.regular, color: COLORS.ink }); continue; }
+      if (slot.kind === 'date') { fonts.regular.draw(page, formatDocumentDate(participant.signature!.signedAt), { x, y: y + 2.5, size: 9, color: COLORS.ink }); continue; }
       await drawSignatureMark(document, fonts, page, participant, x, y + 2, width, height - 2);
     }
   }
@@ -268,12 +266,12 @@ async function drawSignatureMark(document: PDFDocument, fonts: Fonts, page: PDFP
     catch { /* An unreadable drawing falls back to the typed name. */ }
   }
   // On a text-sized signature line the mark may rise above the line, as it would on paper.
-  const size = Math.min(24, height * 1.5, 24 * width / fonts.italic.widthOfTextAtSize(signature.typedName, 24));
-  page.drawText(signature.typedName, { x, y: y + height * 0.25, size, font: fonts.italic, color: COLORS.signature });
+  const size = Math.min(24, height * 1.5, 24 * width / fonts.italic.width(signature.typedName, 24));
+  fonts.italic.draw(page, signature.typedName, { x, y: y + height * 0.25, size, color: COLORS.signature });
 }
 
 export async function renderCompletionCertificatePdf(agreement: Agreement, executedPdfSha256: string, sealSummary: string, brand = DEFAULT_BRAND): Promise<Uint8Array> {
-  const document = await PDFDocument.create(); brands.set(document, pdfSafe(brand)); const fonts = await embedFonts(document); deterministicMetadata(document, agreement, true);
+  const document = await PDFDocument.create(); brands.set(document, pdfSafe(brand)); const fonts = await embedFonts(document, agreement); deterministicMetadata(document, agreement, true);
   await embedLogo(document);
   let cursor = appendixPage(document, fonts, 1, agreement);
   cursor = drawWrapped(document, fonts, cursor, agreement, 'COMPLETION CERTIFICATE', { size: 18, font: fonts.semibold, gap: 14 });

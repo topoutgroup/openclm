@@ -17,6 +17,7 @@ import {
   EntityMemberInvitationSchema,
   AccountSchema,
   EntityRoleSchema,
+  EmailStatusSchema,
   PublicPluginInstallationSchema,
   PublicIntegrationSchema,
   PluginKeySchema,
@@ -34,11 +35,20 @@ import {
   PublicInstallationSchema,
   UpdateInstallationSettingsSchema,
   type PasskeyProof,
+  type DateReminders,
+  type SignerReminders,
   type SigningSettings,
   type UpdateEmailSettings,
+  ContractDeletionResultSchema,
+  ContractDeletionSchema,
+  type ContractRef,
   ExternalContractSchema,
   type CreateExternalContract,
   CompanyPositionsSchema,
+  ColleagueSchema,
+  type ContractAccess,
+  type DecideApproval,
+  type UpdateContractRules,
   type UpdateCompanyPositions,
   type UpdateExternalContract,
   type KeyDates,
@@ -71,7 +81,7 @@ const EntityMemberListSchema = z.object({
   members: z.array(
     z.object({ membership: EntityMembershipSchema, account: AccountSchema }),
   ),
-  invitations: z.array(EntityMemberInvitationSchema.omit({ tokenHash: true })),
+  invitations: z.array(EntityMemberInvitationSchema.omit({ tokenHash: true, signInAccount: true }).extend({ emailStatus: EmailStatusSchema.optional() })),
 });
 const PasskeySchema = z.object({
   id: z.string(),
@@ -96,6 +106,7 @@ export type PasskeyOverview = z.infer<typeof PasskeyOverviewSchema>;
 const SigningPromptSchema = z.object({ required: z.boolean(), hasPasskey: z.boolean(), prompt: PasskeyOptionsSchema.nullable() });
 export type SigningPrompt = z.infer<typeof SigningPromptSchema>;
 export type PasskeyPrompt = z.infer<typeof PasskeyOptionsSchema>;
+const AccountRequestSchema = z.enum(["none", "working", "done", "failed"]);
 const InvitationResponseSchema = z.object({
   id: z.string(),
   tenantId: z.string(),
@@ -106,6 +117,7 @@ const InvitationResponseSchema = z.object({
   expiresAt: z.string(),
   createdAt: z.string(),
   acceptedAt: z.string().nullable(),
+  emailStatus: EmailStatusSchema.optional(),
 });
 const AgreementArtifactSchema = z.object({
   id: z.string(),
@@ -160,7 +172,8 @@ async function request<T>(
   });
   const data: unknown = await response.json();
   if (!response.ok) {
-    const error = z.object({ message: z.string() }).safeParse(data);
+    const error = z.object({ message: z.string(), error: z.string().optional() }).safeParse(data);
+    if (error.success && error.data.error === "agreement_changed") throw new ContractChangedError(error.data.message);
     throw new Error(
       error.success
         ? error.data.message
@@ -170,11 +183,12 @@ async function request<T>(
   return schema.parse(data);
 }
 
-async function fetchFile(path: string): Promise<{ blob: Blob; fileName?: string }> {
+async function fetchFile(path: string, body?: unknown): Promise<{ blob: Blob; fileName?: string }> {
   const activeEntityId = localStorage.getItem("bc-contracts-active-entity");
   const response = await fetch(`${API_URL}${path}`, {
     credentials: "include",
-    headers: activeEntityId ? { "x-bytecrunch-entity-id": activeEntityId } : {},
+    headers: { ...(body === undefined ? {} : { "content-type": "application/json" }), ...(activeEntityId ? { "x-bytecrunch-entity-id": activeEntityId } : {}) },
+    ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }),
   });
   if (!response.ok) {
     const error = z
@@ -190,8 +204,12 @@ async function fetchFile(path: string): Promise<{ blob: Blob; fileName?: string 
   return { blob: await response.blob(), ...(fileName ? { fileName } : {}) };
 }
 
-async function download(path: string): Promise<void> {
-  const { blob, fileName = "agreement-artifact" } = await fetchFile(path);
+async function download(path: string, body?: unknown): Promise<void> {
+  const { blob, fileName = "agreement-artifact" } = await fetchFile(path, body);
+  saveFile(blob, fileName);
+}
+
+export function saveFile(blob: Blob, fileName: string): void {
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
@@ -199,6 +217,11 @@ async function download(path: string): Promise<void> {
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 0);
 }
+
+/** Someone else saved the contract first, so nothing of this request was stored. */
+export class ContractChangedError extends Error {}
+/** Tells the server which version a decision was based on. */
+const ifVersion = (version: number) => ({ headers: { "if-match": `"${version}"` } });
 
 export async function toUpload(document: Blob, fileName: string): Promise<UploadWordDocument> {
   const dataUrl = await new Promise<string>((resolve, reject) => {
@@ -240,7 +263,19 @@ export const api = {
       body: JSON.stringify(input),
     }),
   companyPositions: () => request("/v1/entity/positions", CompanyPositionsSchema),
+  colleagues: () => request("/v1/colleagues", z.array(ColleagueSchema)),
+  saveContractRules: (rules: UpdateContractRules) => request("/v1/entity/contract-rules", CustomerEntitySchema, { method: "PUT", body: JSON.stringify(rules) }),
+  changeOwner: (id: string, accountId: string, version: number) => request(`/v1/agreements/${id}/owner`, AgreementSchema, { method: "PUT", body: JSON.stringify({ accountId }), ...ifVersion(version) }),
+  changeAccess: (id: string, access: ContractAccess, version: number) => request(`/v1/agreements/${id}/access`, AgreementSchema, { method: "PUT", body: JSON.stringify(access), ...ifVersion(version) }),
+  changeSigners: (id: string, accountIds: string[], version: number) => request(`/v1/agreements/${id}/signers`, AgreementSchema, { method: "PUT", body: JSON.stringify({ accountIds }), ...ifVersion(version) }),
+  requestApproval: (id: string, approverAccountIds: string[], message: string, version: number) => request(`/v1/agreements/${id}/approval`, AgreementSchema, { method: "POST", body: JSON.stringify({ approverAccountIds, message }), ...ifVersion(version) }),
+  withdrawApproval: (id: string) => request(`/v1/agreements/${id}/approval`, AgreementSchema, { method: "DELETE" }),
+  decideApproval: (id: string, input: DecideApproval) => request(`/v1/agreements/${id}/approval/decision`, AgreementSchema, { method: "POST", body: JSON.stringify(input) }),
+  changeExternalContractOwner: (id: string, accountId: string) => request(`/v1/external-contracts/${id}/owner`, ExternalContractSchema, { method: "PUT", body: JSON.stringify({ accountId }) }),
+  changeExternalContractAccess: (id: string, access: ContractAccess) => request(`/v1/external-contracts/${id}/access`, ExternalContractSchema, { method: "PUT", body: JSON.stringify(access) }),
   saveCompanyPositions: (input: UpdateCompanyPositions) => request("/v1/entity/positions", CompanyPositionsSchema, { method: "PUT", body: JSON.stringify(input) }),
+  updateDateReminders: (reminders: DateReminders) => request("/v1/entity/date-reminders", CustomerEntitySchema, { method: "PUT", body: JSON.stringify(reminders) }),
+  updateSignerReminders: (reminders: SignerReminders) => request("/v1/entity/signer-reminders", CustomerEntitySchema, { method: "PUT", body: JSON.stringify(reminders) }),
   updateEntityProfile: (profile: { legalName: string; businessAddress: string | null; registrationNumber: string | null; jurisdiction: string | null }) =>
     request("/v1/entity/profile", CustomerEntitySchema, { method: "PUT", body: JSON.stringify(profile) }),
   updateEmailSettings: (settings: UpdateEmailSettings) => request("/v1/installation/email", InstallationViewSchema, { method: "PUT", body: JSON.stringify(settings) }),
@@ -275,7 +310,8 @@ export const api = {
   inviteEntityMember: (input: { email: string; roles: EntityRole[] }) =>
     request(
       "/v1/entity-members/invitations",
-      EntityMemberInvitationSchema.omit({ tokenHash: true }).extend({
+      EntityMemberInvitationSchema.omit({ tokenHash: true, signInAccount: true }).extend({
+        emailStatus: EmailStatusSchema.optional(),
         invitationUrl: z.string().url().optional(),
       }),
       { method: "POST", body: JSON.stringify(input) },
@@ -297,8 +333,12 @@ export const api = {
         emailHint: z.string(),
         roles: z.array(EntityRoleSchema),
         expiresAt: z.string(),
+        canCreateAccount: z.boolean(),
+        accountRequest: AccountRequestSchema,
       }),
     ),
+  requestMemberAccount: (token: string) =>
+    request("/public/entity-member-invitations/account", z.object({ accountRequest: AccountRequestSchema }), { method: "POST", body: JSON.stringify({ token }) }),
   acceptEntityMemberInvitation: (token: string) =>
     request(
       "/v1/entity-member-invitations/accept",
@@ -377,6 +417,10 @@ export const api = {
       method: "POST",
       body: JSON.stringify(input),
     }),
+  exportContracts: (contracts: ContractRef[]) => download("/v1/contracts/export", { contracts }),
+  checkContractDeletion: (contracts: ContractRef[]) => request("/v1/contracts/delete/check", z.array(ContractDeletionResultSchema), { method: "POST", body: JSON.stringify({ contracts }) }),
+  deleteContracts: (contracts: ContractRef[]) => request("/v1/contracts/delete", z.array(ContractDeletionResultSchema), { method: "POST", body: JSON.stringify({ contracts, confirmation: "DELETE_PERMANENTLY" }) }),
+  contractDeletions: () => request("/v1/contracts/deletions", z.array(ContractDeletionSchema)),
   externalContracts: () => request("/v1/external-contracts", z.array(ExternalContractSchema)),
   createExternalContract: (input: CreateExternalContract) => request("/v1/external-contracts", ExternalContractSchema, { method: "POST", body: JSON.stringify(input) }),
   updateExternalContract: (id: string, input: UpdateExternalContract) => request(`/v1/external-contracts/${id}`, ExternalContractSchema, { method: "PUT", body: JSON.stringify(input) }),
@@ -391,10 +435,14 @@ export const api = {
   templateDocument: async (templateId: string) => (await fetchFile(`/v1/templates/${templateId}/document`)).blob,
   agreementDocument: async (agreementId: string) => (await fetchFile(`/v1/agreements/${agreementId}/document`)).blob,
   agreementPreview: async (agreementId: string) => (await fetchFile(`/v1/agreements/${agreementId}/preview`)).blob,
-  saveAgreementDocument: (agreementId: string, document: UploadWordDocument) =>
+  saveAgreementDocument: (agreementId: string, document: UploadWordDocument & { basedOnSha256: string }) =>
     request(`/v1/agreements/${agreementId}/document`, AgreementSchema, { method: "PUT", body: JSON.stringify(document) }),
-  saveAgreementFields: (agreementId: string, fields: AgreementFields) =>
-    request(`/v1/agreements/${agreementId}/fields`, AgreementSchema, { method: "PUT", body: JSON.stringify({ fields }) }),
+  /** The Word file with open suggestions as tracked changes. */
+  agreementRedlines: (agreementId: string) => fetchFile(`/v1/agreements/${agreementId}/redlines`),
+  saveAgreementRedlines: (agreementId: string, document: UploadWordDocument) =>
+    request(`/v1/agreements/${agreementId}/redlines`, AgreementSchema, { method: "PUT", body: JSON.stringify(document) }),
+  saveAgreementFields: (agreementId: string, fields: AgreementFields, base: AgreementFields) =>
+    request(`/v1/agreements/${agreementId}/fields`, AgreementSchema, { method: "PUT", body: JSON.stringify({ fields, base }) }),
   discardAgreementDocumentDraft: (agreementId: string) =>
     request(`/v1/agreements/${agreementId}/document/draft`, AgreementSchema, { method: "DELETE" }),
   externalPreview: async () => (await fetchFile("/public/session/preview")).blob,
@@ -411,15 +459,16 @@ export const api = {
     }),
   startReview: (id: string) =>
     request(`/v1/agreements/${id}/review`, AgreementSchema, { method: "POST" }),
-  sendReview: (id: string, message = "") =>
+  sendReview: (id: string, version: number, message = "") =>
     request(`/v1/agreements/${id}/send-review`, AgreementSchema, {
       method: "POST",
+      ...ifVersion(version),
       body: JSON.stringify({ message }),
     }),
-  saveReviewDraft: (id: string, content: string) =>
+  saveReviewDraft: (id: string, content: string, base: string) =>
     request(`/v1/agreements/${id}/review-draft`, AgreementSchema, {
       method: "PUT",
-      body: JSON.stringify({ content }),
+      body: JSON.stringify({ content, base }),
     }),
   addSuggestion: (id: string, input: CreateSuggestion) =>
     request(`/v1/agreements/${id}/suggestions`, AgreementSchema, {
@@ -485,13 +534,28 @@ export const api = {
       AgreementSchema,
       { method: "POST" },
     ),
-  sendForSignature: (id: string) =>
+  sendForSignature: (id: string, version: number) =>
     request(`/v1/agreements/${id}/send-for-signature`, AgreementSchema, {
       method: "POST",
+      ...ifVersion(version),
     }),
-  prepareForSignature: (id: string) =>
+  voidAgreement: (id: string, reason: string) =>
+    request(`/v1/agreements/${id}/void`, AgreementSchema, {
+      method: "POST",
+      body: JSON.stringify(reason ? { reason } : {}),
+    }),
+  reopenAgreement: (id: string) =>
+    request(`/v1/agreements/${id}/reopen`, AgreementSchema, {
+      method: "POST",
+      body: JSON.stringify({
+        invalidateSignatures: true,
+        confirmation: "VOID_SIGNATURES_AND_REOPEN",
+      }),
+    }),
+  prepareForSignature: (id: string, version: number) =>
     request(`/v1/agreements/${id}/prepare-for-signature`, AgreementSchema, {
       method: "POST",
+      ...ifVersion(version),
     }),
   acceptEntity: (agreementId: string, partyId: string) =>
     request(
@@ -502,12 +566,13 @@ export const api = {
   sign: (
     agreementId: string,
     participantId: string,
+    contentSha256: string,
     signature: SignatureInput,
     passkey?: PasskeyProof,
   ) =>
     request(`/v1/agreements/${agreementId}/sign`, AgreementSchema, {
       method: "POST",
-      body: JSON.stringify({ participantId, intentConfirmed: true, signature, passkey }),
+      body: JSON.stringify({ participantId, contentSha256, intentConfirmed: true, signature, passkey }),
     }),
   signingPrompt: (agreementId: string) => request(`/v1/agreements/${agreementId}/sign/passkey`, SigningPromptSchema, { method: "POST" }),
   externalSigningPrompt: () => request("/public/session/sign/passkey", SigningPromptSchema, { method: "POST" }),
@@ -518,6 +583,7 @@ export const api = {
   removePasskey: (id: string, proof?: PasskeyProof) => request(`/v1/passkeys/${encodeURIComponent(id)}/remove`, PasskeyOverviewSchema, { method: "POST", body: JSON.stringify({ proof }) }),
   updateSigningRule: (requireStrongSigning: boolean, proof?: PasskeyProof) => request("/v1/entity/signing", CustomerEntitySchema, { method: "PUT", body: JSON.stringify({ requireStrongSigning, proof }) }),
   resetMemberPasskeys: (membershipId: string, proof?: PasskeyProof) => request(`/v1/entity-members/${encodeURIComponent(membershipId)}/reset-passkeys`, z.object({ removed: z.number() }), { method: "POST", body: JSON.stringify({ proof }) }),
+  invitations: (agreementId: string) => request(`/v1/agreements/${agreementId}/invitations`, z.array(InvitationResponseSchema)),
   invite: (agreementId: string, participantId: string) =>
     request(
       `/v1/agreements/${agreementId}/participants/${participantId}/invite`,
@@ -583,10 +649,13 @@ export const api = {
       method: "POST",
       body: JSON.stringify(input),
     }),
-  externalSaveReviewDraft: (content: string) =>
+  externalRedlines: () => fetchFile("/public/session/redlines"),
+  externalSaveRedlines: (document: UploadWordDocument) =>
+    request("/public/session/redlines", ExternalViewSchema, { method: "PUT", body: JSON.stringify(document) }),
+  externalSaveReviewDraft: (content: string, base: string) =>
     request("/public/session/review-draft", ExternalViewSchema, {
       method: "PUT",
-      body: JSON.stringify({ content }),
+      body: JSON.stringify({ content, base }),
     }),
   externalUpdateSuggestion: (
     suggestionId: string,
@@ -646,10 +715,15 @@ export const api = {
         confirmation: "VOID_SIGNATURES_AND_REOPEN",
       }),
     }),
-  externalSign: (signature: SignatureInput, passkey?: PasskeyProof) =>
+  declineExternal: (reason: string) =>
+    request("/public/session/decline", ExternalViewSchema, {
+      method: "POST",
+      body: JSON.stringify(reason ? { reason } : {}),
+    }),
+  externalSign: (contentSha256: string, signature: SignatureInput, passkey?: PasskeyProof) =>
     request("/public/session/sign", ExternalViewSchema, {
       method: "POST",
-      body: JSON.stringify({ intentConfirmed: true, signature, passkey }),
+      body: JSON.stringify({ contentSha256, intentConfirmed: true, signature, passkey }),
     }),
   downloadExternalSigningPdf: async () => {
     const artifacts = await request('/public/session/artifacts', z.array(AgreementArtifactSchema)); const artifact = artifacts.find((item) => item.kind === 'signing_pdf');
@@ -676,5 +750,6 @@ export const api = {
 };
 
 export function statusLabel(status: Agreement["status"]): string {
+  if (status === "voided") return "cancelled";
   return status.replaceAll("_", " ");
 }

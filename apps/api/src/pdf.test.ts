@@ -27,8 +27,13 @@ describe('agreement PDF renderer', () => {
     expect(rendered.getPage(0).getHeight()).toBeCloseTo(841.89, 2);
   });
 
-  it('fails explicitly instead of silently corrupting unsupported glyphs', async () => {
-    const value = agreement(); value.content += '\n\nUnsupported CJK example: 契約';
-    await expect(renderAgreementPdf(value)).rejects.toThrow(/cannot encode/i);
+  it('prints names and text in other scripts', async () => {
+    const value = agreement(); value.content += '\n\n本契约受中国法律管辖。 Nguyễn Thị Ánh, Łukasz, محمد, דוד, अनिल, 김민수';
+    const rendered = await PDFDocument.load(await renderAgreementPdf(value)); expect(rendered.getPageCount()).toBeGreaterThan(0);
+  });
+
+  it('names a character it cannot print instead of silently corrupting it', async () => {
+    const value = agreement(); value.content += '\n\nUnsupported example: 🚀';
+    await expect(renderAgreementPdf(value)).rejects.toThrow(/can't be printed/i);
   });
 });

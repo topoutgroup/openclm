@@ -5,16 +5,19 @@ import {
   Check,
   Download,
   FileCheck2,
+  FilePenLine,
   Send,
   ShieldCheck,
   UserPlus,
   X,
 } from "lucide-react";
-import { api, statusLabel, type ExternalView } from "./api";
+import { api, ContractChangedError, statusLabel, type ExternalView } from "./api";
 import {
   DirectContractEditor,
   DocumentCommentCard,
   RedlineCard,
+  RedlineLegend,
+  isDraftSuggestion,
   SIGNATURE_BLOCKS_PLACEHOLDER,
   SelectableContract,
   type DraftSaveState,
@@ -27,10 +30,12 @@ import {
   SignatureCeremony,
 } from "./SigningExperience";
 import { BrandIdentity, BusyMark, Dialog, IconButton } from "./components";
+import { EndAgreementDialog, closedMessage } from "./AgreementLifecycle";
 import { usePageBrand } from "./installation";
 import type { EntityBranding } from "@bytecrunch/contracts-domain";
 
 const DocumentPreview = lazy(() => import("./DocumentPreview"));
+const WordRedlineDialog = lazy(() => import("./WordRedlineDialog"));
 
 export default function ExternalPortal() {
   const [view, setView] = useState<ExternalView>();
@@ -98,6 +103,8 @@ export default function ExternalPortal() {
           ? cause.message
           : "The action could not be completed.",
       );
+      // Show what the other person saved, so the next step starts from it.
+      if (cause instanceof ContractChangedError) await api.externalSession().then(setView, () => undefined);
       return false;
     } finally {
       setLoading(false);
@@ -142,6 +149,19 @@ export default function ExternalPortal() {
       </PortalFrame>
     );
 
+  // Someone who never confirmed their details has nothing left to confirm once the agreement is closed.
+  const closed = closedMessage(view.agreement);
+  if (closed && !view.participant.onboardingCompletedAt)
+    return (
+      <PortalFrame branding={view.branding}>
+        <div className="portal-error">
+          <span className="bc-eyebrow">// CLOSED</span>
+          <h1>{closed.title}</h1>
+          <p>{view.agreement.title}</p>
+          <p>{closed.body}</p>
+        </div>
+      </PortalFrame>
+    );
   if (!view.participant.onboardingCompletedAt) {
     return (
       <PortalFrame branding={view.branding}>
@@ -150,6 +170,7 @@ export default function ExternalPortal() {
           busy={loading}
           {...(error ? { error } : {})}
           onSubmit={(input) => update(() => api.onboardExternal(input))}
+          onDecline={(reason) => update(() => api.declineExternal(reason))}
         />
       </PortalFrame>
     );
@@ -165,6 +186,10 @@ export default function ExternalPortal() {
       />
     </PortalFrame>
   );
+}
+
+function canDeclineAs(view: ExternalView) {
+  return view.participant.role === "signatory" && view.participant.permissions.includes("sign");
 }
 
 function PortalFrame({ children, branding }: { children: ReactNode; branding?: EntityBranding | null }) {
@@ -190,12 +215,15 @@ function Onboarding({
   busy,
   error,
   onSubmit,
+  onDecline,
 }: {
   view: ExternalView;
   busy: boolean;
   error?: string;
   onSubmit: (input: Parameters<typeof api.onboardExternal>[0]) => void;
+  onDecline: (reason: string) => void;
 }) {
+  const [declining, setDeclining] = useState(false);
   const [name, setName] = useState(view.participant.name);
   const [title, setTitle] = useState(view.participant.title ?? "");
   const [capacity, setCapacity] = useState("authorized_representative");
@@ -350,7 +378,24 @@ function Onboarding({
             </>
           )}
         </button>
+        {canDeclineAs(view) && (
+          <button type="button" className="text-button danger decline-link" disabled={busy} onClick={() => setDeclining(true)}>
+            Decline this agreement
+          </button>
+        )}
       </form>
+      {declining && (
+        <EndAgreementDialog
+          action="decline"
+          agreement={view.agreement}
+          busy={busy}
+          onClose={() => setDeclining(false)}
+          onConfirm={(reason) => {
+            onDecline(reason);
+            setDeclining(false);
+          }}
+        />
+      )}
     </section>
   );
 }
@@ -376,9 +421,23 @@ function Workspace({
   const [comment, setComment] = useState("");
   const [documentComment, setDocumentComment] = useState("");
   const [activeRedline, setActiveRedline] = useState<string>();
+  const [redlineSource, setRedlineSource] = useState<{ blob: Blob; fileName?: string }>();
+  const [openingRedlines, setOpeningRedlines] = useState(false);
+  async function openRedlines() {
+    try {
+      setOpeningRedlines(true);
+      setRedlineSource(await api.externalRedlines());
+    } catch (cause) {
+      onError(cause instanceof Error ? cause.message : "Could not open the Word document.");
+    } finally {
+      setOpeningRedlines(false);
+    }
+  }
   const [showSigning, setShowSigning] = useState(false);
   const [showNominate, setShowNominate] = useState(false);
   const [showReopen, setShowReopen] = useState(false);
+  const [declining, setDeclining] = useState(false);
+  const closed = closedMessage(view.agreement);
   const [draftState, setDraftState] = useState<DraftSaveState>("saved");
   const [downloading, setDownloading] = useState(false);
   async function downloadCompletion() {
@@ -411,11 +470,15 @@ function Workspace({
     ["out_for_signature", "partially_signed"].includes(view.agreement.status) &&
     view.participant.status !== "signed" &&
     view.participant.permissions.includes("suggest");
+  const canDecline =
+    canDeclineAs(view) && view.participant.status !== "signed" && (canReview || canSign);
   const actorId = view.participant.personId ?? view.participant.id;
   const incomingOpenSuggestions = view.agreement.suggestions.filter(
     (item) =>
       item.status === "open" && item.reviewRound < view.agreement.reviewRound,
   );
+  const openSuggestions = view.agreement.suggestions.filter((item) => item.status === "open");
+  const canSuggest = isWord && canReview && view.participant.permissions.includes("suggest");
   const hasDraftChanges =
     view.agreement.suggestions.some(
       (item) =>
@@ -473,7 +536,25 @@ function Workspace({
         </span>
       </div>
       {error && <div className="inline-error">{error}</div>}
-      {canSign ? (
+      {redlineSource && (
+        <Suspense fallback={null}>
+          <WordRedlineDialog
+            title={view.agreement.title}
+            source={redlineSource.blob}
+            fileName={redlineSource.fileName ?? "Agreement - redline.docx"}
+            userName={view.participant.name}
+            onClose={() => setRedlineSource(undefined)}
+            onSave={async (document) => {
+              const saved = await api.externalSaveRedlines(document);
+              await update(async () => saved);
+              return [view, saved].some(({ agreement }) => agreement.suggestions.some((item) => isDraftSuggestion(agreement, item)));
+            }}
+          />
+        </Suspense>
+      )}
+      {closed ? (
+        <NextActionBanner eyebrow="// CLOSED" waiting title={closed.title} body={closed.body} />
+      ) : canSign ? (
         <NextActionBanner
           title="Your signature is required"
           body="The review is complete. Review the final revision and add your signature to continue."
@@ -486,7 +567,7 @@ function Workspace({
       ) : canApproveAndSign ? (
         <NextActionBanner
           title="Happy with the agreement?"
-          body={`You do not need to send an unchanged review back. Approve this revision and sign it now, or ${isWord ? "add a comment" : "edit the document below"} to propose changes.`}
+          body={`You do not need to send an unchanged review back. Approve this revision and sign it now, or ${isWord ? "suggest changes in the document" : "edit the document below"}.`}
           action={{
             label: "Approve & sign",
             onClick: () =>
@@ -502,7 +583,7 @@ function Workspace({
       ) : canReview ? (
         <NextActionBanner
           title="Your review draft"
-          body={`${isWord ? "Read the document and comment on what should change. Your comments" : "Edit directly in the document. Saved changes"} stay private until you send them to the sender.`}
+          body={`${isWord ? "Suggest changes in the document or comment on it." : "Edit directly in the document."} Saved changes stay private until you send them to the sender.`}
         />
       ) : view.agreement.status === "in_review" ? (
         <NextActionBanner
@@ -545,6 +626,20 @@ function Workspace({
           </button>
         </section>
       )}
+      {canDecline && (
+        <button className="text-button danger decline-link" onClick={() => setDeclining(true)}>
+          Decline this agreement
+        </button>
+      )}
+      {declining && (
+        <EndAgreementDialog
+          action="decline"
+          agreement={view.agreement}
+          busy={busy === "decline"}
+          onClose={() => setDeclining(false)}
+          onConfirm={(reason) => void update(() => api.declineExternal(reason), "decline").then(() => setDeclining(false))}
+        />
+      )}
       <div className="external-contract-grid">
         <article className="external-document">
           <div className="document-meta">
@@ -552,9 +647,21 @@ function Workspace({
             <span>SHA-256 · {view.agreement.contentSha256.slice(0, 12)}…</span>
           </div>
           {isWord ? (
-            <Suspense fallback={<p className="pdf-preview-status" role="status"><BusyMark /> Preparing the document…</p>}>
-              <DocumentPreview load={api.externalPreview} version={documentPreviewVersion(view.agreement)} />
-            </Suspense>
+            <>
+              {(canSuggest || openSuggestions.length > 0) && (
+                <div className="word-agreement-bar">
+                  <span>{openSuggestions.length ? <RedlineLegend count={openSuggestions.length} /> : "Suggest changes to the wording and send them back as redlines."}</span>
+                  {canSuggest && (
+                    <button className="button button-accent button-small" disabled={Boolean(busy) || openingRedlines} onClick={() => void openRedlines()}>
+                      {openingRedlines ? <><BusyMark /> Opening…</> : <><FilePenLine /> Suggest changes</>}
+                    </button>
+                  )}
+                </div>
+              )}
+              <Suspense fallback={<p className="pdf-preview-status" role="status"><BusyMark /> Preparing the document…</p>}>
+                <DocumentPreview load={api.externalPreview} version={documentPreviewVersion(view.agreement)} />
+              </Suspense>
+            </>
           ) : (
           <div className="document-paper">
             {canReview && view.participant.permissions.includes("suggest") ? (
@@ -564,8 +671,8 @@ function Workspace({
                 activeRedlineId={activeRedline}
                 onOpenRedline={setActiveRedline}
                 onStateChange={setDraftState}
-                onSave={(content) =>
-                  update(() => api.externalSaveReviewDraft(content), "draft")
+                onSave={(content, base) =>
+                  update(() => api.externalSaveReviewDraft(content, base), "draft")
                 }
               />
             ) : (
@@ -592,11 +699,11 @@ function Workspace({
                     ? draftState !== "saved"
                       ? "Tracking and saving your latest edits…"
                       : incomingOpenSuggestions.length
-                        ? `Accept, keep the original, or edit inline to counter ${incomingOpenSuggestions.length} incoming redline${incomingOpenSuggestions.length === 1 ? "" : "s"}.`
+                        ? `Accept, keep the original, or ${isWord ? "suggest other wording" : "edit inline"} to counter ${incomingOpenSuggestions.length} incoming redline${incomingOpenSuggestions.length === 1 ? "" : "s"}.`
                         : hasDraftChanges
-                          ? `Your saved ${isWord ? "comments" : "edits"} are private until you send them.`
+                          ? "Your saved edits and comments are private until you send them."
                           : canApproveAndSign
-                            ? isWord ? "No comments drafted. Approve and sign above, or comment on the document." : "No changes drafted. Approve and sign above, or edit the document."
+                            ? "No changes drafted. Approve and sign above, or edit the document."
                             : "Review the document and send your response when ready."
                     : "You sent your review. Waiting for the sender."}
                 </p>
@@ -840,7 +947,8 @@ function Workspace({
                 )}
             </section>
           )}
-          {view.participant.permissions.includes("nominate_signatory") &&
+          {!closed &&
+            view.participant.permissions.includes("nominate_signatory") &&
             view.participant.status !== "signed" && (
               <section className="nominate-card">
                 <UserPlus />
@@ -898,7 +1006,7 @@ function Workspace({
           onClose={() => setShowSigning(false)}
           onDownload={() => void api.downloadExternalSigningPdf().catch((cause) => onError(cause instanceof Error ? cause.message : 'Could not download the frozen PDF.'))}
           onSign={(signature, passkey) =>
-            void update(() => api.externalSign(signature, passkey), "sign").then(
+            void update(() => api.externalSign(view.agreement.contentSha256, signature, passkey), "sign").then(
               (signed) => {
                 if (signed) setShowSigning(false);
               },

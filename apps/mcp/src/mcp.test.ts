@@ -117,6 +117,9 @@ describe('tools', () => {
     const ambiguous = await call('add_redline', { agreementId: agreement.id, originalText: '30 days', replacementText: '45 days' });
     expect(ambiguous.text).toContain('appears 2 times');
 
+    expect(agreement).toMatchObject({ youAreOwner: true, approval: null });
+    expect(agreement.participants.filter((p: any) => p.isYou)).toHaveLength(1);
+
     const early = await ticketFor(agreement.id);
     await ok('send_review', { agreementId: agreement.id, ticket: early });
     expect((await ok('get_agreement', { agreementId: agreement.id })).data.reviewAssignedTo).toBe('counterparty');
@@ -180,7 +183,7 @@ describe('template details', () => {
     const agreement = (await make({ project_name: 'Atlas', monthly_fee: '' })).data;
     expect((await call('set_agreement_fields', { agreementId: agreement.id, fields: { monthly_fee: '$500' } })).text).toContain('Word document');
     const stored = (await repository.getAgreement('bytecrunch', agreement.id))!;
-    stored.document = { sha256: 'a'.repeat(64), fileName: 'project.docx', sizeBytes: 1, text: content };
+    stored.document = { sha256: 'a'.repeat(64), fileName: 'project.docx', sizeBytes: 1, text: content, values: {} };
     await repository.saveAgreement(stored);
     expect((await ok('get_agreement', { agreementId: agreement.id })).data).toMatchObject({ format: 'word', missingFields: ['monthly_fee'] });
     const changed = (await ok('set_agreement_fields', { agreementId: agreement.id, fields: { monthly_fee: '$500' } })).data;

@@ -125,6 +125,7 @@ export async function emitAgreementEvent(
   repository: Repository,
   type: string,
   agreement: Agreement,
+  internal: { actorName?: string; detail?: string } = {},
 ): Promise<void> {
   const eventId = `evt_${randomUUID()}`;
   const createdAt = now();
@@ -159,6 +160,7 @@ export async function emitAgreementEvent(
       contentSha256: agreement.contentSha256,
       eventSha256: createHash("sha256").update(payload).digest("hex"),
       createdAt,
+      ...internal,
   });
   const endpoints = (await repository.listWebhooks(agreement.tenantId)).filter(
     (endpoint) => endpoint.enabled !== false && endpoint.events.includes(type),

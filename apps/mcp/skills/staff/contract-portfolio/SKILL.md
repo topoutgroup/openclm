@@ -29,7 +29,7 @@ Lead with the one to three things to do now. Do not mark notifications as read u
 3. Contracts **without** dates will not show up in any date search. Say how many there are, and offer to read them and add dates (`set_agreement_dates`, `update_external_contract`).
 4. Sort by the date a decision is needed, not by the end date. With 60 days' notice, a December 31 renewal is an end of October decision.
 
-OpenCLM shows these dates and sends no reminder for them. Say so if the person seems to rely on one, and offer to put it in their calendar if you can.
+OpenCLM emails a reminder before each date to the company's administrators and contract managers, by default 60, 30 and 7 days ahead. An administrator can change or turn this off under Settings, Reminders. The reminder is about the date itself: if notice is due earlier than that, say so, and offer to put the notice deadline in their calendar if you can.
 
 ## What did we agree with a company
 

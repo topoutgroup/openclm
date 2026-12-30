@@ -8,7 +8,7 @@ export interface ArtifactStorage {
   readonly driver: 'database' | 'filesystem';
   put(key: string, content: Uint8Array, expectedSha256: string): Promise<{ storageKey: string | null; contentBase64: string | null }>;
   get(input: { storageKey: string | null; contentBase64: string | null; expectedSha256: string }): Promise<Uint8Array>;
-  /** Only for files that are not signing evidence. Removing a missing file is not an error. */
+  /** Signing evidence may only be removed through a contract deletion, which checks its retention date first. Removing a missing file is not an error. */
   remove(storageKey: string | null): Promise<void>;
   healthCheck(): Promise<boolean>;
 }

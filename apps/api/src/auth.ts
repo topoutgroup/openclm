@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { createRemoteJWKSet, jwtVerify, SignJWT } from 'jose';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import type { Context, MiddlewareHandler } from 'hono';
-import { ExternalPrincipalSchema } from '@bytecrunch/contracts-domain';
+import { ExternalPrincipalSchema, type EntityPermission } from '@bytecrunch/contracts-domain';
 import { config } from './config.js';
 import type { Repository } from './repository.js';
 import { enterpriseOidcConnection, participantOidcConnection } from './integration-plugins.js';
@@ -31,6 +31,8 @@ export interface AuthUser {
   strongSignIn: boolean;
   // An API or assistant token, which cannot vouch that the person is present.
   viaToken: boolean;
+  // What the person may do in the company they are working in. Set once that company is known.
+  permissions?: EntityPermission[];
 }
 
 declare module 'hono' {

@@ -12,7 +12,7 @@ It is designed to work as a standalone product first. Each customer legal entity
 ### Agreements and negotiation
 
 - Entity-owned, immutable template versions with previews, variables, and history
-- Word templates: import a .docx, edit it in the browser with its layout and images intact, and sign a PDF made from that file
+- Word templates: import a .docx, edit it in the browser with its layout and images intact, redline it in the browser or in Word, and sign a PDF made from that file
 - Multiple counterparties, reviewers, and required signatories
 - Turn-based private review drafts with direct document editing
 - Anchored word-level redlines, counterproposals, comments, threads, and accept/reject decisions
@@ -23,7 +23,8 @@ It is designed to work as a standalone product first. Each customer legal entity
 - Frozen signing PDFs that every signature binds to by SHA-256
 - Executed PDFs with document-native signatures, an embedded completion record, and a PAdES-B-B detached CMS platform seal
 - Records of contracts signed on other platforms: a stored PDF, a link, or both, marked "Signed elsewhere" and never sealed or verified by the app
-- Optional expiry and renewal dates, with a 90-day view on the overview
+- Optional expiry and renewal dates, with a 90-day view on the overview and reminder emails before each date
+- Reminders to people who have not signed yet, and email retries when the mail server is down
 - Standalone completion certificates, machine-readable manifests, CMS validation reports, and public opaque-code verification
 
 ### Accounts and access
@@ -207,7 +208,7 @@ The CI workflow runs the same checks for pushes and pull requests. Read [CONTRIB
 
 The ordinary-signature path is implemented end to end: authenticated intent and authority evidence, frozen-PDF binding, immutable artifacts, document-native marks, PAdES-B-B sealing, CMS integrity verification, completion records, idempotent finalization, and public verification. Production uses a deployment-owned PKCS#12 seal and provider-neutral durable artifact storage.
 
-This is deliberately not marketed as AES/QES. Qualified signing, trusted timestamps, revocation material, and B-LT/B-LTA require a QTSP/DSS-style adapter and legal acceptance for the intended contracts and jurisdictions. Remaining launch decisions include the deployment storage/retention policy, seal-certificate procurement and trust expectations, resource-level authorization expansion, privacy/legal review, and the manual interoperability cases in the [signing test plan](./docs/signing-test-plan.md). The backup drill and penetration test are currently accepted exclusions at the project owner's direction, not completed controls. See [production readiness](./docs/production-readiness.md) and [SECURITY.md](./SECURITY.md).
+This is deliberately not marketed as AES/QES. Qualified signing, trusted timestamps, revocation material, and B-LT/B-LTA require a QTSP/DSS-style adapter and legal acceptance for the intended contracts and jurisdictions. Remaining launch decisions include the deployment storage/retention policy, seal-certificate procurement and trust expectations, resource-level authorization expansion, privacy/legal review, and the manual interoperability cases in the [signing test plan](./docs/signing-test-plan.md). Backups are covered in [backups and alerts](./docs/backups.md). The penetration test is currently an accepted exclusion at the project owner's direction, not a completed control. See [production readiness](./docs/production-readiness.md) and [SECURITY.md](./SECURITY.md).
 
 ## License
 

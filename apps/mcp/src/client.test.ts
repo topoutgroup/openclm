@@ -208,6 +208,7 @@ describe('counterparty tools', () => {
     const signed = await call('sign_agreement', { agreementId: agreement.id, ticket: await ticket(), typedName: 'Sam Lee', intentConfirmed: true });
     expect(signed.isError, signed.text).toBeFalsy();
     expect(signed.data.agreement.participants.find((item: any) => item.isYou).status).toBe('signed');
+    for (const key of ['youAreOwner', 'visibleTo', 'approval']) expect(signed.data.agreement).not.toHaveProperty(key);
     expect(signed.data.agreement.content).toContain('45 days');
     await client.close();
   });

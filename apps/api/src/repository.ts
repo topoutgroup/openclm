@@ -1,11 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { Pool } from 'pg';
+import { Pool, type PoolClient } from 'pg';
 import {
   AgreementSchema,
   ExternalContractSchema,
   CompanyPositionsSchema,
   type CompanyPositions,
   type ExternalContract,
+  ContractDeletionSchema,
+  type ContractDeletion,
   type KeyDates,
   InvitationSchema,
   PersonSchema,
@@ -50,6 +52,8 @@ import {
   type EntityMembership,
   type AgreementAccess,
   type AccessChallenge,
+  EmailOutboxSchema,
+  type EmailOutbox,
   type EntityMemberInvitation,
   type RecipientLoginChallenge,
   type PasskeyCredential,
@@ -85,12 +89,27 @@ export interface StoredDocument {
   contentBase64: string | null;
 }
 
+/** A deletion, with the storage keys still to be removed. The keys are saved with it, so a crash cannot leave files nobody knows about. */
+export type StoredDeletion = ContractDeletion & { pendingFiles: string[] };
+/** Everything that decides whether an agreement may be deleted, read together. */
+export interface AgreementDeletionState {
+  agreement: Agreement;
+  artifacts: AgreementArtifact[];
+  evidence: SignatureEvidence[];
+  /** Emails and webhooks about it that are still waiting to be sent. */
+  unsent: number;
+}
+/** Looks at the agreement as it is at that moment. A string is the reason it has to stay. */
+export type DecideDeletion = (state: AgreementDeletionState) => string | { deletion: ContractDeletion; event: AgreementAuditEvent };
+
 export interface DeliveryQueueStats {
   notification: { pending: number; failed: number; deadLetter: number; oldestQueuedAt: string | null };
   webhook: { pending: number; failed: number; deadLetter: number; oldestQueuedAt: string | null };
+  email: { pending: number; failed: number; deadLetter: number; oldestQueuedAt: string | null };
 }
 const noPositions: CompanyPositions = { positions: [], updatedBy: null, updatedAt: null };
-type CreateCustomerEntityInput = Omit<CustomerEntity, 'id' | 'createdAt' | 'branding' | 'requireStrongSigning'> & {
+export type DatedContract = { source: 'agreement' | 'external'; id: string; title: string; counterparty: string | null; keyDates: KeyDates; /** For the check of who may open it. */ contract: Agreement | ExternalContract };
+type CreateCustomerEntityInput = Omit<CustomerEntity, 'id' | 'createdAt' | 'branding' | 'requireStrongSigning' | 'dateReminders' | 'signerReminders' | 'contractRules'> & {
   id?: string;
   branding?: CustomerEntity['branding'];
 };
@@ -114,9 +133,17 @@ export interface Repository {
   listExternalContracts(tenantId: string): Promise<ExternalContract[]>;
   getExternalContract(tenantId: string, id: string): Promise<ExternalContract | undefined>;
   /** Stores the record and its file together. Leave `file` out to keep the stored one; null removes it. */
-  saveExternalContract(contract: ExternalContract, file?: StoredDocument | null): Promise<void>;
+  /** Give `previousUpdatedAt` when changing a stored contract: the save is refused if someone changed or deleted it since. */
+  saveExternalContract(contract: ExternalContract, file?: StoredDocument | null, previousUpdatedAt?: string): Promise<void>;
   getExternalContractFile(tenantId: string, id: string): Promise<StoredDocument | undefined>;
-  deleteExternalContract(tenantId: string, id: string): Promise<void>;
+  /** Deletes the record and logs it. Returns undefined if it was already gone. */
+  deleteExternalContract(deletion: ContractDeletion): Promise<StoredDeletion | undefined>;
+  getAgreementDeletionState(tenantId: string, id: string): Promise<AgreementDeletionState | undefined>;
+  /** Deletes the agreement and everything stored about it, except its audit events. Returns the reason if it has to stay, or undefined if it was already gone. */
+  deleteAgreement(tenantId: string, id: string, decide: DecideDeletion): Promise<StoredDeletion | string | undefined>;
+  listContractDeletions(tenantId: string, limit: number): Promise<ContractDeletion[]>;
+  listDeletionsWithFiles(limit: number): Promise<StoredDeletion[]>;
+  saveDeletionFiles(id: string, pendingFiles: string[]): Promise<void>;
   listAgreements(tenantId: string): Promise<Agreement[]>;
   getAgreement(tenantId: string, id: string): Promise<Agreement | undefined>;
   findAgreementByVerificationCode(code: string): Promise<Agreement | undefined>;
@@ -165,11 +192,21 @@ export interface Repository {
   saveIntegrationSession(session: IntegrationSession): Promise<void>;
   listNotifications(tenantId: string, recipientPersonId: string): Promise<Notification[]>;
   saveNotification(notification: Notification): Promise<void>;
-  createNotification(notification: Notification, outbox: NotificationOutbox): Promise<void>;
+  /** Does nothing and returns false when a notification with this id already exists. */
+  createNotification(notification: Notification, outbox: NotificationOutbox): Promise<boolean>;
+  /** Signed contracts, made here or elsewhere, with a key date in the range (both ends included). */
+  listContractsWithKeyDates(tenantId: string, from: string, until: string): Promise<DatedContract[]>;
   listNotificationDeliveries(tenantId: string, limit: number): Promise<NotificationOutbox[]>;
   getNotificationDelivery(tenantId: string, id: string): Promise<NotificationOutbox | undefined>;
   claimPendingOutbox(limit: number): Promise<NotificationOutbox[]>;
   saveOutbox(item: NotificationOutbox): Promise<void>;
+  /** Does nothing and returns false when an email with this id already exists. */
+  createEmail(item: EmailOutbox): Promise<boolean>;
+  getEmail(id: string): Promise<EmailOutbox | undefined>;
+  listEmailsFor(subjectIds: string[]): Promise<EmailOutbox[]>;
+  claimEmails(limit: number): Promise<EmailOutbox[]>;
+  saveEmail(item: EmailOutbox): Promise<void>;
+  listAgreementsAwaitingSignature(tenantId: string): Promise<Agreement[]>;
   deliveryQueueStats(): Promise<DeliveryQueueStats>;
   findAccountByIdentity(provider: 'dev' | 'oidc', issuer: string, subject: string): Promise<Account | undefined>;
   findOrCreateAccountByIdentity(provider: 'dev' | 'oidc', issuer: string, subject: string, email: string, displayName: string, companySsoEntityId?: string): Promise<Account>;
@@ -179,6 +216,7 @@ export interface Repository {
   getCustomerEntity(id: string): Promise<CustomerEntity | undefined>;
   findCustomerEntityBySlug(slug: string): Promise<CustomerEntity | undefined>;
   createCustomerEntity(input: CreateCustomerEntityInput): Promise<CustomerEntity>;
+  listCustomerEntities(): Promise<CustomerEntity[]>;
   saveCustomerEntity(entity: CustomerEntity): Promise<void>;
   getInstallation(): Promise<InstallationRecord>;
   changeInstallation(change: InstallationChange): Promise<InstallationRecord>;
@@ -200,6 +238,9 @@ export interface Repository {
   getEntityMemberInvitationByTokenHash(tokenHash: string): Promise<EntityMemberInvitation | undefined>;
   listEntityMemberInvitations(entityId: string): Promise<EntityMemberInvitation[]>;
   saveEntityMemberInvitation(invitation: EntityMemberInvitation): Promise<void>;
+  /** Pending invitations whose person asked for a sign-in account since the given time. */
+  listSignInAccountRequests(since: string): Promise<EntityMemberInvitation[]>;
+  getEntityMemberInvitation(id: string): Promise<EntityMemberInvitation | undefined>;
   createRecipientLoginChallenge(challenge: RecipientLoginChallenge): Promise<void>;
   getRecipientLoginChallenge(id: string): Promise<RecipientLoginChallenge | undefined>;
   listRecipientLoginChallenges(email: string): Promise<RecipientLoginChallenge[]>;
@@ -223,6 +264,14 @@ export function knownFields(text: string, fields: AgreementFields): AgreementFie
   if (unknown.length) throw new Error(`This document has no field named ${unknown.join(', ')}.`);
   return Object.fromEntries(Object.entries(fields).filter(([, value]) => value.trim()));
 }
+const storageKeys = (files: Array<{ storageKey: string | null } | undefined>) => files.flatMap((file) => file?.storageKey ? [file.storageKey] : []);
+const documentsOf = (agreement: Agreement) => [...new Set([agreement.document?.sha256, agreement.documentDraft?.sha256].filter((sha256) => sha256 !== undefined))];
+const isUnsent = (item: { status: WebhookDelivery['status'] }) => ['pending', 'sending', 'failed'].includes(item.status);
+const webhookIsAbout = (item: WebhookDelivery, agreementId: string) => item.payload.includes(`"agreementId":"${agreementId}"`);
+/** Someone else saved the contract after this copy of it was read. Nothing was written. */
+export class ContractChangedError extends Error {
+  constructor(message = 'Someone else changed this contract while you were working. Reload it to see their changes, then try again.') { super(message); }
+}
 function assertSigningWriteIsCurrent(stored: Agreement, incoming: Agreement): void {
   if (stored.revision !== incoming.revision || stored.contentSha256 !== incoming.contentSha256 || stored.signingEnvelope?.id !== incoming.signingEnvelope?.id) throw new Error('The signing revision changed. Refresh the agreement before signing.');
   for (const storedParticipant of stored.participants.filter((item) => item.signature)) {
@@ -238,6 +287,7 @@ export class MemoryRepository implements Repository {
   protected companyPositions = new Map<string, CompanyPositions>();
   protected externalContracts = new Map<string, ExternalContract>();
   protected externalContractFiles = new Map<string, StoredDocument>();
+  protected contractDeletions: StoredDeletion[] = [];
   protected agreements: Agreement[] = [];
   protected webhooks: WebhookEndpoint[] = [];
   protected webhookDeliveries: WebhookDelivery[] = [];
@@ -262,6 +312,7 @@ export class MemoryRepository implements Repository {
   protected agreementAccess: AgreementAccess[] = [];
   protected accessChallenges: AccessChallenge[] = [];
   protected entityMemberInvitations: EntityMemberInvitation[] = [];
+  protected emailOutbox: EmailOutbox[] = [];
   protected recipientLoginChallenges: RecipientLoginChallenge[] = [];
   protected passkeyCredentials: PasskeyCredential[] = [];
   protected passkeyChallenges: PasskeyChallenge[] = [];
@@ -314,7 +365,8 @@ export class MemoryRepository implements Repository {
   async getExternalContract(tenantId: string, id: string): Promise<ExternalContract | undefined> {
     const contract = this.externalContracts.get(id); return contract?.tenantId === tenantId ? structuredClone(contract) : undefined;
   }
-  async saveExternalContract(contract: ExternalContract, file?: StoredDocument | null): Promise<void> {
+  async saveExternalContract(contract: ExternalContract, file?: StoredDocument | null, previousUpdatedAt?: string): Promise<void> {
+    if (previousUpdatedAt && this.externalContracts.get(contract.id)?.updatedAt !== previousUpdatedAt) throw new ContractChangedError();
     this.externalContracts.set(contract.id, ExternalContractSchema.parse(contract));
     if (file) this.externalContractFiles.set(contract.id, structuredClone(file));
     else if (file === null) this.externalContractFiles.delete(contract.id);
@@ -322,9 +374,56 @@ export class MemoryRepository implements Repository {
   async getExternalContractFile(tenantId: string, id: string): Promise<StoredDocument | undefined> {
     return await this.getExternalContract(tenantId, id) ? structuredClone(this.externalContractFiles.get(id)) : undefined;
   }
-  async deleteExternalContract(tenantId: string, id: string): Promise<void> {
-    if (await this.getExternalContract(tenantId, id)) { this.externalContracts.delete(id); this.externalContractFiles.delete(id); }
+  async deleteExternalContract(deletion: ContractDeletion): Promise<StoredDeletion | undefined> {
+    const { tenantId, contractId: id } = deletion;
+    if (this.externalContracts.get(id)?.tenantId !== tenantId) return undefined;
+    const stored = { ...ContractDeletionSchema.parse(deletion), pendingFiles: storageKeys([this.externalContractFiles.get(id)]) };
+    this.externalContracts.delete(id); this.externalContractFiles.delete(id); this.contractDeletions.push(stored);
+    return structuredClone(stored);
   }
+
+  async getAgreementDeletionState(tenantId: string, id: string): Promise<AgreementDeletionState | undefined> {
+    const agreement = this.agreements.find((item) => item.tenantId === tenantId && item.id === id);
+    if (!agreement) return undefined;
+    const notes = new Set(this.notifications.filter((item) => item.agreementId === id).map((item) => item.id));
+    return structuredClone({
+      agreement, artifacts: this.agreementArtifacts.filter((item) => item.agreementId === id), evidence: this.signatureEvidence.filter((item) => item.agreementId === id),
+      unsent: this.notificationOutbox.filter((item) => notes.has(item.notificationId) && isUnsent(item)).length + this.webhookDeliveries.filter((item) => webhookIsAbout(item, id) && isUnsent(item)).length,
+    });
+  }
+
+  async deleteAgreement(tenantId: string, id: string, decide: DecideDeletion): Promise<StoredDeletion | string | undefined> {
+    const state = await this.getAgreementDeletionState(tenantId, id);
+    if (!state) return undefined;
+    const decision = decide(state); if (typeof decision === 'string') return decision;
+    this.agreements = this.agreements.filter((item) => item.id !== id);
+    const documents = documentsOf(state.agreement).filter((sha256) => !this.templates.some((item) => item.id.startsWith(`${tenantId}:`) && item.document?.sha256 === sha256)
+      && !this.agreements.some((item) => item.tenantId === tenantId && documentsOf(item).includes(sha256)));
+    const stored = { ...ContractDeletionSchema.parse(decision.deletion), pendingFiles: storageKeys([...state.artifacts, ...documents.map((sha256) => this.documents.get(`${tenantId}:${sha256}`))]) };
+    for (const sha256 of documents) this.documents.delete(`${tenantId}:${sha256}`);
+    const notes = new Set(this.notifications.filter((item) => item.agreementId === id).map((item) => item.id));
+    this.agreementArtifacts = this.agreementArtifacts.filter((item) => item.agreementId !== id);
+    this.signatureEvidence = this.signatureEvidence.filter((item) => item.agreementId !== id);
+    const invited = new Set(this.invitations.filter((item) => item.agreementId === id).map((item) => item.id));
+    this.emailOutbox = this.emailOutbox.filter((item) => !item.subjectId || !invited.has(item.subjectId));
+    this.invitations = this.invitations.filter((item) => item.agreementId !== id);
+    const access = new Set(this.agreementAccess.filter((item) => item.agreementId === id).map((item) => item.id));
+    this.accessChallenges = this.accessChallenges.filter((item) => !access.has(item.agreementAccessId));
+    this.agreementAccess = this.agreementAccess.filter((item) => !access.has(item.id));
+    this.integrationSessions = this.integrationSessions.filter((item) => item.agreementId !== id);
+    this.passkeyChallenges = this.passkeyChallenges.filter((item) => item.signing?.agreementId !== id);
+    this.notificationOutbox = this.notificationOutbox.filter((item) => !notes.has(item.notificationId));
+    this.notifications = this.notifications.filter((item) => !notes.has(item.id));
+    this.webhookDeliveries = this.webhookDeliveries.filter((item) => !webhookIsAbout(item, id));
+    this.agreementAuditEvents.push(AgreementAuditEventSchema.parse(decision.event)); this.contractDeletions.push(stored);
+    return structuredClone(stored);
+  }
+
+  async listContractDeletions(tenantId: string, limit: number): Promise<ContractDeletion[]> {
+    return this.contractDeletions.filter((item) => item.tenantId === tenantId).sort((a, b) => b.deletedAt.localeCompare(a.deletedAt)).slice(0, limit).map((item) => ContractDeletionSchema.parse(item));
+  }
+  async listDeletionsWithFiles(limit: number): Promise<StoredDeletion[]> { return structuredClone(this.contractDeletions.filter((item) => item.pendingFiles.length).slice(0, limit)); }
+  async saveDeletionFiles(id: string, pendingFiles: string[]): Promise<void> { const deletion = this.contractDeletions.find((item) => item.id === id); if (deletion) deletion.pendingFiles = [...pendingFiles]; }
 
   async listAgreements(tenantId: string): Promise<Agreement[]> {
     return this.agreements.filter((agreement) => agreement.tenantId === tenantId).map((agreement) => structuredClone(agreement));
@@ -388,7 +487,14 @@ export class MemoryRepository implements Repository {
     AgreementSchema.parse(agreement);
     const index = this.agreements.findIndex((item) => item.id === agreement.id && item.tenantId === agreement.tenantId);
     if (index < 0) throw new Error('Agreement was not found.');
-    this.agreements[index] = structuredClone(agreement);
+    this.agreements[index] = this.nextVersion(this.agreements[index]!, agreement);
+  }
+
+  /** Refuses a copy that is behind the stored one. Key dates are saved on their own, so the stored ones stay. */
+  private nextVersion(stored: Agreement, incoming: Agreement): Agreement {
+    if (stored.version !== incoming.version) throw new ContractChangedError();
+    incoming.version += 1;
+    return structuredClone({ ...incoming, keyDates: stored.keyDates });
   }
 
   async saveAgreementKeyDates(tenantId: string, id: string, keyDates: KeyDates): Promise<void> {
@@ -482,7 +588,7 @@ export class MemoryRepository implements Repository {
     const agreementIndex = this.agreements.findIndex((item) => item.id === parsedAgreement.id && item.tenantId === parsedAgreement.tenantId);
     if (agreementIndex < 0) throw new Error('Agreement not found.');
     if (parsedEvidence.some((item) => item.status === 'active')) assertSigningWriteIsCurrent(this.agreements[agreementIndex]!, parsedAgreement);
-    this.agreements[agreementIndex] = structuredClone(parsedAgreement);
+    this.agreements[agreementIndex] = this.nextVersion(this.agreements[agreementIndex]!, agreement);
     if (!this.agreementAuditEvents.some((item) => item.id === parsedEvent.id)) this.agreementAuditEvents.push(parsedEvent);
     this.webhookDeliveries.push(...parsedDeliveries);
     for (const evidence of parsedEvidence) if (!this.signatureEvidence.some((item) => item.id === evidence.id)) this.signatureEvidence.push(evidence);
@@ -513,11 +619,24 @@ export class MemoryRepository implements Repository {
   async saveIntegrationSession(session: IntegrationSession) { const index = this.integrationSessions.findIndex((item) => item.id === session.id); if (index < 0) throw new Error('Integration session not found.'); this.integrationSessions[index] = IntegrationSessionSchema.parse(session); }
   async listNotifications(tenantId: string, recipientPersonId: string) { return this.notifications.filter((item) => item.tenantId === tenantId && item.recipientPersonId === recipientPersonId).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map((item) => structuredClone(item)); }
   async saveNotification(notification: Notification) { const index = this.notifications.findIndex((item) => item.id === notification.id); if (index < 0) throw new Error('Notification not found.'); this.notifications[index] = NotificationSchema.parse(notification); }
-  async createNotification(notification: Notification, outbox: NotificationOutbox) { this.notifications.push(NotificationSchema.parse(notification)); this.notificationOutbox.push(NotificationOutboxSchema.parse(outbox)); }
+  async listContractsWithKeyDates(tenantId: string, from: string, until: string): Promise<DatedContract[]> {
+    const due = (dates: KeyDates | null) => [dates?.expiresOn, dates?.renewsOn].some((date) => date && date >= from && date <= until);
+    return [
+      ...this.agreements.filter((item) => item.tenantId === tenantId && item.status === 'executed' && due(item.keyDates)).map((item) => ({ source: 'agreement' as const, id: item.id, title: item.title, counterparty: null, keyDates: structuredClone(item.keyDates!), contract: structuredClone(item) })),
+      ...[...this.externalContracts.values()].filter((item) => item.tenantId === tenantId && due(item)).map((item) => ({ source: 'external' as const, id: item.id, title: item.title, counterparty: item.counterparty, keyDates: { expiresOn: item.expiresOn, renewsOn: item.renewsOn }, contract: structuredClone(item) })),
+    ];
+  }
+  async createNotification(notification: Notification, outbox: NotificationOutbox) { if (this.notifications.some((item) => item.id === notification.id)) return false; this.notifications.push(NotificationSchema.parse(notification)); this.notificationOutbox.push(NotificationOutboxSchema.parse(outbox)); return true; }
   async listNotificationDeliveries(tenantId: string, limit: number) { const ids = new Set(this.notifications.filter((item) => item.tenantId === tenantId).map((item) => item.id)); return this.notificationOutbox.filter((item) => ids.has(item.notificationId)).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, limit).map((item) => structuredClone(item)); }
   async getNotificationDelivery(tenantId: string, id: string) { const ids = new Set(this.notifications.filter((item) => item.tenantId === tenantId).map((item) => item.id)); const item = this.notificationOutbox.find((value) => value.id === id && ids.has(value.notificationId)); return item ? structuredClone(item) : undefined; }
   async claimPendingOutbox(limit: number) { const claimed = this.notificationOutbox.filter((item) => ['pending', 'failed', 'sending'].includes(item.status) && item.nextAttemptAt <= now()).sort((a, b) => a.nextAttemptAt.localeCompare(b.nextAttemptAt)).slice(0, limit); for (const item of claimed) { item.status = 'sending'; item.attempts += 1; item.nextAttemptAt = new Date(Date.now() + 60_000).toISOString(); } return claimed.map((item) => structuredClone(item)); }
   async saveOutbox(item: NotificationOutbox) { const index = this.notificationOutbox.findIndex((value) => value.id === item.id); if (index < 0) throw new Error('Outbox item not found.'); this.notificationOutbox[index] = NotificationOutboxSchema.parse(item); }
+  async createEmail(item: EmailOutbox) { if (this.emailOutbox.some((value) => value.id === item.id)) return false; this.emailOutbox.push(EmailOutboxSchema.parse(item)); return true; }
+  async getEmail(id: string) { const value = this.emailOutbox.find((item) => item.id === id); return value ? structuredClone(value) : undefined; }
+  async listEmailsFor(subjectIds: string[]) { return this.emailOutbox.filter((item) => item.subjectId !== null && subjectIds.includes(item.subjectId)).map((item) => structuredClone(item)); }
+  async claimEmails(limit: number) { const claimed = this.emailOutbox.filter((item) => ['pending', 'failed', 'sending'].includes(item.status) && item.nextAttemptAt <= now()).slice(0, limit); for (const item of claimed) { item.status = 'sending'; item.attempts += 1; item.nextAttemptAt = new Date(Date.now() + 60_000).toISOString(); } return claimed.map((item) => structuredClone(item)); }
+  async saveEmail(item: EmailOutbox) { const index = this.emailOutbox.findIndex((value) => value.id === item.id); if (index < 0) throw new Error('Email not found.'); this.emailOutbox[index] = EmailOutboxSchema.parse(item); }
+  async listAgreementsAwaitingSignature(tenantId: string) { return (await this.listAgreements(tenantId)).filter((item) => item.status === 'out_for_signature' || item.status === 'partially_signed'); }
   async deliveryQueueStats(): Promise<DeliveryQueueStats> {
     const summarize = <T extends { status: string; createdAt: string }>(items: T[]) => ({
       pending: items.filter((item) => item.status === 'pending').length,
@@ -525,7 +644,7 @@ export class MemoryRepository implements Repository {
       deadLetter: items.filter((item) => item.status === 'dead_letter').length,
       oldestQueuedAt: items.filter((item) => ['pending', 'failed', 'sending'].includes(item.status)).sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0]?.createdAt ?? null,
     });
-    return { notification: summarize(this.notificationOutbox), webhook: summarize(this.webhookDeliveries) };
+    return { notification: summarize(this.notificationOutbox), webhook: summarize(this.webhookDeliveries), email: summarize(this.emailOutbox) };
   }
   async findAccountByIdentity(provider: 'dev' | 'oidc', issuer: string, subject: string) {
     const identity = this.authIdentities.find((item) => item.provider === provider && item.issuer === issuer && item.subject === subject);
@@ -563,6 +682,7 @@ export class MemoryRepository implements Repository {
     if (this.customerEntities.some((item) => item.slug === input.slug)) throw new Error('An entity with this slug already exists.');
     const value = CustomerEntitySchema.parse({ ...input, id: input.id ?? `org_${randomUUID()}`, createdAt: now() }); this.customerEntities.push(value); return structuredClone(value);
   }
+  async listCustomerEntities() { return structuredClone(this.customerEntities); }
   async saveCustomerEntity(entity: CustomerEntity) {
     const value = CustomerEntitySchema.parse(entity);
     const index = this.customerEntities.findIndex((item) => item.id === value.id);
@@ -595,6 +715,8 @@ export class MemoryRepository implements Repository {
   async saveEntityMembership(membership: EntityMembership) { const index = this.entityMemberships.findIndex((item) => item.id === membership.id); if (index < 0) throw new Error('Entity membership not found.'); this.entityMemberships[index] = EntityMembershipSchema.parse(membership); }
   async createEntityMemberInvitation(invitation: EntityMemberInvitation) { this.entityMemberInvitations.push(EntityMemberInvitationSchema.parse(invitation)); }
   async getEntityMemberInvitationByTokenHash(tokenHash: string) { const value = this.entityMemberInvitations.find((item) => item.tokenHash === tokenHash); return value ? structuredClone(value) : undefined; }
+  async listSignInAccountRequests(since: string) { return this.entityMemberInvitations.filter((item) => item.status === 'pending' && item.signInAccount?.status === 'requested' && item.signInAccount.requestedAt >= since).map((item) => structuredClone(item)); }
+  async getEntityMemberInvitation(id: string) { const value = this.entityMemberInvitations.find((item) => item.id === id); return value ? structuredClone(value) : undefined; }
   async listEntityMemberInvitations(entityId: string) { return this.entityMemberInvitations.filter((item) => item.entityId === entityId).map((item) => structuredClone(item)); }
   async saveEntityMemberInvitation(invitation: EntityMemberInvitation) { const index = this.entityMemberInvitations.findIndex((item) => item.id === invitation.id); if (index < 0) throw new Error('Entity member invitation not found.'); this.entityMemberInvitations[index] = EntityMemberInvitationSchema.parse(invitation); }
   async createRecipientLoginChallenge(challenge: RecipientLoginChallenge) { this.recipientLoginChallenges.push(RecipientLoginChallengeSchema.parse(challenge)); }
@@ -640,6 +762,10 @@ export class PostgresRepository extends MemoryRepository {
       CREATE TABLE IF NOT EXISTS external_contract_files (
         contract_id text PRIMARY KEY REFERENCES external_contracts (id) ON DELETE CASCADE, tenant_id text NOT NULL, payload jsonb NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS contract_deletions (
+        id text PRIMARY KEY, tenant_id text NOT NULL, payload jsonb NOT NULL, pending_files text[] NOT NULL DEFAULT '{}', deleted_at timestamptz NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS contract_deletions_tenant_idx ON contract_deletions (tenant_id, deleted_at DESC);
       CREATE TABLE IF NOT EXISTS agreements (
         id text PRIMARY KEY, tenant_id text NOT NULL, payload jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT now()
       );
@@ -688,6 +814,9 @@ export class PostgresRepository extends MemoryRepository {
       CREATE INDEX IF NOT EXISTS notifications_recipient_idx ON notifications (tenant_id, recipient_person_id, created_at DESC);
       CREATE TABLE IF NOT EXISTS notification_outbox (id text PRIMARY KEY, notification_id text NOT NULL, status text NOT NULL, next_attempt_at timestamptz NOT NULL, payload jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
       CREATE INDEX IF NOT EXISTS notification_outbox_pending_idx ON notification_outbox (status, next_attempt_at);
+      CREATE TABLE IF NOT EXISTS email_outbox (id text PRIMARY KEY, subject_id text, status text NOT NULL, next_attempt_at timestamptz NOT NULL, payload jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
+      CREATE INDEX IF NOT EXISTS email_outbox_pending_idx ON email_outbox (status, next_attempt_at);
+      CREATE INDEX IF NOT EXISTS email_outbox_subject_idx ON email_outbox (subject_id);
       CREATE TABLE IF NOT EXISTS accounts (id text PRIMARY KEY, email text UNIQUE NOT NULL, payload jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
       CREATE TABLE IF NOT EXISTS auth_identities (id text PRIMARY KEY, provider text NOT NULL, issuer text NOT NULL, subject text NOT NULL, account_id text NOT NULL, payload jsonb NOT NULL, UNIQUE (provider, issuer, subject));
       CREATE TABLE IF NOT EXISTS customer_entities (id text PRIMARY KEY, slug text UNIQUE NOT NULL, payload jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
@@ -794,12 +923,15 @@ export class PostgresRepository extends MemoryRepository {
     return result.rows[0] ? ExternalContractSchema.parse(result.rows[0].payload) : undefined;
   }
 
-  override async saveExternalContract(contract: ExternalContract, file?: StoredDocument | null): Promise<void> {
+  override async saveExternalContract(contract: ExternalContract, file?: StoredDocument | null, previousUpdatedAt?: string): Promise<void> {
     ExternalContractSchema.parse(contract);
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
-      await client.query('INSERT INTO external_contracts (id, tenant_id, payload) VALUES ($1, $2, $3) ON CONFLICT (id) DO UPDATE SET payload = excluded.payload, updated_at = now() WHERE external_contracts.tenant_id = excluded.tenant_id', [contract.id, contract.tenantId, JSON.stringify(contract)]);
+      if (previousUpdatedAt) {
+        const saved = await client.query("UPDATE external_contracts SET payload = $3, updated_at = now() WHERE id = $1 AND tenant_id = $2 AND payload->>'updatedAt' = $4", [contract.id, contract.tenantId, JSON.stringify(contract), previousUpdatedAt]);
+        if (saved.rowCount !== 1) throw new ContractChangedError();
+      } else await client.query('INSERT INTO external_contracts (id, tenant_id, payload) VALUES ($1, $2, $3) ON CONFLICT (id) DO UPDATE SET payload = excluded.payload, updated_at = now() WHERE external_contracts.tenant_id = excluded.tenant_id', [contract.id, contract.tenantId, JSON.stringify(contract)]);
       if (file) await client.query('INSERT INTO external_contract_files (contract_id, tenant_id, payload) VALUES ($1, $2, $3) ON CONFLICT (contract_id) DO UPDATE SET payload = excluded.payload', [contract.id, contract.tenantId, JSON.stringify(file)]);
       else if (file === null) await client.query('DELETE FROM external_contract_files WHERE contract_id = $1 AND tenant_id = $2', [contract.id, contract.tenantId]);
       await client.query('COMMIT');
@@ -811,8 +943,85 @@ export class PostgresRepository extends MemoryRepository {
     return result.rows[0]?.payload as StoredDocument | undefined;
   }
 
-  override async deleteExternalContract(tenantId: string, id: string): Promise<void> {
-    await this.pool.query('DELETE FROM external_contracts WHERE tenant_id = $1 AND id = $2', [tenantId, id]);
+  private async transaction<T>(work: (client: PoolClient) => Promise<T>): Promise<T> {
+    const client = await this.pool.connect();
+    try { await client.query('BEGIN'); const result = await work(client); await client.query('COMMIT'); return result; }
+    catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
+  }
+
+  private async logDeletion(client: PoolClient, deletion: ContractDeletion, files: Array<{ storageKey: string | null } | undefined>): Promise<StoredDeletion> {
+    const parsed = ContractDeletionSchema.parse(deletion); const pendingFiles = storageKeys(files);
+    await client.query('INSERT INTO contract_deletions (id, tenant_id, payload, pending_files, deleted_at) VALUES ($1, $2, $3, $4, $5)', [parsed.id, parsed.tenantId, JSON.stringify(parsed), pendingFiles, parsed.deletedAt]);
+    return { ...parsed, pendingFiles };
+  }
+
+  override async deleteExternalContract(deletion: ContractDeletion): Promise<StoredDeletion | undefined> {
+    const key = [deletion.tenantId, deletion.contractId];
+    return this.transaction(async (client) => {
+      const locked = await client.query('SELECT id FROM external_contracts WHERE tenant_id = $1 AND id = $2 FOR UPDATE', key);
+      if (!locked.rows[0]) return undefined;
+      const file = await client.query('SELECT payload FROM external_contract_files WHERE tenant_id = $1 AND contract_id = $2', key);
+      await client.query('DELETE FROM external_contracts WHERE tenant_id = $1 AND id = $2', key);
+      return this.logDeletion(client, deletion, [file.rows[0]?.payload as StoredDocument | undefined]);
+    });
+  }
+
+  private async deletionState(client: Pool | PoolClient, tenantId: string, id: string, lock = ''): Promise<AgreementDeletionState | undefined> {
+    const key = [tenantId, id];
+    const found = await client.query(`SELECT payload FROM agreements WHERE tenant_id = $1 AND id = $2 ${lock}`, key);
+    if (!found.rows[0]) return undefined;
+    const artifacts = await client.query('SELECT payload FROM agreement_artifacts WHERE tenant_id = $1 AND agreement_id = $2', key);
+    const evidence = await client.query('SELECT payload FROM signature_evidence WHERE tenant_id = $1 AND agreement_id = $2', key);
+    const unsent = await client.query(`SELECT
+      (SELECT count(*) FROM notification_outbox AS outbox JOIN notifications AS note ON note.id = outbox.notification_id WHERE note.tenant_id = $1 AND note.payload->>'agreementId' = $2 AND outbox.status IN ('pending','sending','failed'))
+      + (SELECT count(*) FROM webhook_deliveries WHERE tenant_id = $1 AND status IN ('pending','sending','failed') AND strpos(payload->>'payload', $3) > 0) AS total`, [...key, `"agreementId":"${id}"`]);
+    return {
+      agreement: AgreementSchema.parse(found.rows[0].payload), artifacts: artifacts.rows.map((row) => AgreementArtifactSchema.parse(row.payload)),
+      evidence: evidence.rows.map((row) => SignatureEvidenceSchema.parse(row.payload)), unsent: Number(unsent.rows[0].total),
+    };
+  }
+
+  override async getAgreementDeletionState(tenantId: string, id: string): Promise<AgreementDeletionState | undefined> { return this.deletionState(this.pool, tenantId, id); }
+
+  override async deleteAgreement(tenantId: string, id: string, decide: DecideDeletion): Promise<StoredDeletion | string | undefined> {
+    return this.transaction(async (client) => {
+      const state = await this.deletionState(client, tenantId, id, 'FOR UPDATE');
+      if (!state) return undefined;
+      const decision = decide(state); if (typeof decision === 'string') return decision;
+      const key = [tenantId, id];
+      await client.query("DELETE FROM notification_outbox WHERE notification_id IN (SELECT id FROM notifications WHERE tenant_id = $1 AND payload->>'agreementId' = $2)", key);
+      await client.query("DELETE FROM notifications WHERE tenant_id = $1 AND payload->>'agreementId' = $2", key);
+      await client.query("DELETE FROM webhook_deliveries WHERE tenant_id = $1 AND strpos(payload->>'payload', $2) > 0", [tenantId, `"agreementId":"${id}"`]);
+      await client.query('DELETE FROM email_outbox WHERE subject_id IN (SELECT id FROM invitations WHERE tenant_id = $1 AND agreement_id = $2)', key);
+      for (const table of ['agreement_artifacts', 'signature_evidence', 'invitations']) await client.query(`DELETE FROM ${table} WHERE tenant_id = $1 AND agreement_id = $2`, key);
+      await client.query("DELETE FROM access_challenges WHERE payload->>'agreementAccessId' IN (SELECT id FROM agreement_access WHERE agreement_id = $1)", [id]);
+      await client.query('DELETE FROM agreement_access WHERE agreement_id = $1', [id]);
+      await client.query("DELETE FROM integration_sessions WHERE tenant_id = $1 AND payload->>'agreementId' = $2", key);
+      await client.query("DELETE FROM passkey_challenges WHERE payload->'signing'->>'agreementId' = $1", [id]);
+      await client.query('DELETE FROM agreements WHERE tenant_id = $1 AND id = $2', key);
+      // A Word file is shared by everything with the same bytes, such as the template it came from.
+      const documents = await client.query(`DELETE FROM documents AS document WHERE tenant_id = $1 AND sha256 = ANY($2)
+        AND NOT EXISTS (SELECT 1 FROM templates WHERE tenant_id = $1 AND payload->'document'->>'sha256' = document.sha256)
+        AND NOT EXISTS (SELECT 1 FROM agreements WHERE tenant_id = $1 AND document.sha256 IN (payload->'document'->>'sha256', payload->'documentDraft'->>'sha256'))
+        RETURNING payload`, [tenantId, documentsOf(state.agreement)]);
+      const event = AgreementAuditEventSchema.parse(decision.event);
+      await client.query('INSERT INTO agreement_audit_events (id,tenant_id,agreement_id,event_type,payload,created_at) VALUES ($1,$2,$3,$4,$5,$6)', [event.id, event.tenantId, event.agreementId, event.type, JSON.stringify(event), event.createdAt]);
+      return this.logDeletion(client, decision.deletion, [...state.artifacts, ...documents.rows.map((row) => row.payload as StoredDocument)]);
+    });
+  }
+
+  override async listContractDeletions(tenantId: string, limit: number): Promise<ContractDeletion[]> {
+    const result = await this.pool.query('SELECT payload FROM contract_deletions WHERE tenant_id = $1 ORDER BY deleted_at DESC LIMIT $2', [tenantId, limit]);
+    return result.rows.map((row) => ContractDeletionSchema.parse(row.payload));
+  }
+
+  override async listDeletionsWithFiles(limit: number): Promise<StoredDeletion[]> {
+    const result = await this.pool.query("SELECT payload, pending_files FROM contract_deletions WHERE pending_files <> '{}' ORDER BY deleted_at LIMIT $1", [limit]);
+    return result.rows.map((row) => ({ ...ContractDeletionSchema.parse(row.payload), pendingFiles: row.pending_files as string[] }));
+  }
+
+  override async saveDeletionFiles(id: string, pendingFiles: string[]): Promise<void> {
+    await this.pool.query('UPDATE contract_deletions SET pending_files = $2 WHERE id = $1', [id, pendingFiles]);
   }
 
   override async listAgreements(tenantId: string): Promise<Agreement[]> {
@@ -854,7 +1063,17 @@ export class PostgresRepository extends MemoryRepository {
 
   override async saveAgreement(agreement: Agreement): Promise<void> {
     AgreementSchema.parse(agreement);
-    await this.pool.query('UPDATE agreements SET payload = $1, updated_at = now() WHERE id = $2 AND tenant_id = $3', [JSON.stringify(agreement), agreement.id, agreement.tenantId]);
+    await this.writeAgreement(this.pool, agreement);
+    agreement.version += 1;
+  }
+
+  /** One statement checks the version and writes, so of two saves from the same copy only the first succeeds. Key dates are saved on their own, so the stored ones stay. */
+  private async writeAgreement(database: Pick<Pool, 'query'>, agreement: Agreement): Promise<void> {
+    const saved = await database.query("UPDATE agreements SET payload = jsonb_set($1::jsonb, '{keyDates}', COALESCE(payload->'keyDates', 'null'::jsonb)), updated_at = now() WHERE id = $2 AND tenant_id = $3 AND COALESCE((payload->>'version')::int, 0) = $4", [JSON.stringify({ ...agreement, version: agreement.version + 1 }), agreement.id, agreement.tenantId, agreement.version]);
+    if (saved.rowCount !== 1) {
+      const exists = await database.query('SELECT 1 FROM agreements WHERE id = $1 AND tenant_id = $2', [agreement.id, agreement.tenantId]);
+      throw exists.rowCount ? new ContractChangedError() : new Error('Agreement was not found.');
+    }
   }
 
   override async saveAgreementKeyDates(tenantId: string, id: string, keyDates: KeyDates): Promise<void> {
@@ -975,12 +1194,12 @@ export class PostgresRepository extends MemoryRepository {
         if (!locked.rows[0]) throw new Error('Agreement was not found.');
         assertSigningWriteIsCurrent(AgreementSchema.parse(locked.rows[0].payload), agreement);
       }
-      const saved = await client.query('UPDATE agreements SET payload=$1,updated_at=now() WHERE id=$2 AND tenant_id=$3', [JSON.stringify(agreement), agreement.id, agreement.tenantId]);
-      if (saved.rowCount !== 1) throw new Error('Agreement was not found.');
+      await this.writeAgreement(client, agreement);
       await client.query('INSERT INTO agreement_audit_events (id,tenant_id,agreement_id,event_type,payload,created_at) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (id) DO NOTHING', [event.id, event.tenantId, event.agreementId, event.type, JSON.stringify(event), event.createdAt]);
       for (const delivery of deliveries) await client.query('INSERT INTO webhook_deliveries (id,tenant_id,endpoint_id,event_id,status,next_attempt_at,payload) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (endpoint_id,event_id) DO NOTHING', [delivery.id, delivery.tenantId, delivery.endpointId, delivery.eventId, delivery.status, delivery.nextAttemptAt, JSON.stringify(delivery)]);
       for (const evidence of signatureEvidence) await client.query('INSERT INTO signature_evidence (id,tenant_id,agreement_id,participant_id,status,payload,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (id) DO NOTHING', [evidence.id, evidence.tenantId, evidence.agreementId, evidence.participantId, evidence.status, JSON.stringify(evidence), evidence.createdAt]);
       await client.query('COMMIT');
+      agreement.version += 1;
     } catch (error) {
       await client.query('ROLLBACK'); throw error;
     } finally { client.release(); }
@@ -1014,17 +1233,39 @@ export class PostgresRepository extends MemoryRepository {
   override async saveIntegrationSession(session: IntegrationSession) { IntegrationSessionSchema.parse(session); await this.pool.query('UPDATE integration_sessions SET payload=$1 WHERE id=$2',[JSON.stringify(session),session.id]); }
   override async listNotifications(tenantId: string, recipientPersonId: string) { const result = await this.pool.query('SELECT payload FROM notifications WHERE tenant_id=$1 AND recipient_person_id=$2 ORDER BY created_at DESC LIMIT 100',[tenantId,recipientPersonId]); return result.rows.map((row) => NotificationSchema.parse(row.payload)); }
   override async saveNotification(notification: Notification) { NotificationSchema.parse(notification); await this.pool.query('UPDATE notifications SET payload=$1 WHERE id=$2',[JSON.stringify(notification),notification.id]); }
-  override async createNotification(notification: Notification, outbox: NotificationOutbox) { NotificationSchema.parse(notification); NotificationOutboxSchema.parse(outbox); const client = await this.pool.connect(); try { await client.query('BEGIN'); await client.query('INSERT INTO notifications (id,tenant_id,recipient_person_id,payload) VALUES ($1,$2,$3,$4)',[notification.id,notification.tenantId,notification.recipientPersonId,JSON.stringify(notification)]); await client.query('INSERT INTO notification_outbox (id,notification_id,status,next_attempt_at,payload) VALUES ($1,$2,$3,$4,$5)',[outbox.id,outbox.notificationId,outbox.status,outbox.nextAttemptAt,JSON.stringify(outbox)]); await client.query('COMMIT'); } catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); } }
+  override async listContractsWithKeyDates(tenantId: string, from: string, until: string): Promise<DatedContract[]> {
+    // Dates are stored as YYYY-MM-DD, so they compare correctly as text.
+    const result = await this.pool.query(`
+      SELECT 'agreement' AS source, id, payload->>'title' AS title, NULL AS counterparty, payload->'keyDates'->>'expiresOn' AS expires_on, payload->'keyDates'->>'renewsOn' AS renews_on, payload
+        FROM agreements WHERE tenant_id = $1 AND payload->>'status' = 'executed'
+          AND (payload->'keyDates'->>'expiresOn' BETWEEN $2 AND $3 OR payload->'keyDates'->>'renewsOn' BETWEEN $2 AND $3)
+      UNION ALL
+      SELECT 'external', id, payload->>'title', payload->>'counterparty', payload->>'expiresOn', payload->>'renewsOn', payload
+        FROM external_contracts WHERE tenant_id = $1 AND (payload->>'expiresOn' BETWEEN $2 AND $3 OR payload->>'renewsOn' BETWEEN $2 AND $3)`, [tenantId, from, until]);
+    return result.rows.map((row) => ({ source: row.source, id: row.id, title: row.title, counterparty: row.counterparty, keyDates: { expiresOn: row.expires_on, renewsOn: row.renews_on }, contract: row.source === 'agreement' ? AgreementSchema.parse(row.payload) : ExternalContractSchema.parse(row.payload) }));
+  }
+  override async createNotification(notification: Notification, outbox: NotificationOutbox) { NotificationSchema.parse(notification); NotificationOutboxSchema.parse(outbox); const client = await this.pool.connect(); try { await client.query('BEGIN'); const added = await client.query('INSERT INTO notifications (id,tenant_id,recipient_person_id,payload) VALUES ($1,$2,$3,$4) ON CONFLICT (id) DO NOTHING',[notification.id,notification.tenantId,notification.recipientPersonId,JSON.stringify(notification)]); if (added.rowCount) await client.query('INSERT INTO notification_outbox (id,notification_id,status,next_attempt_at,payload) VALUES ($1,$2,$3,$4,$5)',[outbox.id,outbox.notificationId,outbox.status,outbox.nextAttemptAt,JSON.stringify(outbox)]); await client.query('COMMIT'); return Boolean(added.rowCount); } catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); } }
   override async listNotificationDeliveries(tenantId: string, limit: number) { const result = await this.pool.query('SELECT outbox.payload FROM notification_outbox outbox JOIN notifications notification ON notification.id=outbox.notification_id WHERE notification.tenant_id=$1 ORDER BY outbox.created_at DESC LIMIT $2', [tenantId, limit]); return result.rows.map((row) => NotificationOutboxSchema.parse(row.payload)); }
   override async getNotificationDelivery(tenantId: string, id: string) { const result = await this.pool.query('SELECT outbox.payload FROM notification_outbox outbox JOIN notifications notification ON notification.id=outbox.notification_id WHERE notification.tenant_id=$1 AND outbox.id=$2', [tenantId, id]); return result.rows[0] ? NotificationOutboxSchema.parse(result.rows[0].payload) : undefined; }
   override async claimPendingOutbox(limit: number) { const client = await this.pool.connect(); try { await client.query('BEGIN'); const result = await client.query("SELECT id,payload FROM notification_outbox WHERE status IN ('pending','failed','sending') AND next_attempt_at <= now() ORDER BY next_attempt_at FOR UPDATE SKIP LOCKED LIMIT $1", [limit]); const claimed = result.rows.map((row) => { const item = NotificationOutboxSchema.parse(row.payload); item.status = 'sending'; item.attempts += 1; item.nextAttemptAt = new Date(Date.now() + 60_000).toISOString(); return item; }); for (const item of claimed) await client.query('UPDATE notification_outbox SET payload=$1,status=$2,next_attempt_at=$3 WHERE id=$4', [JSON.stringify(item), item.status, item.nextAttemptAt, item.id]); await client.query('COMMIT'); return claimed; } catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); } }
   override async saveOutbox(item: NotificationOutbox) { NotificationOutboxSchema.parse(item); await this.pool.query('UPDATE notification_outbox SET payload=$1,status=$2,next_attempt_at=$3 WHERE id=$4',[JSON.stringify(item),item.status,item.nextAttemptAt,item.id]); }
+  override async createEmail(item: EmailOutbox) { EmailOutboxSchema.parse(item); const result = await this.pool.query('INSERT INTO email_outbox (id,subject_id,status,next_attempt_at,payload) VALUES ($1,$2,$3,$4,$5) ON CONFLICT (id) DO NOTHING', [item.id, item.subjectId, item.status, item.nextAttemptAt, JSON.stringify(item)]); return result.rowCount === 1; }
+  override async getEmail(id: string) { const result = await this.pool.query('SELECT payload FROM email_outbox WHERE id=$1', [id]); return result.rows[0] ? EmailOutboxSchema.parse(result.rows[0].payload) : undefined; }
+  override async listEmailsFor(subjectIds: string[]) { const result = await this.pool.query('SELECT payload FROM email_outbox WHERE subject_id = ANY($1)', [subjectIds]); return result.rows.map((row) => EmailOutboxSchema.parse(row.payload)); }
+  override async claimEmails(limit: number) {
+    const claim = { status: 'sending', nextAttemptAt: new Date(Date.now() + 60_000).toISOString() };
+    const result = await this.pool.query(`UPDATE email_outbox SET status=$1, next_attempt_at=$2, payload = payload || $3::jsonb || jsonb_build_object('attempts', (payload->>'attempts')::int + 1)
+      WHERE id IN (SELECT id FROM email_outbox WHERE status IN ('pending','failed','sending') AND next_attempt_at <= now() ORDER BY next_attempt_at FOR UPDATE SKIP LOCKED LIMIT $4) RETURNING payload`, [claim.status, claim.nextAttemptAt, JSON.stringify(claim), limit]);
+    return result.rows.map((row) => EmailOutboxSchema.parse(row.payload));
+  }
+  override async saveEmail(item: EmailOutbox) { EmailOutboxSchema.parse(item); await this.pool.query('UPDATE email_outbox SET payload=$1,status=$2,next_attempt_at=$3 WHERE id=$4', [JSON.stringify(item), item.status, item.nextAttemptAt, item.id]); }
+  override async listAgreementsAwaitingSignature(tenantId: string) { const result = await this.pool.query("SELECT payload FROM agreements WHERE tenant_id=$1 AND payload->>'status' IN ('out_for_signature','partially_signed')", [tenantId]); return result.rows.map((row) => AgreementSchema.parse(row.payload)); }
   override async deliveryQueueStats(): Promise<DeliveryQueueStats> {
-    const summarize = async (table: 'notification_outbox' | 'webhook_deliveries') => {
+    const summarize = async (table: 'notification_outbox' | 'webhook_deliveries' | 'email_outbox') => {
       const result = await this.pool.query(`SELECT count(*) FILTER (WHERE status='pending')::int AS pending, count(*) FILTER (WHERE status='failed')::int AS failed, count(*) FILTER (WHERE status='dead_letter')::int AS dead_letter, min(created_at) FILTER (WHERE status IN ('pending','failed','sending')) AS oldest_queued_at FROM ${table}`);
       const row = result.rows[0]; return { pending: row.pending, failed: row.failed, deadLetter: row.dead_letter, oldestQueuedAt: row.oldest_queued_at ? new Date(row.oldest_queued_at).toISOString() : null };
     };
-    const [notification, webhook] = await Promise.all([summarize('notification_outbox'), summarize('webhook_deliveries')]); return { notification, webhook };
+    const [notification, webhook, email] = await Promise.all([summarize('notification_outbox'), summarize('webhook_deliveries'), summarize('email_outbox')]); return { notification, webhook, email };
   }
   override async findAccountByIdentity(provider: 'dev' | 'oidc', issuer: string, subject: string) {
     const found = await this.pool.query('SELECT account.payload FROM auth_identities identity JOIN accounts account ON account.id=identity.account_id WHERE identity.provider=$1 AND identity.issuer=$2 AND identity.subject=$3', [provider, issuer, subject]);
@@ -1059,6 +1300,7 @@ export class PostgresRepository extends MemoryRepository {
   override async getCustomerEntity(id: string) { const result = await this.pool.query('SELECT payload FROM customer_entities WHERE id=$1', [id]); return result.rows[0] ? CustomerEntitySchema.parse(result.rows[0].payload) : undefined; }
   override async findCustomerEntityBySlug(slug: string) { const result = await this.pool.query('SELECT payload FROM customer_entities WHERE slug=$1', [slug]); return result.rows[0] ? CustomerEntitySchema.parse(result.rows[0].payload) : undefined; }
   override async createCustomerEntity(input: CreateCustomerEntityInput) { const entity = CustomerEntitySchema.parse({ ...input, id: input.id ?? `org_${randomUUID()}`, createdAt: now() }); await this.pool.query('INSERT INTO customer_entities (id,slug,payload) VALUES ($1,$2,$3)', [entity.id, entity.slug, JSON.stringify(entity)]); return entity; }
+  override async listCustomerEntities() { const result = await this.pool.query('SELECT payload FROM customer_entities'); return result.rows.map((row) => CustomerEntitySchema.parse(row.payload)); }
   override async saveCustomerEntity(entity: CustomerEntity) { const value = CustomerEntitySchema.parse(entity); await this.pool.query('UPDATE customer_entities SET payload=$1 WHERE id=$2', [JSON.stringify(value), value.id]); }
   override async getInstallation() { const result = await this.pool.query("SELECT payload FROM installation WHERE id='default'"); return InstallationRecordSchema.parse(result.rows[0]?.payload ?? {}); }
   override async changeInstallation(change: InstallationChange) {
@@ -1094,6 +1336,8 @@ export class PostgresRepository extends MemoryRepository {
   override async saveEntityMembership(membership: EntityMembership) { EntityMembershipSchema.parse(membership); await this.pool.query('UPDATE entity_memberships SET payload=$1 WHERE id=$2', [JSON.stringify(membership), membership.id]); }
   override async createEntityMemberInvitation(invitation: EntityMemberInvitation) { EntityMemberInvitationSchema.parse(invitation); await this.pool.query('INSERT INTO entity_member_invitations (id,entity_id,email,token_hash,payload) VALUES ($1,$2,$3,$4,$5)', [invitation.id, invitation.entityId, invitation.email, invitation.tokenHash, JSON.stringify(invitation)]); }
   override async getEntityMemberInvitationByTokenHash(tokenHash: string) { const result = await this.pool.query('SELECT payload FROM entity_member_invitations WHERE token_hash=$1', [tokenHash]); return result.rows[0] ? EntityMemberInvitationSchema.parse(result.rows[0].payload) : undefined; }
+  override async listSignInAccountRequests(since: string) { const result = await this.pool.query("SELECT payload FROM entity_member_invitations WHERE payload->>'status'='pending' AND payload->'signInAccount'->>'status'='requested' AND payload->'signInAccount'->>'requestedAt' >= $1", [since]); return result.rows.map((row) => EntityMemberInvitationSchema.parse(row.payload)); }
+  override async getEntityMemberInvitation(id: string) { const result = await this.pool.query('SELECT payload FROM entity_member_invitations WHERE id=$1', [id]); return result.rows[0] ? EntityMemberInvitationSchema.parse(result.rows[0].payload) : undefined; }
   override async listEntityMemberInvitations(entityId: string) { const result = await this.pool.query('SELECT payload FROM entity_member_invitations WHERE entity_id=$1 ORDER BY created_at DESC', [entityId]); return result.rows.map((row) => EntityMemberInvitationSchema.parse(row.payload)); }
   override async saveEntityMemberInvitation(invitation: EntityMemberInvitation) { EntityMemberInvitationSchema.parse(invitation); await this.pool.query('UPDATE entity_member_invitations SET payload=$1 WHERE id=$2', [JSON.stringify(invitation), invitation.id]); }
   override async createRecipientLoginChallenge(challenge: RecipientLoginChallenge) { RecipientLoginChallengeSchema.parse(challenge); await this.pool.query('INSERT INTO recipient_login_challenges (id,email,payload) VALUES ($1,$2,$3)', [challenge.id, challenge.email, JSON.stringify(challenge)]); }
