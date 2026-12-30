@@ -53,6 +53,27 @@ describe('contracts API vertical slice', () => {
     expect(await completed.json()).toMatchObject({ agreement: { content: expect.stringContaining('42 Required Street, Copenhagen') }, requiredEntityFields: ['businessAddress'] });
   });
 
+  it('keeps signer and company details as they were once someone has signed', async () => {
+    const repository = new MemoryRepository(); await repository.init(); const app = createApp(repository);
+    const call = async (path: string, body: unknown, cookie?: string) => app.request(path, { method: 'POST', headers: { 'content-type': 'application/json', ...(cookie ? { cookie } : {}) }, body: JSON.stringify(body) });
+    const created = await (await call('/v1/agreements', { title: 'Evidence NDA', templateKey: 'mutual-nda', participants: [], metadata: {}, parties: [{ role: 'counterparty', entity: { legalName: 'Expected Ltd' }, minimumSignatures: 1, participants: [{ email: 'signer@example.com', role: 'signatory', required: true }] }] })).json() as { id: string; createdByParticipantId: string; participants: Array<{ id: string }>; parties: Array<{ id: string; role: string }> };
+    const { token } = await inviteByEmail(app, created.id, created.participants[0]!.id);
+    const cookie = (await call('/public/invitations/exchange', { token })).headers.get('set-cookie')!.split(';')[0]!;
+    const details = { name: 'Real Signer', title: 'Director', capacity: 'director', authorityConfirmed: true, entity: { legalName: 'Expected Ltd', businessAddress: '1 Street' } };
+    const partyId = created.parties.find((party) => party.role === 'counterparty')!.id; const accept = () => call(`/v1/agreements/${created.id}/parties/${partyId}/accept-entity`, {});
+    expect((await call('/public/session/onboarding', details, cookie)).status).toBe(200); expect((await accept()).status).toBe(200);
+    expect((await call('/public/session/approve-for-signature', {}, cookie)).status).toBe(200);
+    expect((await call('/public/session/onboarding', { ...details, entity: { ...details.entity, legalName: 'Other Ltd' } }, cookie)).status).toBe(200); expect((await accept()).status).toBe(409);
+    expect((await call('/public/session/sign', { intentConfirmed: true }, cookie)).status).toBe(200);
+    const rename = () => call('/public/session/onboarding', { ...details, name: 'Someone Else' }, cookie);
+    expect((await rename()).status).toBe(409);
+    expect((await call(`/v1/agreements/${created.id}/sign`, { participantId: created.createdByParticipantId, intentConfirmed: true })).status).toBe(200);
+    expect((await rename()).status).toBe(409); expect((await call('/public/session/nominate', { email: 'late@example.com', name: 'Late' }, cookie)).status).toBe(409);
+    const stored = (await repository.getAgreement('bytecrunch', created.id))!;
+    expect(stored).toMatchObject({ status: 'executed' }); expect(stored.participants).toHaveLength(2); expect(stored.participants.map(({ name, status }) => [name, status])).toContainEqual(['Real Signer', 'signed']);
+    expect(await (await app.request(`/public/verify/${stored.verificationCode}`)).json()).toMatchObject({ signers: expect.arrayContaining([expect.objectContaining({ name: 'Real Signer' })]) });
+  });
+
   it('returns one canonical artifact across concurrent idempotent finalization writes', async () => {
     const repository = new MemoryRepository(); const createdAt = new Date().toISOString();
     const base = { tenantId: 'bytecrunch', agreementId: 'agr_artifact_race', kind: 'executed_pdf' as const, revision: 1, contentSha256: 'a'.repeat(64), artifactSha256: 'b'.repeat(64), mediaType: 'application/pdf', fileName: 'executed.pdf', storageDriver: 'database' as const, storageKey: null, contentBase64: 'eA==', retentionUntil: null, legalHold: false, createdAt };
