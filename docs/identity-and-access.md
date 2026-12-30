@@ -67,7 +67,7 @@ Recipients can also open `/inbox` and request a six-digit email code. The reques
 
 After verified email access, a recipient can enroll one or more discoverable WebAuthn passkeys. Registration and authentication require authenticator user verification, validate the expected relying-party ID and origin, persist credential counters, and never store private-key material. Authentication is username-less: the signed credential identifies the account, then the server creates the same narrow recipient session. An emailed return link also creates this inbox session; an original invitation does not.
 
-Credential recovery/revocation history and configurable recent-authentication requirements immediately before higher-assurance signing remain future work. Production deployments must set `WEBAUTHN_RP_ID` to their registrable host and `WEBAUTHN_ORIGIN` to the exact HTTPS browser origin; localhost works without HTTPS for local development.
+Passkeys added in this inbox never count towards a company's signing rule (see **Two-factor or passkey signing**), because a mailbox alone can add them. Credential revocation history remains future work. Production deployments must set `WEBAUTHN_RP_ID` to their registrable host and `WEBAUTHN_ORIGIN` to the exact HTTPS browser origin; localhost works without HTTPS for local development.
 
 ## Integrated participant flow
 
@@ -110,6 +110,21 @@ An installation owner sees a setup screen until it is finished: company details,
 Email settings can be changed later under **Installation**, which also sends a test message to you. Settings saved in the app take priority over `SMTP_HOST` and its companions, which the form uses as its starting point; **Use server settings** goes back to them. The password is encrypted with `PLUGIN_ENCRYPTION_KEY` and is never returned by the API. A deployed server now starts without `SMTP_HOST`; until email is set up, anything that needs to send fails with a message saying so.
 
 The sign-in accounts live in the identity provider. The bundled Keycloak realm contains demo users with public passwords: remove them before real use.
+
+## Seal and retention settings
+
+Under **Installation**, an owner can change the name, location and contact written into each PDF seal, and how many days signed files are kept. Until they save, the server's `PDF_SEAL_NAME`, `PDF_SEAL_LOCATION`, `PDF_SEAL_CONTACT` and `ARTIFACT_RETENTION_DAYS` apply; **Use server settings** goes back to them. Changes affect new documents only. The certificate, its password and its own name stay on the server.
+
+## Two-factor or passkey signing
+
+A company administrator can turn on **Require 2FA or a passkey to sign** under **Settings, Signing**. It covers the company's own active members when they sign its agreements, whether from the workspace or from an emailed link. Everyone else signs as before.
+
+A member meets the rule in one of two ways:
+
+- **Passkey.** They add one under **Settings, Signing** and confirm with it for each signature. The confirmation is tied to that agreement, person, revision and content, and works once. The signature record says `passkey` with the time.
+- **Two-factor sign-in.** The identity provider reports it in the standard `amr` claim: `mfa`, `hwk`, `swk` or `sc`, or a password or PIN together with a one-time code or biometric. The signature record says `oidc_mfa`. The setup script in `infra/keycloak/enable-mcp.mjs` makes the bundled Keycloak report it. A provider that sends no `amr` claim is treated as single-factor. This way covers the workspace only; an emailed link always asks for the passkey.
+
+Adding the first passkey rests on the person's ordinary sign-in, so turn the rule on and have members add theirs promptly. After that, adding or removing a passkey, or changing the rule, needs an existing passkey or a two-factor sign-in, and the member gets an email about each passkey change. Someone who lost their device can sign in with two factors, or an administrator can use **Reset passkeys** under **People** (an installation owner, if the person also belongs to another company). API and assistant tokens cannot manage passkeys or meet the rule. A passkey added through company SSO counts for that company only.
 
 ## Signing assurance
 

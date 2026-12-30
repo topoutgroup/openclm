@@ -149,7 +149,7 @@ model SignatureRecord {
   signedAt: utcDateTime;
   provider: "development_witness" | "platform_electronic_signature" | "external_provider";
   providerSignatureId: string | null;
-  authenticationMethod: "development" | "oidc" | "invitation" | "email_code" | "passkey" | "integration_handoff" | "federated_oidc";
+  authenticationMethod: "development" | "oidc" | "oidc_mfa" | "invitation" | "email_code" | "passkey" | "integration_handoff" | "federated_oidc";
   authenticationIssuer: string | null;
   authenticationSubject: string | null;
   authenticationTime: utcDateTime | null;
@@ -347,6 +347,8 @@ model SignAgreement {
   participantId: string;
   intentConfirmed: true;
   signature?: SignatureInput;
+  @doc("Needed when the company requires its members to confirm with a passkey.")
+  passkey?: VerifyPasskey;
 }
 
 enum AgreementConditionKind {
@@ -500,7 +502,7 @@ model EntityBranding {
   @doc("Complete horizontal company lockup containing its symbol and name. Accepts PNG, JPEG, WebP, or safe self-contained SVG data URLs.")
   markDataUrl: string | null;
 }
-model CustomerEntity { id: string; slug: string; legalName: string; businessAddress: string | null; registrationNumber: string | null; jurisdiction: string | null; branding: EntityBranding; createdAt: utcDateTime; }
+model CustomerEntity { id: string; slug: string; legalName: string; businessAddress: string | null; registrationNumber: string | null; jurisdiction: string | null; branding: EntityBranding; @doc("Members must confirm with a passkey, or be signed in with two factors, to sign.") requireStrongSigning: boolean; createdAt: utcDateTime; }
 model CreateCustomerEntity { slug: string; legalName: string; businessAddress?: string; registrationNumber?: string; jurisdiction?: string; }
 enum PluginKey { google_drive: "google-drive", enterprise_oidc: "enterprise-oidc", participant_oidc: "participant-oidc" }
 model PluginField { key: string; label: string; kind: "text" | "url" | "email" | "password" | "textarea" | "string_list"; required: boolean; secret: boolean; help: string; }
@@ -516,11 +518,17 @@ model UpdateInstallationSettings { @minLength(1) @maxLength(60) productName: str
 model EmailSettings { host: string; port: int32; security: "starttls" | "tls" | "none"; username: string; from: string; }
 model EmailSettingsView { ...EmailSettings; passwordSet: boolean; }
 model UpdateEmailSettings { ...EmailSettings; @doc("Omit to keep the saved password for the same server and user.") password?: string; }
+model SigningSettings { @doc("Shown in a PDF reader's signature panel.") @minLength(1) @maxLength(120) sealName: string; @maxLength(120) sealLocation: string; @maxLength(320) sealContact: string; @doc("Recorded on each new file as the earliest date it may be deleted. Nothing is deleted automatically.") @minValue(1) @maxValue(36500) retentionDays: int32; }
+model PasskeySummary { id: string; name: string; createdAt: utcDateTime; lastUsedAt: utcDateTime | null; }
+model PasskeyOverview { passkeys: PasskeySummary[]; @doc("Whether this person can already confirm who they are.") canConfirm: boolean; strongSignIn: boolean; canSetUpAuthenticator: boolean; signInAgainPath: string | null; }
+model SigningPrompt { required: boolean; hasPasskey: boolean; prompt: PasskeyOptions | null; }
+model Confirmation { @doc("An answer to the prompt from /v1/passkeys/confirm. Not needed after a two-factor sign-in.") proof?: VerifyPasskey; }
+model UpdateSigningRule { ...Confirmation; requireStrongSigning: boolean; }
 model UpdateEntityProfile { legalName: string; businessAddress: string | null; registrationNumber: string | null; jurisdiction: string | null; }
 model InstallationOwner { email: string; @doc("Owners set on the server cannot be removed through the API.") source: "server" | "app"; addedBy: string | null; addedAt: utcDateTime | null; }
 model InstallationChange { field: string; before: string | null; after: string | null; }
-model InstallationAuditEvent { id: string; type: "settings.updated" | "owner.added" | "owner.removed" | "email.updated" | "setup.completed"; actorAccountId: string; actorEmail: string; changes: InstallationChange[]; createdAt: utcDateTime; }
-model Installation { settings: InstallationSettings; owners: InstallationOwner[]; history: InstallationAuditEvent[]; email: EmailSettingsView | null; emailFromServer: boolean; @doc("The server's own SMTP variables, used until settings are saved in the app.") serverEmail: { host: string; port: int32; from: string; } | null; setupCompletedAt: utcDateTime | null; }
+model InstallationAuditEvent { id: string; type: "settings.updated" | "owner.added" | "owner.removed" | "email.updated" | "signing.updated" | "setup.completed"; actorAccountId: string; actorEmail: string; changes: InstallationChange[]; createdAt: utcDateTime; }
+model Installation { settings: InstallationSettings; owners: InstallationOwner[]; history: InstallationAuditEvent[]; email: EmailSettingsView | null; emailFromServer: boolean; @doc("The server's own SMTP variables, used until settings are saved in the app.") serverEmail: { host: string; port: int32; from: string; } | null; signing: SigningSettings | null; @doc("The server's own values, used until signing settings are saved in the app.") serverSigning: SigningSettings; setupCompletedAt: utcDateTime | null; }
 model AddInstallationOwner { email: string; }
 model EntityContext { @header("x-bytecrunch-entity-id") entityId?: string; }
 model AccountSummary { id: string; email: string; displayName: string; createdAt: utcDateTime; @doc("Set when only this company's SSO vouches for the email.") companySsoEntityId?: string; }
@@ -615,6 +623,21 @@ interface EntityOperations { @post create(@body body: CreateCustomerEntity): Cus
 @useAuth(ContractsOAuth2)
 interface EntityBrandingOperations { @put update(...EntityContext, @body body: EntityBranding): CustomerEntity | ErrorResponse; }
 
+@route("/v1/entity/signing")
+@useAuth(ContractsOAuth2)
+interface EntitySigningOperations { @put update(...EntityContext, @body body: UpdateSigningRule): CustomerEntity | ErrorResponse; }
+
+@doc("The signed-in person's own passkeys for signing. Browser sessions only; API tokens are refused.")
+@route("/v1/passkeys")
+@useAuth(ContractsOAuth2)
+interface MemberPasskeyOperations {
+  @get list(...EntityContext): PasskeyOverview | ErrorResponse;
+  @post add(...EntityContext, @body body: VerifyPasskey): { @statusCode statusCode: 201; @body overview: PasskeyOverview; } | ErrorResponse;
+  @post @route("/confirm") confirm(...EntityContext): { prompt: PasskeyOptions | null; } | ErrorResponse;
+  @post @route("/options") options(...EntityContext, @body body: Confirmation): PasskeyOptions | ErrorResponse;
+  @post @route("/{id}/remove") remove(...EntityContext, @path id: string, @body body: Confirmation): PasskeyOverview | ErrorResponse;
+}
+
 @route("/v1/installation")
 @useAuth(ContractsOAuth2)
 interface InstallationOperations {
@@ -622,6 +645,8 @@ interface InstallationOperations {
   @put @route("/settings") updateSettings(@body body: UpdateInstallationSettings): Installation | ErrorResponse;
   @put @route("/email") updateEmail(@body body: UpdateEmailSettings): Installation | ErrorResponse;
   @delete @route("/email") removeEmail(): Installation | ErrorResponse;
+  @put @route("/signing") updateSigning(@body body: SigningSettings): Installation | ErrorResponse;
+  @delete @route("/signing") removeSigning(): Installation | ErrorResponse;
   @post @route("/email/test") testEmail(): { sentTo: string; } | ErrorResponse;
   @post @route("/setup/complete") completeSetup(): Installation | ErrorResponse;
   @post @route("/owners") addOwner(@body body: AddInstallationOwner): { @statusCode statusCode: 201; @body installation: Installation; } | ErrorResponse;
@@ -647,6 +672,7 @@ interface EntityMemberOperations {
   @get list(...EntityContext): EntityMemberList | ErrorResponse;
   @post @route("/invitations") invite(...EntityContext, @body body: InviteEntityMember): EntityMemberInvitation | ErrorResponse;
   @patch @route("/{membershipId}") update(...EntityContext, @path membershipId: string, @body body: UpdateEntityMember): EntityMembershipRecord | ErrorResponse;
+  @post @route("/{membershipId}/reset-passkeys") resetPasskeys(...EntityContext, @path membershipId: string, @body body: Confirmation): { removed: int32; } | ErrorResponse;
   @delete @route("/{membershipId}") suspend(...EntityContext, @path membershipId: string): EntityMembershipRecord | ErrorResponse;
 }
 
@@ -752,6 +778,9 @@ interface AgreementOperations {
 
   @post @route("/{agreementId}/prepare-for-signature")
   prepareForSignature(@path agreementId: string): Agreement | ErrorResponse;
+
+  @post @route("/{agreementId}/sign/passkey")
+  signingPrompt(@path agreementId: string): SigningPrompt | ErrorResponse;
 
   @post @route("/{agreementId}/sign")
   sign(@path agreementId: string, @body body: SignAgreement): Agreement | ErrorResponse;
@@ -941,8 +970,11 @@ interface ExternalParticipantOperations {
   @post @route("/session/reopen-review")
   reopenReview(@body body: ReopenReview): ExternalView | ErrorResponse;
 
+  @post @route("/session/sign/passkey")
+  signingPrompt(): SigningPrompt | ErrorResponse;
+
   @post @route("/session/sign")
-  sign(@body body: { intentConfirmed: true; signature?: SignatureInput; }): ExternalView | ErrorResponse;
+  sign(@body body: { intentConfirmed: true; signature?: SignatureInput; passkey?: VerifyPasskey; }): ExternalView | ErrorResponse;
 
   @post @route("/session/nominate")
   nominate(@body body: NominateSignatory): ExternalView | ErrorResponse;

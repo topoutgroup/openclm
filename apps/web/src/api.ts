@@ -33,6 +33,8 @@ import {
   InstallationViewSchema,
   PublicInstallationSchema,
   UpdateInstallationSettingsSchema,
+  type PasskeyProof,
+  type SigningSettings,
   type UpdateEmailSettings,
   ExternalContractSchema,
   type CreateExternalContract,
@@ -84,6 +86,14 @@ const PasskeyOptionsSchema = z.object({
   requestId: z.string(),
   options: z.record(z.string(), z.unknown()),
 });
+const PasskeyOverviewSchema = z.object({
+  passkeys: z.array(z.object({ id: z.string(), name: z.string(), createdAt: z.string(), lastUsedAt: z.string().nullable() })),
+  canConfirm: z.boolean(), strongSignIn: z.boolean(), canSetUpAuthenticator: z.boolean(), signInAgainPath: z.string().nullable(),
+});
+export type PasskeyOverview = z.infer<typeof PasskeyOverviewSchema>;
+const SigningPromptSchema = z.object({ required: z.boolean(), hasPasskey: z.boolean(), prompt: PasskeyOptionsSchema.nullable() });
+export type SigningPrompt = z.infer<typeof SigningPromptSchema>;
+export type PasskeyPrompt = z.infer<typeof PasskeyOptionsSchema>;
 const InvitationResponseSchema = z.object({
   id: z.string(),
   tenantId: z.string(),
@@ -200,6 +210,7 @@ export async function toUpload(document: Blob, fileName: string): Promise<Upload
 
 export const api = {
   loginUrl: `${API_URL}/auth/login`,
+  signInAgainUrl: (path: string, returnTo: string, setUpAuthenticator = false) => `${API_URL}${path}?${new URLSearchParams({ returnTo, ...(setUpAuthenticator ? { setup: "authenticator" } : { again: "1" }) })}`,
   loginUrlFor: (returnTo: string) =>
     `${API_URL}/auth/login?returnTo=${encodeURIComponent(returnTo)}`,
   entitySsoUrl: (entitySlug: string) => `${API_URL}/auth/sso/${encodeURIComponent(entitySlug)}`,
@@ -230,6 +241,8 @@ export const api = {
     request("/v1/entity/profile", CustomerEntitySchema, { method: "PUT", body: JSON.stringify(profile) }),
   updateEmailSettings: (settings: UpdateEmailSettings) => request("/v1/installation/email", InstallationViewSchema, { method: "PUT", body: JSON.stringify(settings) }),
   removeEmailSettings: () => request("/v1/installation/email", InstallationViewSchema, { method: "DELETE" }),
+  updateSigningSettings: (settings: SigningSettings) => request("/v1/installation/signing", InstallationViewSchema, { method: "PUT", body: JSON.stringify(settings) }),
+  removeSigningSettings: () => request("/v1/installation/signing", InstallationViewSchema, { method: "DELETE" }),
   testEmail: () => request("/v1/installation/email/test", z.object({ sentTo: z.string() }), { method: "POST" }),
   completeSetup: () => request("/v1/installation/setup/complete", InstallationViewSchema, { method: "POST" }),
   updateEntityBranding: (branding: EntityBranding) =>
@@ -486,11 +499,21 @@ export const api = {
     agreementId: string,
     participantId: string,
     signature: SignatureInput,
+    passkey?: PasskeyProof,
   ) =>
     request(`/v1/agreements/${agreementId}/sign`, AgreementSchema, {
       method: "POST",
-      body: JSON.stringify({ participantId, intentConfirmed: true, signature }),
+      body: JSON.stringify({ participantId, intentConfirmed: true, signature, passkey }),
     }),
+  signingPrompt: (agreementId: string) => request(`/v1/agreements/${agreementId}/sign/passkey`, SigningPromptSchema, { method: "POST" }),
+  externalSigningPrompt: () => request("/public/session/sign/passkey", SigningPromptSchema, { method: "POST" }),
+  passkeys: () => request("/v1/passkeys", PasskeyOverviewSchema),
+  passkeyConfirmation: () => request("/v1/passkeys/confirm", z.object({ prompt: PasskeyOptionsSchema.nullable() }), { method: "POST" }),
+  passkeyOptions: (proof?: PasskeyProof) => request("/v1/passkeys/options", PasskeyOptionsSchema, { method: "POST", body: JSON.stringify({ proof }) }),
+  addPasskey: (requestId: string, response: unknown) => request("/v1/passkeys", PasskeyOverviewSchema, { method: "POST", body: JSON.stringify({ requestId, response }) }),
+  removePasskey: (id: string, proof?: PasskeyProof) => request(`/v1/passkeys/${encodeURIComponent(id)}/remove`, PasskeyOverviewSchema, { method: "POST", body: JSON.stringify({ proof }) }),
+  updateSigningRule: (requireStrongSigning: boolean, proof?: PasskeyProof) => request("/v1/entity/signing", CustomerEntitySchema, { method: "PUT", body: JSON.stringify({ requireStrongSigning, proof }) }),
+  resetMemberPasskeys: (membershipId: string, proof?: PasskeyProof) => request(`/v1/entity-members/${encodeURIComponent(membershipId)}/reset-passkeys`, z.object({ removed: z.number() }), { method: "POST", body: JSON.stringify({ proof }) }),
   invite: (agreementId: string, participantId: string) =>
     request(
       `/v1/agreements/${agreementId}/participants/${participantId}/invite`,
@@ -619,10 +642,10 @@ export const api = {
         confirmation: "VOID_SIGNATURES_AND_REOPEN",
       }),
     }),
-  externalSign: (signature: SignatureInput) =>
+  externalSign: (signature: SignatureInput, passkey?: PasskeyProof) =>
     request("/public/session/sign", ExternalViewSchema, {
       method: "POST",
-      body: JSON.stringify({ intentConfirmed: true, signature }),
+      body: JSON.stringify({ intentConfirmed: true, signature, passkey }),
     }),
   downloadExternalSigningPdf: async () => {
     const artifacts = await request('/public/session/artifacts', z.array(AgreementArtifactSchema)); const artifact = artifacts.find((item) => item.kind === 'signing_pdf');

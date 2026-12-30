@@ -893,10 +893,12 @@ function Workspace({
           agreement={view.agreement}
           signer={view.participant}
           busy={busy === "sign"}
+          place="link"
+          loadPrompt={api.externalSigningPrompt}
           onClose={() => setShowSigning(false)}
           onDownload={() => void api.downloadExternalSigningPdf().catch((cause) => onError(cause instanceof Error ? cause.message : 'Could not download the frozen PDF.'))}
-          onSign={(signature) =>
-            void update(() => api.externalSign(signature), "sign").then(
+          onSign={(signature, passkey) =>
+            void update(() => api.externalSign(signature, passkey), "sign").then(
               (signed) => {
                 if (signed) setShowSigning(false);
               },

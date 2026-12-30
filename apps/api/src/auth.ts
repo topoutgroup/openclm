@@ -27,6 +27,10 @@ export interface AuthUser {
   name: string;
   tenantId: string;
   scopes: string[];
+  // The identity provider reported a passkey or two factors for this browser sign-in.
+  strongSignIn: boolean;
+  // An API or assistant token, which cannot vouch that the person is present.
+  viaToken: boolean;
 }
 
 declare module 'hono' {
@@ -72,6 +76,16 @@ async function getMetadata(): Promise<OidcMetadata> {
   return metadataPromise;
 }
 
+/**
+ * Reads the standard `amr` claim (RFC 8176). A one-time code alone is one factor, so it only
+ * counts next to a password or PIN. A provider that reports nothing is not treated as strong.
+ */
+export function isStrongSignIn(amr: unknown): boolean {
+  const methods = new Set((Array.isArray(amr) ? amr : typeof amr === 'string' ? amr.split(/[\s,]+/) : []).map(String));
+  const any = (...values: string[]) => values.some((value) => methods.has(value));
+  return any('mfa', 'hwk', 'swk', 'sc') || (any('pwd', 'pin') && any('otp', 'sms', 'tel', 'fpt', 'face', 'iris', 'retina', 'vbm'));
+}
+
 async function signPayload(payload: Record<string, unknown>, expiresIn: string | number): Promise<string> {
   return new SignJWT(payload).setProtectedHeader({ alg: 'HS256' }).setIssuedAt().setExpirationTime(expiresIn).sign(secret);
 }
@@ -92,6 +106,8 @@ async function readSession(token: string): Promise<AuthUser> {
     name: String(payload.name),
     tenantId: String(payload.tenantId ?? 'bytecrunch'),
     scopes: Array.isArray(payload.scopes) ? payload.scopes.map(String) : [],
+    strongSignIn: payload.strongSignIn === true,
+    viaToken: false,
   };
 }
 
@@ -109,6 +125,8 @@ export function authMiddleware(): MiddlewareHandler {
         name: config.DEV_USER_NAME,
         tenantId: 'bytecrunch',
         scopes: ['*'],
+        strongSignIn: false,
+        viaToken: false,
       } satisfies AuthUser);
       return next();
     }
@@ -134,6 +152,8 @@ export function authMiddleware(): MiddlewareHandler {
           name: String(payload.name ?? payload.preferred_username ?? payload.sub),
           tenantId: String(payload.tenant_id ?? 'bytecrunch'),
           scopes: String(payload.scope ?? '').split(' ').filter(Boolean),
+          strongSignIn: false,
+          viaToken: true,
         } satisfies AuthUser);
         return next();
       } catch {
@@ -182,6 +202,11 @@ async function participantMetadata(repository: Repository, entityId: string): Pr
   return { metadata, issuer, clientId: connection.clientId, clientSecret: connection.clientSecret, identityProviderId: connection.installationId };
 }
 
+/** Keycloak can take a signed-in person straight to its authenticator app setup; others have their own pages. */
+export function canSetUpAuthenticator(): boolean {
+  return config.AUTH_MODE !== 'dev' && new URL(config.OIDC_ISSUER_URL).pathname.includes('/realms/');
+}
+
 export function registerAuthRoutes(app: import('hono').Hono, repository: Repository): void {
   app.get('/auth/login', async (context) => {
     if (config.AUTH_MODE === 'dev') return context.redirect(config.WEB_URL);
@@ -205,6 +230,9 @@ export function registerAuthRoutes(app: import('hono').Hono, repository: Reposit
     url.searchParams.set('nonce', nonce);
     url.searchParams.set('code_challenge', challenge);
     url.searchParams.set('code_challenge_method', 'S256');
+    // Without prompt=login the provider would reuse its own session and the earlier, weaker sign-in.
+    if (context.req.query('again') === '1') url.searchParams.set('prompt', 'login');
+    if (context.req.query('setup') === 'authenticator' && canSetUpAuthenticator()) url.searchParams.set('kc_action', 'CONFIGURE_TOTP');
     return context.redirect(url.toString());
   });
 
@@ -216,7 +244,7 @@ export function registerAuthRoutes(app: import('hono').Hono, repository: Reposit
       const requestedReturnTo = context.req.query('returnTo'); const returnTo = requestedReturnTo?.startsWith('/') && !requestedReturnTo.startsWith('//') ? requestedReturnTo : '/'; const challenge = createHash('sha256').update(verifier).digest('base64url');
       const authState = await signPayload({ state, nonce, verifier, returnTo, entityId: entity.id }, '10m');
       setCookie(context, 'bc_contracts_auth_state', authState, { httpOnly: true, sameSite: 'Lax', secure: entityCallbackUri().startsWith('https://'), path: '/', maxAge: 600 });
-      const url = new URL(connection.metadata.authorization_endpoint); url.searchParams.set('client_id', connection.clientId); url.searchParams.set('redirect_uri', entityCallbackUri()); url.searchParams.set('response_type', 'code'); url.searchParams.set('scope', 'openid profile email'); url.searchParams.set('state', state); url.searchParams.set('nonce', nonce); url.searchParams.set('code_challenge', challenge); url.searchParams.set('code_challenge_method', 'S256');
+      const url = new URL(connection.metadata.authorization_endpoint); url.searchParams.set('client_id', connection.clientId); url.searchParams.set('redirect_uri', entityCallbackUri()); url.searchParams.set('response_type', 'code'); url.searchParams.set('scope', 'openid profile email'); url.searchParams.set('state', state); url.searchParams.set('nonce', nonce); url.searchParams.set('code_challenge', challenge); url.searchParams.set('code_challenge_method', 'S256'); if (context.req.query('again') === '1') url.searchParams.set('prompt', 'login');
       return context.redirect(url.toString());
     } catch (error) { return context.text(error instanceof Error ? error.message : 'Enterprise SSO could not be started.', 409); }
   });
@@ -272,6 +300,7 @@ export function registerAuthRoutes(app: import('hono').Hono, repository: Reposit
         email: payload.email,
         emailVerified: Boolean(payload.email_verified),
         platformIdentity: true,
+        strongSignIn: isStrongSignIn(payload.amr),
         name: payload.name ?? payload.preferred_username,
         tenantId: payload.tenant_id ?? 'bytecrunch',
         scopes: ['agreements:read', 'agreements:write', 'templates:write', 'webhooks:manage'],
@@ -295,7 +324,7 @@ export function registerAuthRoutes(app: import('hono').Hono, repository: Reposit
       const connection = await entityMetadata(repository, authState.entityId); const response = await fetch(internalUrl(connection.metadata.token_endpoint), { method: 'POST', redirect: 'error', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: entityCallbackUri(), client_id: connection.clientId, client_secret: connection.clientSecret, code_verifier: String(authState.verifier) }) });
       if (!response.ok) throw new Error(`Token endpoint returned ${response.status}`); const tokens = await response.json() as { id_token: string }; const jwks = createRemoteJWKSet(new URL(internalUrl(connection.metadata.jwks_uri))); const { payload } = await jwtVerify(tokens.id_token, jwks, { issuer: connection.issuer, audience: connection.clientId });
       if (payload.nonce !== authState.nonce) throw new Error('Nonce does not match'); if (typeof payload.email !== 'string' || payload.email_verified !== true) throw new Error('A verified email address is required'); const emailDomain = payload.email.toLowerCase().split('@')[1] ?? ''; if (!connection.emailDomains.includes(emailDomain)) throw new Error('This verified email domain is not allowed for the customer entity.');
-      const session = await new SignJWT({ email: payload.email, emailVerified: true, name: payload.name ?? payload.preferred_username ?? payload.email, issuer: connection.issuer, tenantId: authState.entityId, scopes: ['agreements:read', 'agreements:write', 'templates:write'] }).setProtectedHeader({ alg: 'HS256' }).setSubject(String(payload.sub)).setIssuedAt().setExpirationTime('8h').sign(secret);
+      const session = await new SignJWT({ email: payload.email, emailVerified: true, name: payload.name ?? payload.preferred_username ?? payload.email, issuer: connection.issuer, strongSignIn: isStrongSignIn(payload.amr), tenantId: authState.entityId, scopes: ['agreements:read', 'agreements:write', 'templates:write'] }).setProtectedHeader({ alg: 'HS256' }).setSubject(String(payload.sub)).setIssuedAt().setExpirationTime('8h').sign(secret);
       setCookie(context, 'bc_contracts_session', session, { httpOnly: true, sameSite: 'Lax', secure: config.WEB_URL.startsWith('https://'), path: '/', maxAge: 28_800 }); deleteCookie(context, 'bc_contracts_auth_state'); const returnUrl = new URL(String(authState.returnTo ?? '/'), config.WEB_URL); return context.redirect(returnUrl.origin === new URL(config.WEB_URL).origin ? returnUrl.toString() : config.WEB_URL);
     } catch (error) { return context.text(`Authentication failed: ${error instanceof Error ? error.message : 'Unknown error'}`, 401); }
   });

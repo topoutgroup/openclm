@@ -1,6 +1,7 @@
 /**
  * Lets MCP clients (AI assistants) sign staff in: Client ID Metadata Documents and Dynamic Client
- * Registration. Safe to run again, and on a realm that already exists (realm import would skip it).
+ * Registration. Also makes the realm report how a person signed in, for companies that require two
+ * factors to sign. Safe to run again, and on a realm that already exists (realm import would skip it).
  *
  *   KEYCLOAK_URL=http://localhost:8080 KEYCLOAK_ADMIN_PASSWORD=admin node infra/keycloak/enable-mcp.mjs
  *
@@ -109,5 +110,24 @@ await admin('PUT', '/client-policies/policies', { policies: [...others(current.p
   conditions: [{ condition: 'client-access-type', configuration: { type: ['public'] } }],
   profiles: [PKCE],
 }] });
+
+// 4. How each person signed in, as the standard `amr` claim. The app reads it when a company requires
+//    two factors to sign. Anything an administrator has already configured on a step is left alone,
+//    and a failure here only means that members confirm with a passkey instead.
+const METHODS = { 'auth-username-password-form': 'pwd', 'auth-password-form': 'pwd', 'auth-otp-form': 'otp', 'auth-recovery-authn-code-form': 'otp', 'webauthn-authenticator': 'hwk', 'webauthn-authenticator-passwordless': 'hwk' };
+try {
+  const { browserFlow } = await admin('GET', '');
+  for (const step of await admin('GET', `/authentication/flows/${encodeURIComponent(browserFlow)}/executions`)) {
+    const method = METHODS[step.providerId];
+    if (!method || step.authenticationConfig) continue;
+    await admin('POST', `/authentication/executions/${step.id}/config`, { alias: `openclm-amr-${step.providerId}`, config: { 'default.reference.value': method, 'default.reference.maxAge': '28800' } });
+  }
+  const [client] = await admin('GET', `/clients?clientId=${encodeURIComponent(audience)}`);
+  if (client && !(client.protocolMappers ?? []).some((item) => item.protocolMapper === 'oidc-amr-mapper')) {
+    await admin('POST', `/clients/${client.id}/protocol-mappers/models`, { name: 'sign-in methods', protocol: 'openid-connect', protocolMapper: 'oidc-amr-mapper', config: { 'id.token.claim': 'true', 'access.token.claim': 'false' } });
+  }
+} catch (error) {
+  console.warn(`Could not make the realm report two-factor sign-in: ${error.message}`);
+}
 
 console.log(`Realm "${realm}" accepts MCP clients (CIMD and DCR) from: ${hosts.join(', ')}, and local apps.`);

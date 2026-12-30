@@ -4,9 +4,10 @@ import type { InstallationAuditEvent, InstallationSettings as Settings, Installa
 import { api } from './api';
 import { BusyMark, IconButton } from './components';
 import { EmailFields, emailDraft, emailUpdate, emptyEmail } from './EmailFields';
+import { InstallationSigning } from './InstallationSigning';
 import { useInstallation } from './installation';
 
-const fieldLabels: Record<string, string> = { productName: 'Product name', logoDataUrl: 'Logo', iconDataUrl: 'Square symbol', accentColor: 'Primary colour', secondaryColor: 'Secondary colour', supportEmail: 'Support email', footerText: 'Footer text', sourceUrl: 'Source code link', email: 'Email server', 'email.host': 'Email server', 'email.port': 'Email port', 'email.security': 'Email security', 'email.username': 'Email username', 'email.from': 'Email sender' };
+const fieldLabels: Record<string, string> = { productName: 'Product name', logoDataUrl: 'Logo', iconDataUrl: 'Square symbol', accentColor: 'Primary colour', secondaryColor: 'Secondary colour', supportEmail: 'Support email', footerText: 'Footer text', sourceUrl: 'Source code link', email: 'Email server', 'email.host': 'Email server', 'email.port': 'Email port', 'email.security': 'Email security', 'email.username': 'Email username', 'email.from': 'Email sender', signing: 'Signing settings', 'signing.sealName': 'Name on the PDF seal', 'signing.sealLocation': 'Seal location', 'signing.sealContact': 'Seal contact', 'signing.retentionDays': 'Days to keep signed files' };
 
 function describe(event: InstallationAuditEvent): string {
   return event.changes.map((change) => event.type === 'owner.added' ? `Added ${change.after} as an owner`
@@ -130,6 +131,7 @@ export function InstallationSettings({ currentEmail, onOwnershipLost, onError }:
             <small>{mailChanged ? 'Save your changes before sending a test.' : `The test goes to ${currentEmail}.`}</small>
           </form>
         </section>
+        <InstallationSigning installation={installation} busy={busy} run={run} />
         <section className="installation-history">
           <div className="section-title"><div><span className="bc-eyebrow">// HISTORY</span><h2>Recent changes</h2></div></div>
           {installation.history.length === 0 ? <p>No changes yet.</p> : installation.history.map((event) => <div className="installation-row" key={event.id}>
