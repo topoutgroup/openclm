@@ -2,6 +2,7 @@ import { lazy, Suspense, useState, type FormEvent } from "react";
 import { Download, ExternalLink, FileCheck2, Save, Trash2, X } from "lucide-react";
 import { MAX_CONTRACT_PDF_BYTES, type ExternalContract, type KeyDates } from "@bytecrunch/contracts-domain";
 import { api, toUpload } from "./api";
+import { ExternalContractPeople, type Person } from "./ContractPeople";
 import { BusyMark, Dialog, IconButton } from "./components";
 import { KeyDateInputs, isoDay, keyDateLabel, keyDatesOf, showDate } from "./KeyDates";
 
@@ -38,7 +39,7 @@ export function ExternalContractDialog({ contract, onClose, onSaved }: { contrac
       const details = { ...form, link: form.link.trim() || null, reference: form.reference.trim() || null, notes: form.notes.trim() || null, ...dates };
       const upload = file && await toUpload(file, file.name);
       onSaved(contract
-        ? await api.updateExternalContract(contract.id, { ...details, ...(upload ? { file: upload } : removeFile ? { file: null } : {}) })
+        ? await api.updateExternalContract(contract.id, { ...details, basedOnUpdatedAt: contract.updatedAt, ...(upload ? { file: upload } : removeFile ? { file: null } : {}) })
         : await api.createExternalContract({ ...details, ...(upload ? { file: upload } : {}) }));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not save the contract.");
@@ -78,8 +79,8 @@ export function ExternalContractDialog({ contract, onClose, onSaved }: { contrac
   );
 }
 
-export function ExternalContractDetail({ contract, canEdit, canDelete, onBack, onSaved, onDeleted, onError }: {
-  contract: ExternalContract; canEdit: boolean; canDelete: boolean;
+export function ExternalContractDetail({ contract, person, canEdit, canDelete, onBack, onSaved, onDeleted, onError }: {
+  contract: ExternalContract; person: Person; canEdit: boolean; canDelete: boolean;
   onBack: () => void; onSaved: (contract: ExternalContract) => void; onDeleted: () => void; onError: (message: string) => void;
 }) {
   const [editing, setEditing] = useState(false);
@@ -124,6 +125,7 @@ export function ExternalContractDetail({ contract, canEdit, canDelete, onBack, o
         <aside className="review-panel">
           <dl className="contract-facts">{facts.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
           <div className="key-dates"><span className="bc-eyebrow">// KEY DATES</span>{dates.length ? dates.map((item) => <p key={item.kind}>{keyDateLabel(item)}</p>) : <p>No expiry or renewal date.</p>}</div>
+          <ExternalContractPeople contract={contract} person={person} onSaved={onSaved} />
           {contract.notes && <div className="key-dates"><span className="bc-eyebrow">// NOTES</span><p>{contract.notes}</p></div>}
           {canDelete && <div className="key-dates"><button className="text-button" disabled={Boolean(busy)} onClick={remove}><Trash2 /> {busy === "delete" ? "Deleting…" : "Delete this record"}</button></div>}
         </aside>

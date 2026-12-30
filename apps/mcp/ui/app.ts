@@ -196,7 +196,7 @@ function changesTab(agreement: Data): Child[] {
     const draft = !!data!.you.participantId && item.reviewRound === agreement.reviewRound;
     const mine = item.author === data!.you.id;
     return h('div', { class: `card${selected === item.id ? ' selected' : ''}` },
-      h('div', { class: 'row spread' }, h('span', { class: 'muted' }, mine ? 'Your redline' : 'Their redline'), pill(item.status)),
+      h('div', { class: 'row spread' }, h('span', { class: 'muted' }, mine ? 'Your redline' : draft ? 'Your colleague’s redline' : 'Their redline'), pill(item.status)),
       item.originalText && h('p', {}, h('del', {}, item.originalText)),
       item.replacementText && h('p', {}, h('ins', {}, item.replacementText)),
       item.comment && h('p', { class: 'muted' }, item.comment),
@@ -235,7 +235,7 @@ function peopleTab(agreement: Data): Child[] {
     return h('tr', {},
       h('td', {}, h('strong', {}, item.name), item.isYou && ' (you)', h('div', { class: 'muted' }, [item.email, party?.legalName].filter(Boolean).join(' · '))),
       h('td', {}, item.role, h('div', { class: 'muted' }, item.signedAt ? `signed ${when(item.signedAt)}` : label(item.status))),
-      h('td', {}, !item.isYou && item.status !== 'signed' && !['executed', 'voided', 'declined', 'expired'].includes(agreement.status)
+      h('td', {}, !item.isYou && party?.role !== 'sender' && item.status !== 'signed' && !['executed', 'voided', 'declined', 'expired'].includes(agreement.status)
         && confirmButton('Invite', `Confirm: email ${item.email}`, () => act('invite_participant', { participantId: item.id }))));
   })));
 
@@ -243,6 +243,10 @@ function peopleTab(agreement: Data): Child[] {
     agreement.openRedlines + agreement.openComments > 0 && 'Resolve every redline and comment before signing can open.',
     ...(agreement.parties as Data[]).filter((party) => party.minimumSignatures !== 0 && !party.detailsConfirmed).map((party) => `Signing waits until ${party.legalName || 'the counterparty'} confirms its company details.`),
   ].filter(Boolean) as string[];
+  if (agreement.approval) out.push(h('h2', {}, 'Internal approval'), h('p', {}, ({
+    pending: 'Waiting for a decision.', approved: 'Approved.', changes_requested: 'Changes were requested.', outdated: 'The contract changed after approval was requested. Ask again in the web app.',
+  } as Record<string, string>)[agreement.approval.state]), ...(agreement.approval.approvers as Data[]).map((item) => h('p', { class: 'muted' },
+    `${item.name}: ${item.decision ? label(item.decision) : 'no answer yet'}${item.note ? `. ${item.note}` : ''}`)));
   const undecided = (agreement.redlines as Data[]).some((item) => item.status === 'open' && item.reviewRound < agreement.reviewRound);
   if (reviewing && (agreement.status === 'draft' || yourTurn(agreement))) {
     const message = h('textarea', { placeholder: 'Message to the other side (optional)', 'aria-label': 'Message to the other side' }) as HTMLTextAreaElement;

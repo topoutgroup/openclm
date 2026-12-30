@@ -1,5 +1,11 @@
 import type { Agreement } from './types.js';
 
+/** The company-side signatory linked to this account, if there is one. */
+export function ownSigner(agreement: Agreement, accountId: string) {
+  const sender = agreement.parties.find((party) => party.role === 'sender');
+  return agreement.participants.find((item) => item.role === 'signatory' && item.personId === accountId && (item.id === agreement.createdByParticipantId || (sender && item.partyId === sender.id)));
+}
+
 export function summarizeAgreement(agreement: Agreement) {
   return {
     id: agreement.id,
@@ -18,8 +24,9 @@ export function summarizeAgreement(agreement: Agreement) {
 
 const CONTENT_PAGE = 40_000;
 
-export function describeAgreement(agreement: Agreement, webUrl: string, contentOffset = 0) {
+export function describeAgreement(agreement: Agreement, webUrl: string, contentOffset = 0, accountId?: string) {
   const { content, ...rest } = agreement;
+  const you = accountId ? ownSigner(agreement, accountId) : undefined;
   const end = Math.min(content.length, contentOffset + CONTENT_PAGE);
   return {
     ...summarizeAgreement(agreement),
@@ -37,7 +44,7 @@ export function describeAgreement(agreement: Agreement, webUrl: string, contentO
     })),
     participants: rest.participants.map((item) => ({
       id: item.id, name: item.name, email: item.email, role: item.role, status: item.status, required: item.required,
-      partyId: item.partyId, signedAt: item.signedAt, isYou: item.id === rest.createdByParticipantId,
+      partyId: item.partyId, signedAt: item.signedAt, isYou: item.id === you?.id,
     })),
     redlines: rest.suggestions.map((item) => ({
       id: item.id, status: item.status, originalText: item.originalText, replacementText: item.replacementText, comment: item.comment,
@@ -59,12 +66,29 @@ export function customFields(text: string): string[] {
   return [...new Set([...text.matchAll(/\{\{custom\.([a-z0-9_]{1,80})\}\}/g)].map((match) => match[1]!))];
 }
 
+/** For the sender's side only: who looks after the agreement, who can open it, and where its internal approval stands. */
+export function describeInternals(agreement: Agreement, accountId: string) {
+  const current = agreement.approvals?.filter((item) => !item.withdrawnAt).at(-1);
+  const owner = agreement.ownerAccountId ?? agreement.participants.find((item) => item.id === agreement.createdByParticipantId)?.personId;
+  const outdated = Boolean(current && (current.contentSha256 !== agreement.contentSha256 || agreement.documentDraft || agreement.fieldsDraft));
+  return {
+    youAreOwner: owner === accountId,
+    visibleTo: agreement.access?.visibility === 'restricted' ? 'chosen people' : 'everyone in the company who can read contracts',
+    approval: current ? {
+      state: outdated ? 'outdated' : current.approvers.some((item) => item.decision === 'changes_requested') ? 'changes_requested' : current.approvers.every((item) => item.decision === 'approved') ? 'approved' : 'pending',
+      requestedBy: current.requestedBy.name, requestedAt: current.requestedAt,
+      approvers: current.approvers.map(({ name, decision, note, decidedAt }) => ({ name, decision, note, decidedAt })),
+    } : null,
+  };
+}
+
 /** For the sender's side only: adds the values behind the text and changes the other side has not been sent. */
-export function describeOwnAgreement(agreement: Agreement, webUrl: string, contentOffset = 0) {
+export function describeOwnAgreement(agreement: Agreement, webUrl: string, accountId: string, contentOffset = 0) {
   const fields = agreement.fieldsDraft ?? agreement.fields ?? {};
   const document = agreement.documentDraft ?? agreement.document;
   return {
-    ...describeAgreement(agreement, webUrl, contentOffset),
+    ...describeAgreement(agreement, webUrl, contentOffset, accountId),
+    ...describeInternals(agreement, accountId),
     fields,
     ...(document ? { missingFields: customFields(document.text).filter((key) => !fields[key]?.trim()) } : {}),
     unsentDocumentChanges: Boolean(agreement.documentDraft || agreement.fieldsDraft),

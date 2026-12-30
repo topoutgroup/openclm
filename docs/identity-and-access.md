@@ -85,7 +85,23 @@ This direct federation avoids a user-visible account-linking ceremony when the s
 
 ## Roles and permissions
 
-Initial role bundles are administrator, template manager, contract manager, signatory, and viewer. Runtime permissions are explicit: entity/member management, template read/write, agreement read/write, and agreement signing. Entity-scoped route families enforce these membership permissions, and administrators can invite members and assign multiple bundles. A staff signature additionally requires the requested participant to be the agreement creator and to be linked to the authenticated account; entity-level signing permission cannot be used to sign as another participant. Custom roles, invitation revoke/resend controls, recent-authentication policy, and broader resource-level authorization coverage remain future milestones.
+Initial role bundles are administrator, template manager, contract manager, signatory, and viewer. Runtime permissions are explicit: entity/member management, template read/write, agreement read/write, and agreement signing. Entity-scoped route families enforce these membership permissions, and administrators can invite members and assign multiple bundles. A staff signature additionally requires the signer to be one of the people chosen to sign the agreement for the company, linked to the authenticated account; entity-level signing permission cannot be used to sign as another participant. Custom roles, invitation revoke/resend controls, recent-authentication policy, and broader resource-level authorization coverage remain future milestones.
+
+## Contracts inside the company
+
+These rules apply to the company that owns a contract. The counterparty sees none of it. Contracts signed elsewhere follow the same owner and access rules.
+
+- **Owner.** Whoever creates a contract looks after it and gets its notifications. The owner or an administrator can hand it to a colleague who can edit contracts. If the owner leaves the company, administrators get the notifications.
+- **Who signs.** Anyone who can edit the contract can choose one or more colleagues with signing permission, until the first signature. After that, the contract has to be reopened for changes. All of them must sign.
+- **Access.** Every member with `agreements.read` sees a contract unless the owner or an administrator limits it. A limited contract is open to its owner, its signers, the people asked to approve it, the people listed and administrators. For everyone else the API answers 404, as if it did not exist. Reading a contract does not allow editing it; that still needs `agreements.write`.
+- **Approval.** Anyone who can edit a contract can ask up to 20 colleagues to approve it. Everyone asked must approve before the company can send the contract for signature or sign it. An approval covers one exact text: any later edit cancels it. Nobody can approve a request they made, and an answer is final. The requester, the owner or an administrator can withdraw a request.
+- **Company rules.** Under **Settings, Contract rules**, administrators can require approval by someone on a list for every contract, and make new contracts limited by default. Both are off to begin with, and changing them does not change who sees existing contracts.
+
+The counterparty can still open signing and sign before the company has approved. The company's own signature waits for the approval.
+
+### Two people saving at once
+
+Every agreement has a `version` that goes up with each save. A save based on an older version is refused with 409 (`agreement_changed`), so nobody overwrites a colleague's change without seeing it. Text and field edits also send the copy they started from: changes in different places are combined, and only overlapping ones are refused. API clients can send `If-Match: "<version>"` on any `/v1/agreements/{id}` request to act only on the version they read. Without it, single requests work as before.
 
 ## Installation owners
 

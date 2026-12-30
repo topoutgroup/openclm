@@ -90,7 +90,7 @@ export interface DeliveryQueueStats {
   webhook: { pending: number; failed: number; deadLetter: number; oldestQueuedAt: string | null };
 }
 const noPositions: CompanyPositions = { positions: [], updatedBy: null, updatedAt: null };
-type CreateCustomerEntityInput = Omit<CustomerEntity, 'id' | 'createdAt' | 'branding' | 'requireStrongSigning'> & {
+type CreateCustomerEntityInput = Omit<CustomerEntity, 'id' | 'createdAt' | 'branding' | 'requireStrongSigning' | 'contractRules'> & {
   id?: string;
   branding?: CustomerEntity['branding'];
 };
@@ -114,7 +114,8 @@ export interface Repository {
   listExternalContracts(tenantId: string): Promise<ExternalContract[]>;
   getExternalContract(tenantId: string, id: string): Promise<ExternalContract | undefined>;
   /** Stores the record and its file together. Leave `file` out to keep the stored one; null removes it. */
-  saveExternalContract(contract: ExternalContract, file?: StoredDocument | null): Promise<void>;
+  /** Give `previousUpdatedAt` when changing a stored contract: the save is refused if someone changed or deleted it since. */
+  saveExternalContract(contract: ExternalContract, file?: StoredDocument | null, previousUpdatedAt?: string): Promise<void>;
   getExternalContractFile(tenantId: string, id: string): Promise<StoredDocument | undefined>;
   deleteExternalContract(tenantId: string, id: string): Promise<void>;
   listAgreements(tenantId: string): Promise<Agreement[]>;
@@ -223,6 +224,10 @@ export function knownFields(text: string, fields: AgreementFields): AgreementFie
   if (unknown.length) throw new Error(`This document has no field named ${unknown.join(', ')}.`);
   return Object.fromEntries(Object.entries(fields).filter(([, value]) => value.trim()));
 }
+/** Someone else saved the contract after this copy of it was read. Nothing was written. */
+export class ContractChangedError extends Error {
+  constructor(message = 'Someone else changed this contract while you were working. Reload it to see their changes, then try again.') { super(message); }
+}
 function assertSigningWriteIsCurrent(stored: Agreement, incoming: Agreement): void {
   if (stored.revision !== incoming.revision || stored.contentSha256 !== incoming.contentSha256 || stored.signingEnvelope?.id !== incoming.signingEnvelope?.id) throw new Error('The signing revision changed. Refresh the agreement before signing.');
   for (const storedParticipant of stored.participants.filter((item) => item.signature)) {
@@ -314,7 +319,8 @@ export class MemoryRepository implements Repository {
   async getExternalContract(tenantId: string, id: string): Promise<ExternalContract | undefined> {
     const contract = this.externalContracts.get(id); return contract?.tenantId === tenantId ? structuredClone(contract) : undefined;
   }
-  async saveExternalContract(contract: ExternalContract, file?: StoredDocument | null): Promise<void> {
+  async saveExternalContract(contract: ExternalContract, file?: StoredDocument | null, previousUpdatedAt?: string): Promise<void> {
+    if (previousUpdatedAt && this.externalContracts.get(contract.id)?.updatedAt !== previousUpdatedAt) throw new ContractChangedError();
     this.externalContracts.set(contract.id, ExternalContractSchema.parse(contract));
     if (file) this.externalContractFiles.set(contract.id, structuredClone(file));
     else if (file === null) this.externalContractFiles.delete(contract.id);
@@ -388,7 +394,14 @@ export class MemoryRepository implements Repository {
     AgreementSchema.parse(agreement);
     const index = this.agreements.findIndex((item) => item.id === agreement.id && item.tenantId === agreement.tenantId);
     if (index < 0) throw new Error('Agreement was not found.');
-    this.agreements[index] = structuredClone(agreement);
+    this.agreements[index] = this.nextVersion(this.agreements[index]!, agreement);
+  }
+
+  /** Refuses a copy that is behind the stored one. Key dates are saved on their own, so the stored ones stay. */
+  private nextVersion(stored: Agreement, incoming: Agreement): Agreement {
+    if (stored.version !== incoming.version) throw new ContractChangedError();
+    incoming.version += 1;
+    return structuredClone({ ...incoming, keyDates: stored.keyDates });
   }
 
   async saveAgreementKeyDates(tenantId: string, id: string, keyDates: KeyDates): Promise<void> {
@@ -482,7 +495,7 @@ export class MemoryRepository implements Repository {
     const agreementIndex = this.agreements.findIndex((item) => item.id === parsedAgreement.id && item.tenantId === parsedAgreement.tenantId);
     if (agreementIndex < 0) throw new Error('Agreement not found.');
     if (parsedEvidence.some((item) => item.status === 'active')) assertSigningWriteIsCurrent(this.agreements[agreementIndex]!, parsedAgreement);
-    this.agreements[agreementIndex] = structuredClone(parsedAgreement);
+    this.agreements[agreementIndex] = this.nextVersion(this.agreements[agreementIndex]!, agreement);
     if (!this.agreementAuditEvents.some((item) => item.id === parsedEvent.id)) this.agreementAuditEvents.push(parsedEvent);
     this.webhookDeliveries.push(...parsedDeliveries);
     for (const evidence of parsedEvidence) if (!this.signatureEvidence.some((item) => item.id === evidence.id)) this.signatureEvidence.push(evidence);
@@ -794,12 +807,15 @@ export class PostgresRepository extends MemoryRepository {
     return result.rows[0] ? ExternalContractSchema.parse(result.rows[0].payload) : undefined;
   }
 
-  override async saveExternalContract(contract: ExternalContract, file?: StoredDocument | null): Promise<void> {
+  override async saveExternalContract(contract: ExternalContract, file?: StoredDocument | null, previousUpdatedAt?: string): Promise<void> {
     ExternalContractSchema.parse(contract);
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
-      await client.query('INSERT INTO external_contracts (id, tenant_id, payload) VALUES ($1, $2, $3) ON CONFLICT (id) DO UPDATE SET payload = excluded.payload, updated_at = now() WHERE external_contracts.tenant_id = excluded.tenant_id', [contract.id, contract.tenantId, JSON.stringify(contract)]);
+      if (previousUpdatedAt) {
+        const saved = await client.query("UPDATE external_contracts SET payload = $3, updated_at = now() WHERE id = $1 AND tenant_id = $2 AND payload->>'updatedAt' = $4", [contract.id, contract.tenantId, JSON.stringify(contract), previousUpdatedAt]);
+        if (saved.rowCount !== 1) throw new ContractChangedError();
+      } else await client.query('INSERT INTO external_contracts (id, tenant_id, payload) VALUES ($1, $2, $3) ON CONFLICT (id) DO UPDATE SET payload = excluded.payload, updated_at = now() WHERE external_contracts.tenant_id = excluded.tenant_id', [contract.id, contract.tenantId, JSON.stringify(contract)]);
       if (file) await client.query('INSERT INTO external_contract_files (contract_id, tenant_id, payload) VALUES ($1, $2, $3) ON CONFLICT (contract_id) DO UPDATE SET payload = excluded.payload', [contract.id, contract.tenantId, JSON.stringify(file)]);
       else if (file === null) await client.query('DELETE FROM external_contract_files WHERE contract_id = $1 AND tenant_id = $2', [contract.id, contract.tenantId]);
       await client.query('COMMIT');
@@ -854,7 +870,17 @@ export class PostgresRepository extends MemoryRepository {
 
   override async saveAgreement(agreement: Agreement): Promise<void> {
     AgreementSchema.parse(agreement);
-    await this.pool.query('UPDATE agreements SET payload = $1, updated_at = now() WHERE id = $2 AND tenant_id = $3', [JSON.stringify(agreement), agreement.id, agreement.tenantId]);
+    await this.writeAgreement(this.pool, agreement);
+    agreement.version += 1;
+  }
+
+  /** One statement checks the version and writes, so of two saves from the same copy only the first succeeds. Key dates are saved on their own, so the stored ones stay. */
+  private async writeAgreement(database: Pick<Pool, 'query'>, agreement: Agreement): Promise<void> {
+    const saved = await database.query("UPDATE agreements SET payload = jsonb_set($1::jsonb, '{keyDates}', COALESCE(payload->'keyDates', 'null'::jsonb)), updated_at = now() WHERE id = $2 AND tenant_id = $3 AND COALESCE((payload->>'version')::int, 0) = $4", [JSON.stringify({ ...agreement, version: agreement.version + 1 }), agreement.id, agreement.tenantId, agreement.version]);
+    if (saved.rowCount !== 1) {
+      const exists = await database.query('SELECT 1 FROM agreements WHERE id = $1 AND tenant_id = $2', [agreement.id, agreement.tenantId]);
+      throw exists.rowCount ? new ContractChangedError() : new Error('Agreement was not found.');
+    }
   }
 
   override async saveAgreementKeyDates(tenantId: string, id: string, keyDates: KeyDates): Promise<void> {
@@ -975,12 +1001,12 @@ export class PostgresRepository extends MemoryRepository {
         if (!locked.rows[0]) throw new Error('Agreement was not found.');
         assertSigningWriteIsCurrent(AgreementSchema.parse(locked.rows[0].payload), agreement);
       }
-      const saved = await client.query('UPDATE agreements SET payload=$1,updated_at=now() WHERE id=$2 AND tenant_id=$3', [JSON.stringify(agreement), agreement.id, agreement.tenantId]);
-      if (saved.rowCount !== 1) throw new Error('Agreement was not found.');
+      await this.writeAgreement(client, agreement);
       await client.query('INSERT INTO agreement_audit_events (id,tenant_id,agreement_id,event_type,payload,created_at) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (id) DO NOTHING', [event.id, event.tenantId, event.agreementId, event.type, JSON.stringify(event), event.createdAt]);
       for (const delivery of deliveries) await client.query('INSERT INTO webhook_deliveries (id,tenant_id,endpoint_id,event_id,status,next_attempt_at,payload) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (endpoint_id,event_id) DO NOTHING', [delivery.id, delivery.tenantId, delivery.endpointId, delivery.eventId, delivery.status, delivery.nextAttemptAt, JSON.stringify(delivery)]);
       for (const evidence of signatureEvidence) await client.query('INSERT INTO signature_evidence (id,tenant_id,agreement_id,participant_id,status,payload,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (id) DO NOTHING', [evidence.id, evidence.tenantId, evidence.agreementId, evidence.participantId, evidence.status, JSON.stringify(evidence), evidence.createdAt]);
       await client.query('COMMIT');
+      agreement.version += 1;
     } catch (error) {
       await client.query('ROLLBACK'); throw error;
     } finally { client.release(); }

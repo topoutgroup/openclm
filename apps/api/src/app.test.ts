@@ -348,7 +348,7 @@ describe('contracts API vertical slice', () => {
     const created = await (await app.request('/v1/agreements', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: 'Account-bound NDA', templateKey: 'mutual-nda', participants: [], metadata: {}, parties: [{ role: 'counterparty', entity: {}, minimumSignatures: 1, participants: [{ email: 'bound@example.com', role: 'signatory', required: true }] }] }) })).json() as { id: string; createdByParticipantId: string };
     const stored = (await repository.getAgreement('bytecrunch', created.id))!; stored.status = 'out_for_signature'; stored.participants.find((item) => item.id === created.createdByParticipantId)!.personId = 'acct_another_user'; await repository.saveAgreement(stored);
     const response = await app.request(`/v1/agreements/${created.id}/sign`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ participantId: created.createdByParticipantId, intentConfirmed: true }) });
-    expect(response.status).toBe(409); expect(await response.json()).toMatchObject({ message: expect.stringContaining('linked to your account') });
+    expect(response.status).toBe(409); expect(await response.json()).toMatchObject({ message: expect.stringContaining('not chosen to sign') });
     expect(await repository.getAgreement('bytecrunch', created.id)).toMatchObject({ status: 'out_for_signature' });
   });
 

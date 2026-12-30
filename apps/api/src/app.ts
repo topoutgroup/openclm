@@ -32,26 +32,36 @@ import {
   UpdateDocumentCommentSchema,
   UpdateSuggestionSchema,
   UpdateReviewDraftSchema,
-  UploadWordDocumentSchema,
+  SaveAgreementDocumentSchema,
   SignAgreementSchema,
   SendReviewSchema,
   requiredEntityFieldsForTemplate,
+  approvalStateOf,
   assertReadyForSignature,
+  canReadContract,
+  companySignersOf,
+  currentApproval,
+  ownerAccountIdOf,
   canTransition,
   isExecutionComplete,
   isPartySignatureComplete,
   permissionsForEntityRoles,
   type Agreement,
+  type AgreementFields,
   type AgreementStatus,
   type Suggestion,
   type RecipientInboxItem,
+  senderPartyOf,
 } from '@bytecrunch/contracts-domain';
 import { authMiddleware, currentUser, registerAuthRoutes } from './auth.js';
 import { identityIssuerKey, sessionCanReachEntity } from './session-scope.js';
 import { config } from './config.js';
 import { sendAccessEmail, sendInvitationEmail, sendRecipientLoginCode } from './email.js';
 import { createInvitationToken, currentExternalSession, externalSessionMiddleware, hashInvitationToken, setExternalSession } from './external-auth.js';
-import { hashAgreementContent, hashContent, knownFields, type Repository } from './repository.js';
+import { ContractChangedError, hashAgreementContent, hashContent, knownFields, type Repository } from './repository.js';
+import { agreementAccess, currentAgreement, personOf } from './contract-access.js';
+import { assertApprovedToSign, assertCanOpenSigning, assertCounterpartyCanOpenSigning, contractRules, ownSigner, ownerRecipients } from './contract-signing.js';
+import { registerContractManagementRoutes } from './routes/contract-management.js';
 import { emitAgreementEvent } from './webhooks.js';
 import { notifyParticipants } from './notifications.js';
 import { registerPlatformRoutes } from './routes/platform.js';
@@ -110,8 +120,9 @@ function restoreCounteredParents(agreement: Agreement, suggestion: Suggestion): 
 }
 
 type TrackedChange = { originalText: string; replacementText: string; anchor: { start: number; end: number } };
-function projectedIncomingReview(agreement: Agreement) {
-  const candidates = agreement.suggestions.filter((item) => item.status === 'open' && item.reviewRound < agreement.reviewRound && item.anchor?.revision === agreement.revision).sort((a, b) => a.anchor!.start - b.anchor!.start);
+/** The text with every open redline applied: those of the other side, and unsent ones a colleague made in this turn. */
+function projectedReview(agreement: Agreement) {
+  const candidates = agreement.suggestions.filter((item) => item.status === 'open' && item.anchor?.revision === agreement.revision).sort((a, b) => a.anchor!.start - b.anchor!.start);
   const ranges: Array<{ suggestion: Suggestion; start: number; end: number }> = []; let cursor = 0; let content = '';
   for (const suggestion of candidates) {
     const anchor = suggestion.anchor!;
@@ -121,26 +132,6 @@ function projectedIncomingReview(agreement: Agreement) {
   }
   return { content: content + agreement.content.slice(cursor), ranges };
 }
-function mapPositionThroughChanges(position: number, changes: TrackedChange[], endAffinity: boolean): number {
-  let delta = 0;
-  for (const change of changes) {
-    if (change.anchor.end <= position) { delta += change.replacementText.length - change.originalText.length; continue; }
-    if (change.anchor.start >= position) break;
-    return change.anchor.start + delta + (endAffinity ? change.replacementText.length : 0);
-  }
-  return position + delta;
-}
-function projectionPositionToCanonical(position: number, ranges: Array<{ suggestion: Suggestion; start: number; end: number }>, endAffinity: boolean): number {
-  let delta = 0;
-  for (const range of ranges) {
-    const anchor = range.suggestion.anchor!;
-    if (position < range.start) break;
-    if (position >= range.end) { delta += (range.end - range.start) - (anchor.end - anchor.start); continue; }
-    return endAffinity ? anchor.end : anchor.start;
-  }
-  return position - delta;
-}
-
 // Text redlines are anchored to character offsets, which have no meaning inside a Word file.
 function assertTextAgreement(agreement: Agreement): void { if (agreement.document) throw new Error('This agreement uses a Word document. Leave a comment to request changes to it.'); }
 
@@ -152,12 +143,21 @@ function anchoredSuggestion(agreement: Agreement, input: { originalText: string;
   return { id: `sug_${randomUUID()}`, agreementId: agreement.id, authorSubjectId, originalText: input.originalText, replacementText: input.replacementText, comment: input.comment, anchor: { start, end, revision: agreement.revision, prefix: agreement.content.slice(Math.max(0, start - 40), start), suffix: agreement.content.slice(end, end + 40) }, messages: [], mentions: [], reviewRound: agreement.reviewRound, inResponseToSuggestionIds: [], counteredBySuggestionId: null, status: 'open' as const, createdAt: isoNow(), resolvedAt: null };
 }
 
-function replaceTurnDraft(agreement: Agreement, content: string, authorId: string, side: 'sender' | 'counterparty'): void {
-  assertTextAgreement(agreement); assertActiveReviewSide(agreement, side);
+/** Applies the edits made since `base` to the current text. Refuses when someone else changed the same passage. */
+function mergeDraft(agreement: Agreement, content: string, base: string | undefined): string {
+  const current = projectedReview(agreement).content;
+  if (base === undefined || base.trimEnd() === current.trimEnd() || content.trimEnd() === current.trimEnd()) return content;
+  const ours = trackedChanges(base, content); const theirs = trackedChanges(base, current);
+  if (ours.some((mine) => theirs.some((other) => rangesOverlap(mine.anchor, other.anchor)))) throw new ContractChangedError('Someone else changed the same passage while you were editing. Your last edit there was not saved.');
+  return [...ours, ...theirs].sort((a, b) => b.anchor.start - a.anchor.start).reduce((text, change) => text.slice(0, change.anchor.start) + change.replacementText + text.slice(change.anchor.end), base);
+}
+
+function replaceTurnDraft(agreement: Agreement, input: { content: string; base?: string | undefined }, authorId: string, side: 'sender' | 'counterparty'): void {
+  assertTextAgreement(agreement); assertActiveReviewSide(agreement, side); const content = mergeDraft(agreement, input.content, input.base);
   const previous = agreement.suggestions.filter((item) => item.status === 'open' && item.reviewRound === agreement.reviewRound && item.authorSubjectId === authorId && item.anchor?.revision === agreement.revision);
   for (const item of previous) restoreCounteredParents(agreement, item);
   agreement.suggestions = agreement.suggestions.filter((item) => !previous.includes(item));
-  const projection = projectedIncomingReview(agreement);
+  const projection = projectedReview(agreement);
   if (content === projection.content) { agreement.updatedAt = isoNow(); return; }
   const changes = trackedChanges(projection.content, content); const used = new Set<string>();
   const retainIdentity = (suggestion: Suggestion, preferred?: Suggestion) => {
@@ -165,19 +165,32 @@ function replaceTurnDraft(agreement: Agreement, content: string, authorId: strin
     const match = preferred ?? (nearest && nearest.distance <= 24 ? nearest.item : undefined);
     if (match) { used.add(match.id); suggestion.id = match.id; suggestion.messages = match.messages; suggestion.mentions = match.mentions; suggestion.createdAt = match.createdAt; }
   };
-  for (const range of projection.ranges) {
-    const touching = changes.filter((change) => rangesOverlap(change.anchor, range)); if (touching.length === 0) continue;
-    const start = mapPositionThroughChanges(range.start, changes, false); const end = mapPositionThroughChanges(range.end, changes, true); const replacementText = content.slice(start, end);
-    if (replacementText === range.suggestion.replacementText || replacementText === range.suggestion.originalText) continue;
-    const parent = range.suggestion; const suggestion = anchoredSuggestion(agreement, { originalText: parent.originalText, replacementText, comment: '', anchor: { start: parent.anchor!.start, end: parent.anchor!.end } }, authorId, new Set([parent.id]));
-    const priorCounter = previous.find((item) => item.inResponseToSuggestionIds.includes(parent.id)); retainIdentity(suggestion, priorCounter); suggestion.inResponseToSuggestionIds = [parent.id];
-    parent.status = 'countered'; parent.resolvedAt = isoNow(); parent.counteredBySuggestionId = suggestion.id; agreement.suggestions.push(suggestion);
+  // An edit and the redlines it touches become one redline over their whole span, so no text is left out or repeated.
+  const length = (change: TrackedChange) => change.replacementText.length - change.originalText.length;
+  const growth = (range: (typeof projection.ranges)[number]) => range.suggestion.replacementText.length - range.suggestion.originalText.length;
+  const sum = (values: number[]) => values.reduce((total, value) => total + value, 0);
+  const groups: Array<{ start: number; end: number; changes: TrackedChange[]; ranges: typeof projection.ranges }> = [];
+  for (const item of [...projection.ranges.map((range) => ({ range, change: undefined, start: range.start, end: range.end })), ...changes.map((change) => ({ range: undefined, change, ...change.anchor }))]) {
+    const joined = groups.filter((group) => (item.change ? group.ranges : group.changes.map((change) => change.anchor)).some((other) => rangesOverlap(item, other)));
+    for (const group of joined) groups.splice(groups.indexOf(group), 1);
+    groups.push({ start: Math.min(item.start, ...joined.map((group) => group.start)), end: Math.max(item.end, ...joined.map((group) => group.end)), changes: [...joined.flatMap((group) => group.changes), ...(item.change ? [item.change] : [])], ranges: [...joined.flatMap((group) => group.ranges), ...(item.range ? [item.range] : [])] });
   }
-  for (const change of changes) {
-    if (projection.ranges.some((range) => rangesOverlap(change.anchor, range))) continue;
-    const start = projectionPositionToCanonical(change.anchor.start, projection.ranges, false); const end = projectionPositionToCanonical(change.anchor.end, projection.ranges, true);
-    const canonicalChange = { originalText: agreement.content.slice(start, end), replacementText: change.replacementText, anchor: { start, end } };
-    const suggestion = anchoredSuggestion(agreement, { ...canonicalChange, comment: '' }, authorId); retainIdentity(suggestion); agreement.suggestions.push(suggestion);
+  for (const group of groups.filter((item) => item.changes.length > 0).sort((x, y) => x.start - y.start)) {
+    const earlier = sum(changes.filter((change) => !group.changes.includes(change) && change.anchor.end <= group.start).map(length));
+    const replacementText = content.slice(group.start + earlier, group.end + earlier + sum(group.changes.map(length)));
+    const before = sum(projection.ranges.filter((range) => !group.ranges.includes(range) && range.end <= group.start).map(growth));
+    const anchor = { start: group.start - before, end: group.end - before - sum(group.ranges.map(growth)) }; const originalText = agreement.content.slice(anchor.start, anchor.end);
+    // Typing the original text back does not decide a redline. That is done with its own buttons.
+    if (replacementText === originalText) continue;
+    const parents = group.ranges.map((range) => range.suggestion); const incoming = parents.filter((parent) => parent.reviewRound < agreement.reviewRound); const unsent = parents.filter((parent) => !incoming.includes(parent));
+    const suggestion = anchoredSuggestion(agreement, { originalText, replacementText, comment: '', anchor }, authorId, new Set(parents.map((parent) => parent.id)));
+    retainIdentity(suggestion, previous.find((item) => incoming.some((parent) => item.inResponseToSuggestionIds.includes(parent.id))));
+    suggestion.inResponseToSuggestionIds = [...new Set([...incoming.map((parent) => parent.id), ...unsent.flatMap((parent) => parent.inResponseToSuggestionIds)])];
+    // A colleague's unsent redline is edited further: the new one takes its place and keeps its discussion.
+    if (unsent.length) { suggestion.messages = [...unsent.flatMap((parent) => parent.messages), ...suggestion.messages]; suggestion.comment = unsent.map((parent) => parent.comment).filter(Boolean).join('\n') || suggestion.comment; }
+    for (const answered of agreement.suggestions) if (unsent.some((parent) => parent.id === answered.counteredBySuggestionId)) answered.counteredBySuggestionId = suggestion.id;
+    for (const parent of incoming) { parent.status = 'countered'; parent.resolvedAt = isoNow(); parent.counteredBySuggestionId = suggestion.id; }
+    agreement.suggestions = [...agreement.suggestions.filter((item) => !unsent.includes(item)), suggestion];
   }
   agreement.updatedAt = isoNow();
 }
@@ -215,7 +228,17 @@ function singleTrackedChange(before: string, after: string) {
   return { originalText: before.slice(start, oldEnd), replacementText: after.slice(start, newEnd), anchor: { start, end: oldEnd } };
 }
 
-function creatorRecipients(agreement: Agreement) { return agreement.createdByParticipantId ? [agreement.createdByParticipantId] : []; }
+/** Keeps what a colleague changed since `base`, and refuses only when both changed the same field to different values. */
+function mergeFields(base: AgreementFields, mine: AgreementFields, stored: AgreementFields): AgreementFields {
+  const value = (fields: AgreementFields, key: string) => fields[key]?.trim() ? fields[key]! : ''; const merged: AgreementFields = {};
+  for (const key of new Set([...Object.keys(base), ...Object.keys(mine), ...Object.keys(stored)])) {
+    const [before, ours, theirs] = [value(base, key), value(mine, key), value(stored, key)];
+    if (ours !== before && theirs !== before && ours !== theirs) throw new ContractChangedError(`Someone else changed “${key.replaceAll('_', ' ')}” while you were editing. Reload the contract to see their value, then make your change again.`);
+    merged[key] = ours !== before ? ours : theirs;
+  }
+  return merged;
+}
+function assertSignedText(agreement: Agreement, contentSha256: string | undefined): void { if (contentSha256 && contentSha256 !== agreement.contentSha256) throw new ContractChangedError('The contract changed after you opened it. Nothing was signed. Reload it and read it again before you sign.'); }
 function counterpartyRecipients(agreement: Agreement, signatoriesOnly = false) { const partyIds = new Set(agreement.parties.filter((party) => party.role === 'counterparty').map((party) => party.id)); return agreement.participants.filter((participant) => participant.partyId && partyIds.has(participant.partyId) && (!signatoriesOnly || participant.role === 'signatory')).map((participant) => participant.id); }
 function unsignedSignatoryRecipients(agreement: Agreement, exceptParticipantId?: string) { return agreement.participants.filter((participant) => participant.role === 'signatory' && participant.required && participant.status !== 'signed' && participant.id !== exceptParticipantId).map((participant) => participant.id); }
 function materializePartyVariables(agreement: Agreement): boolean {
@@ -469,18 +492,18 @@ export function createApp(repository: Repository): Hono {
     if (!activeMembership) return context.json({ error: 'forbidden', message: 'You do not have an active customer entity membership.' }, 403);
     const path = context.req.path; const method = context.req.method;
     const requiredPermission = path.startsWith('/v1/templates') ? (method === 'GET' ? 'templates.read' : 'templates.write')
-      : path.startsWith('/v1/agreements') ? (method === 'GET' ? 'agreements.read' : path.endsWith('/sign') || path.endsWith('/sign/passkey') ? 'agreements.sign' : 'agreements.write')
+      : path.startsWith('/v1/agreements') ? (method === 'GET' ? 'agreements.read' : path.endsWith('/sign') || path.endsWith('/sign/passkey') ? 'agreements.sign' : path.endsWith('/approval/decision') ? 'agreements.read' : 'agreements.write')
       : path.startsWith('/v1/external-contracts') ? (method === 'GET' ? 'agreements.read' : method === 'DELETE' ? 'entity.manage' : 'agreements.write')
-      : path.startsWith('/v1/notifications') ? 'agreements.read'
+      : path.startsWith('/v1/notifications') || path === '/v1/colleagues' ? 'agreements.read'
       : path === '/v1/entity/positions' ? (method === 'GET' ? 'agreements.read' : 'entity.manage')
       : path === '/v1/entity/profile' ? 'entity.manage'
       : path.startsWith('/v1/integrations') || path.startsWith('/v1/webhooks') || path.startsWith('/v1/webhook-deliveries') || path.startsWith('/v1/notification-deliveries') ? 'entity.manage'
       : path.startsWith('/v1/entity-members') ? 'members.manage'
-      : path.startsWith('/v1/entity/branding') || path === '/v1/entity/signing' ? 'entity.manage'
+      : path.startsWith('/v1/entity/branding') || path === '/v1/entity/signing' || path === '/v1/entity/contract-rules' ? 'entity.manage'
       : path.startsWith('/v1/plugin-') ? 'entity.manage'
       : undefined;
     if (requiredPermission && !activeMembership.permissions.includes(requiredPermission)) return context.json({ error: 'forbidden', message: `Your role cannot perform '${requiredPermission}' for this customer entity.` }, 403);
-    context.set('user', { ...authenticated, id: account.id, tenantId: activeMembership.entityId });
+    context.set('user', { ...authenticated, id: account.id, tenantId: activeMembership.entityId, permissions: activeMembership.permissions });
     return next();
   });
 
@@ -620,7 +643,7 @@ export function createApp(repository: Repository): Hono {
 
   app.put('/public/session/review-draft', externalSessionMiddleware(), async (context) => {
     const input = UpdateReviewDraftSchema.parse(await context.req.json()); const session = currentExternalSession(context); const agreement = await requiredAgreement(repository, session.tenantId, session.agreementId); const participant = agreement.participants.find((item) => item.id === session.participantId);
-    if (!participant?.permissions.includes('suggest')) throw new Error('You do not have permission to edit this agreement.'); replaceTurnDraft(agreement, input.content, participant.personId ?? participant.id, 'counterparty'); await repository.saveAgreement(agreement); return context.json(await externalView(repository, session));
+    if (!participant?.permissions.includes('suggest')) throw new Error('You do not have permission to edit this agreement.'); replaceTurnDraft(agreement, input, participant.personId ?? participant.id, 'counterparty'); await repository.saveAgreement(agreement); return context.json(await externalView(repository, session));
   });
 
   app.patch('/public/session/suggestions/:suggestionId', externalSessionMiddleware(), async (context) => {
@@ -666,7 +689,7 @@ export function createApp(repository: Repository): Hono {
 
   app.post('/public/session/return-review', externalSessionMiddleware(), async (context) => {
     const input = SendReviewSchema.parse(await context.req.json()); const session = currentExternalSession(context); const agreement = await requiredAgreement(repository, session.tenantId, session.agreementId); const participant = agreement.participants.find((item) => item.id === session.participantId);
-    if (!participant || agreement.reviewAssignedTo !== 'counterparty') throw new Error('This review is not assigned to you.'); assertIncomingSuggestionsResolved(agreement); const submittedRound = agreement.reviewRound; const redlineCount = agreement.suggestions.filter((item) => item.reviewRound === submittedRound).length; const commentCount = agreement.documentComments.filter((item) => item.reviewRound === submittedRound).length; assignReview(agreement, 'sender', participant.name, input.message); participant.status = 'reviewed'; await emitAgreementEvent(repository, 'agreement.sent_for_review', agreement); await notifyParticipants(repository, agreement, { type: 'review.returned', actorName: participant.name, actorParticipantId: participant.id, recipientParticipantIds: creatorRecipients(agreement), title: `Review returned: ${agreement.title}`, body: `${participant.name} returned their review with ${redlineCount} redline${redlineCount === 1 ? '' : 's'} and ${commentCount} general comment${commentCount === 1 ? '' : 's'}.${input.message ? ` ${input.message}` : ''}` }); return context.json(await externalView(repository, session));
+    if (!participant || agreement.reviewAssignedTo !== 'counterparty') throw new Error('This review is not assigned to you.'); assertIncomingSuggestionsResolved(agreement); const submittedRound = agreement.reviewRound; const redlineCount = agreement.suggestions.filter((item) => item.reviewRound === submittedRound).length; const commentCount = agreement.documentComments.filter((item) => item.reviewRound === submittedRound).length; assignReview(agreement, 'sender', participant.name, input.message); participant.status = 'reviewed'; await emitAgreementEvent(repository, 'agreement.sent_for_review', agreement); await notifyParticipants(repository, agreement, { type: 'review.returned', actorName: participant.name, actorParticipantId: participant.id, recipientAccountIds: await ownerRecipients(repository, agreement), title: `Review returned: ${agreement.title}`, body: `${participant.name} returned their review with ${redlineCount} redline${redlineCount === 1 ? '' : 's'} and ${commentCount} general comment${commentCount === 1 ? '' : 's'}.${input.message ? ` ${input.message}` : ''}` }); return context.json(await externalView(repository, session));
   });
 
   app.post('/public/session/approve-for-signature', externalSessionMiddleware(), async (context) => {
@@ -676,6 +699,7 @@ export function createApp(repository: Repository): Hono {
     if (agreement.reviewAssignedTo !== 'counterparty') throw new Error('This review is not assigned to you.');
     const actorId = participant.personId ?? participant.id; const hasDraftWork = agreement.suggestions.some((item) => item.status === 'open' && item.reviewRound === agreement.reviewRound && item.authorSubjectId === actorId) || agreement.documentComments.some((item) => item.status === 'open' && item.reviewRound === agreement.reviewRound && item.authorId === actorId);
     if (hasDraftWork) throw new Error('Send your changes for review before signing.');
+    await assertCounterpartyCanOpenSigning(repository, agreement);
     openSigningRevision(agreement, 'counterparty'); await prepareSigningDocument(repository, agreement); await emitAgreementEvent(repository, 'agreement.ready_for_signature', agreement); await ensureSigningSnapshot(repository, agreement); return context.json(await externalView(repository, session));
   });
 
@@ -712,6 +736,9 @@ export function createApp(repository: Repository): Hono {
     if (!participant || participant.role !== 'signatory' || !participant.permissions.includes('sign')) throw new Error('You are not a signatory on this agreement.');
     if (!participant.onboardingCompletedAt || !participant.authorityConfirmed) throw new Error('Complete onboarding and confirm your authority before signing.');
     if (!['out_for_signature', 'partially_signed'].includes(agreement.status)) throw new Error('This agreement is not open for signature.');
+    assertSignedText(agreement, body.contentSha256);
+    // Someone who signs for the company needs its approval on this route too.
+    if (participant.partyId && participant.partyId === senderPartyOf(agreement)?.id) await assertApprovedToSign(repository, agreement);
     const confirmed = await confirmSigner(repository, { agreement, participant, accountId: session.accountId, proof: body.passkey }); if (confirmed.refusal) return context.json(confirmed.refusal, 403);
     await ensureSigningSnapshot(repository, agreement); participant.status = 'signed'; participant.signedAt = isoNow(); participant.signature = { ...await signingProvider().sign({ agreement, participant, ...(body.signature ? { signature: body.signature } : {}), authenticationMethod: confirmed.passkey ? 'passkey' : session.authenticationMethod ?? 'invitation', signedAt: participant.signedAt }), authenticationIssuer: session.authenticationIssuer ?? null, authenticationSubject: session.authenticationSubject ?? null, authenticationTime: confirmed.passkey ? isoNow() : session.authenticationTime ?? null }; agreement.updatedAt = isoNow();
     if (isExecutionComplete(agreement)) { transition(agreement, 'executed'); agreement.executedAt = isoNow(); agreement.parties.forEach((party) => { party.status = 'executed'; }); }
@@ -720,8 +747,7 @@ export function createApp(repository: Repository): Hono {
       if (agreement.status === 'out_for_signature') transition(agreement, 'partially_signed');
     }
     const releaseSignatureRequests = agreement.status !== 'executed' && !agreement.signatureNotificationsSentAt; if (releaseSignatureRequests) agreement.signatureNotificationsSentAt = isoNow(); await emitAgreementEvent(repository, agreement.status === 'executed' ? 'agreement.executed' : 'agreement.partially_signed', agreement); if (agreement.status === 'executed') await ensureCompletionManifest(repository, agreement);
-    const ownerStillNeedsToSign = agreement.createdByParticipantId !== null && agreement.participants.find((item) => item.id === agreement.createdByParticipantId)?.status !== 'signed';
-    await notifyParticipants(repository, agreement, { type: agreement.status === 'executed' ? 'agreement.executed' : releaseSignatureRequests ? 'signature.requested' : 'signature.completed', actorName: participant.name, actorParticipantId: participant.id, recipientParticipantIds: agreement.status === 'executed' ? agreement.participants.map((item) => item.id) : creatorRecipients(agreement), title: agreement.status === 'executed' ? `Agreement executed: ${agreement.title}` : ownerStillNeedsToSign ? `Your signature is required: ${agreement.title}` : `${participant.name} signed ${agreement.title}`, body: agreement.status === 'executed' ? 'Every required signature has been collected.' : ownerStillNeedsToSign ? `${participant.name} signed. You can add your signature at any time while the remaining signatures are collected.` : `${participant.name} signed. Other required signatures are still outstanding.` });
+    await notifySigned(repository, agreement, participant, { requested: releaseSignatureRequests, bySender: false });
     return context.json(await externalView(repository, session));
   });
 
@@ -755,7 +781,11 @@ export function createApp(repository: Repository): Hono {
     return fileResponse(await readWordDocument(repository, tenantId, template.document), DOCX_MEDIA_TYPE, template.document.fileName);
   });
 
-  app.get('/v1/agreements', async (context) => { const agreements = await repository.listAgreements(currentUser(context).tenantId); await Promise.all(agreements.map(async (agreement) => { if (materializePartyVariables(agreement)) await repository.saveAgreement(agreement); })); return context.json(agreements.map((agreement) => agreementForReviewSide(agreement, 'sender'))); });
+  app.get('/v1/agreements', async (context) => {
+    const user = currentUser(context); const agreements = (await repository.listAgreements(user.tenantId)).filter((item) => canReadContract(item, personOf(user)));
+    await Promise.all(agreements.map((agreement) => saveMaterialized(repository, agreement)));
+    return context.json(agreements.map((agreement) => agreementForReviewSide(agreement, 'sender')));
+  });
   app.post('/v1/agreements', async (context) => {
     const input = CreateAgreementSchema.parse(await context.req.json());
     const user = currentUser(context);
@@ -771,37 +801,42 @@ export function createApp(repository: Repository): Hono {
       agreement.participants.push(creator); agreement.createdByParticipantId = creator.id;
       materializePartyVariables(agreement);
     }
-    await emitAgreementEvent(repository, 'agreement.created', agreement);
+    agreement.ownerAccountId = user.id; agreement.access.visibility = (await contractRules(repository, user.tenantId)).newContractVisibility;
+    await emitAgreementEvent(repository, 'agreement.created', agreement, { actorName: user.name });
     return context.json(agreement, 201);
   });
 
+  // Also covers the routes under it and the ones registered elsewhere.
+  app.use('/v1/agreements/:agreementId/*', agreementAccess(repository, materializePartyVariables));
+  registerContractManagementRoutes(app, repository);
+
   app.get('/v1/agreements/:agreementId', async (context) => {
-    const agreement = await repository.getAgreement(currentUser(context).tenantId, context.req.param('agreementId'));
-    return agreement ? context.json(agreementForReviewSide(AgreementSchema.parse(agreement), 'sender')) : context.json({ error: 'not_found', message: 'Agreement not found.' }, 404);
+    return context.json(agreementForReviewSide(currentAgreement(context), 'sender'));
   });
   app.get('/v1/agreements/:agreementId/document', async (context) => {
-    const { tenantId } = currentUser(context); const agreement = await requiredAgreement(repository, tenantId, context.req.param('agreementId')); const document = agreement.documentDraft ?? agreement.document;
+    const { tenantId } = currentUser(context); const agreement = currentAgreement(context); const document = agreement.documentDraft ?? agreement.document;
     if (!document) return context.json({ error: 'not_found', message: 'This agreement has no Word document.' }, 404);
     return fileResponse(await readWordDocument(repository, tenantId, document), DOCX_MEDIA_TYPE, document.fileName);
   });
   app.put('/v1/agreements/:agreementId/document', async (context) => {
-    const input = UploadWordDocumentSchema.parse(await context.req.json()); const { tenantId } = currentUser(context); const agreement = await requiredAgreement(repository, tenantId, context.req.param('agreementId'));
+    const { basedOnSha256, ...input } = SaveAgreementDocumentSchema.parse(await context.req.json()); const { tenantId } = currentUser(context); const agreement = currentAgreement(context);
     if (!agreement.document) throw new Error('This agreement does not use a Word document.');
     if (agreement.status !== 'draft') assertActiveReviewSide(agreement, 'sender');
+    if (basedOnSha256 && basedOnSha256 !== (agreement.documentDraft ?? agreement.document).sha256) throw new ContractChangedError('Someone else saved a newer version of this document while you were editing. Your changes were not saved. Download your copy, reload the contract and add them again.');
     const document = await storeWordDocument(repository, tenantId, input);
     if (agreement.status === 'draft') { if (document.sha256 !== agreement.document.sha256) { agreement.document = document; agreement.revision += 1; materializePartyVariables(agreement); } }
     else agreement.documentDraft = document.sha256 === agreement.document.sha256 ? null : document;
     agreement.updatedAt = isoNow(); await repository.saveAgreement(agreement); return context.json(agreement);
   });
   app.delete('/v1/agreements/:agreementId/document/draft', async (context) => {
-    const agreement = await requiredAgreement(repository, currentUser(context).tenantId, context.req.param('agreementId')); assertActiveReviewSide(agreement, 'sender');
+    const agreement = currentAgreement(context); assertActiveReviewSide(agreement, 'sender');
     agreement.documentDraft = agreement.fieldsDraft = null; agreement.updatedAt = isoNow(); await repository.saveAgreement(agreement); return context.json(agreement);
   });
   app.put('/v1/agreements/:agreementId/fields', async (context) => {
-    const input = UpdateAgreementFieldsSchema.parse(await context.req.json()); const agreement = await requiredAgreement(repository, currentUser(context).tenantId, context.req.param('agreementId'));
+    const input = UpdateAgreementFieldsSchema.parse(await context.req.json()); const agreement = currentAgreement(context);
     if (!agreement.document) throw new Error('This agreement does not use a Word document. Edit its text instead.');
     if (agreement.status !== 'draft') assertActiveReviewSide(agreement, 'sender');
-    const fields = knownFields((agreement.documentDraft ?? agreement.document).text, input.fields); const changed = !isDeepStrictEqual(fields, agreement.fields);
+    const fields = knownFields((agreement.documentDraft ?? agreement.document).text, input.base ? mergeFields(input.base, input.fields, agreement.fieldsDraft ?? agreement.fields) : input.fields); const changed = !isDeepStrictEqual(fields, agreement.fields);
     if (agreement.status !== 'draft') agreement.fieldsDraft = changed ? fields : null;
     else if (changed) { agreement.fields = fields; agreement.revision += 1; materializePartyVariables(agreement); }
     agreement.updatedAt = isoNow(); await repository.saveAgreement(agreement); return context.json(agreement);
@@ -812,50 +847,50 @@ export function createApp(repository: Repository): Hono {
     await repository.saveAgreementKeyDates(tenantId, id, keyDates); return context.json(agreementForReviewSide(await requiredAgreement(repository, tenantId, id), 'sender'));
   });
   app.get('/v1/agreements/:agreementId/preview', async (context) => {
-    const agreement = await requiredAgreement(repository, currentUser(context).tenantId, context.req.param('agreementId'));
+    const agreement = currentAgreement(context);
     return fileResponse(await agreementPdf(repository, agreement, 'sender'), 'application/pdf', 'preview.pdf');
   });
   app.get('/v1/agreements/:agreementId/audit-events', async (context) => {
-    const user = currentUser(context); await requiredAgreement(repository, user.tenantId, context.req.param('agreementId'));
+    const user = currentUser(context);
     return context.json(await repository.listAgreementAuditEvents(user.tenantId, context.req.param('agreementId')));
   });
   app.get('/v1/agreements/:agreementId/artifacts', async (context) => {
-    const user = currentUser(context); await requiredAgreement(repository, user.tenantId, context.req.param('agreementId'));
+    const user = currentUser(context);
     return context.json((await repository.listAgreementArtifacts(user.tenantId, context.req.param('agreementId'))).map(publicArtifact));
   });
   app.get('/v1/agreements/:agreementId/artifacts/:artifactId/content', async (context) => {
-    const user = currentUser(context); await requiredAgreement(repository, user.tenantId, context.req.param('agreementId')); const artifact = await repository.getAgreementArtifact(user.tenantId, context.req.param('agreementId'), context.req.param('artifactId'));
+    const user = currentUser(context); const artifact = await repository.getAgreementArtifact(user.tenantId, context.req.param('agreementId'), context.req.param('artifactId'));
     if (!artifact) return context.json({ error: 'not_found', message: 'Agreement artifact not found.' }, 404);
     return context.body(Uint8Array.from(await readArtifactContent(artifact)), 200, { 'content-type': artifact.mediaType, 'content-disposition': `attachment; filename="${artifact.fileName}"`, 'x-content-sha256': artifact.artifactSha256 });
   });
   app.post('/v1/agreements/:agreementId/finalize', async (context) => {
-    const agreement = await requiredAgreement(repository, currentUser(context).tenantId, context.req.param('agreementId'));
+    const agreement = currentAgreement(context);
     if (agreement.status !== 'executed') throw new Error('Only an executed agreement can be finalized.');
     await ensureCompletionManifest(repository, agreement); return context.json(agreement);
   });
 
   app.post('/v1/agreements/:agreementId/review', async (context) => {
-    const agreement = await requiredAgreement(repository, currentUser(context).tenantId, context.req.param('agreementId'));
+    const agreement = currentAgreement(context);
     assignReview(agreement, 'counterparty', currentUser(context).name);
     await emitAgreementEvent(repository, 'agreement.sent_for_review', agreement);
     return context.json(agreement);
   });
 
   app.post('/v1/agreements/:agreementId/send-review', async (context) => {
-    const input = SendReviewSchema.parse(await context.req.json()); const user = currentUser(context); const agreement = await requiredAgreement(repository, user.tenantId, context.req.param('agreementId'));
+    const input = SendReviewSchema.parse(await context.req.json()); const user = currentUser(context); const agreement = currentAgreement(context);
     assertActiveReviewSide(agreement, 'sender'); assertIncomingSuggestionsResolved(agreement);
-    const documentChanged = agreement.documentDraft !== null || agreement.fieldsDraft !== null; const redlineCount = agreement.suggestions.filter((item) => item.status === 'open').length; const commentCount = agreement.documentComments.filter((item) => item.status === 'open').length; assignReview(agreement, 'counterparty', user.name, input.message); await emitAgreementEvent(repository, 'agreement.sent_for_review', agreement); await notifyParticipants(repository, agreement, { type: 'review.assigned', actorName: user.name, actorParticipantId: agreement.createdByParticipantId ?? undefined, recipientParticipantIds: counterpartyRecipients(agreement), title: `Review ready: ${agreement.title}`, body: `${user.name} handed the agreement back for your next review. ${redlineCount} redline${redlineCount === 1 ? '' : 's'} and ${commentCount} general comment${commentCount === 1 ? '' : 's'} remain open.${documentChanged ? ' The Word document was updated.' : ''}${input.message ? ` ${input.message}` : ''}` }); return context.json(agreement);
+    const documentChanged = agreement.documentDraft !== null || agreement.fieldsDraft !== null; const redlineCount = agreement.suggestions.filter((item) => item.status === 'open').length; const commentCount = agreement.documentComments.filter((item) => item.status === 'open').length; assignReview(agreement, 'counterparty', user.name, input.message); await emitAgreementEvent(repository, 'agreement.sent_for_review', agreement); await notifyParticipants(repository, agreement, { type: 'review.assigned', actorName: user.name, actorAccountId: user.id, recipientParticipantIds: counterpartyRecipients(agreement), title: `Review ready: ${agreement.title}`, body: `${user.name} handed the agreement back for your next review. ${redlineCount} redline${redlineCount === 1 ? '' : 's'} and ${commentCount} general comment${commentCount === 1 ? '' : 's'} remain open.${documentChanged ? ' The Word document was updated.' : ''}${input.message ? ` ${input.message}` : ''}` }); return context.json(agreement);
   });
 
   app.get('/v1/agreements/:agreementId/invitations', async (context) => {
-    const user = currentUser(context); await requiredAgreement(repository, user.tenantId, context.req.param('agreementId'));
+    const user = currentUser(context);
     const invitations = await repository.listInvitations(user.tenantId, context.req.param('agreementId'));
     return context.json(invitations.map(publicInvitation));
   });
 
   app.post('/v1/agreements/:agreementId/participants/:participantId/invite', async (context) => {
     const user = currentUser(context);
-    const agreement = await requiredAgreement(repository, user.tenantId, context.req.param('agreementId'));
+    const agreement = currentAgreement(context);
     if (agreement.status === 'draft' || agreement.reviewAssignedTo === null) assignReview(agreement, 'counterparty', user.name);
     const result = await createAndSendInvitation(repository, agreement, context.req.param('participantId'), user.name);
     return context.json(result, 201);
@@ -863,7 +898,7 @@ export function createApp(repository: Repository): Hono {
 
   app.post('/v1/agreements/:agreementId/suggestions', async (context) => {
     const input = CreateSuggestionSchema.parse(await context.req.json());
-    const user = currentUser(context); const agreement = await requiredAgreement(repository, user.tenantId, context.req.param('agreementId'));
+    const user = currentUser(context); const agreement = currentAgreement(context);
     if (agreement.status !== 'in_review' || (agreement.createdByParticipantId && agreement.reviewAssignedTo !== 'sender')) throw new Error('The agreement is not currently assigned to you for review.');
     const suggestion = anchoredSuggestion(agreement, input, user.id); agreement.suggestions.push(suggestion);
     agreement.updatedAt = isoNow();
@@ -872,43 +907,43 @@ export function createApp(repository: Repository): Hono {
   });
 
   app.put('/v1/agreements/:agreementId/review-draft', async (context) => {
-    const input = UpdateReviewDraftSchema.parse(await context.req.json()); const user = currentUser(context); const agreement = await requiredAgreement(repository, user.tenantId, context.req.param('agreementId'));
-    replaceTurnDraft(agreement, input.content, user.id, 'sender'); await repository.saveAgreement(agreement); return context.json(agreement);
+    const input = UpdateReviewDraftSchema.parse(await context.req.json()); const user = currentUser(context); const agreement = currentAgreement(context);
+    replaceTurnDraft(agreement, input, user.id, 'sender'); await repository.saveAgreement(agreement); return context.json(agreement);
   });
 
   app.patch('/v1/agreements/:agreementId/suggestions/:suggestionId', async (context) => {
-    const input = UpdateSuggestionSchema.parse(await context.req.json()); const user = currentUser(context); const agreement = await requiredAgreement(repository, user.tenantId, context.req.param('agreementId')); const suggestion = agreement.suggestions.find((item) => item.id === context.req.param('suggestionId'));
+    const input = UpdateSuggestionSchema.parse(await context.req.json()); const user = currentUser(context); const agreement = currentAgreement(context); const suggestion = agreement.suggestions.find((item) => item.id === context.req.param('suggestionId'));
     if (!suggestion || suggestion.status !== 'open') throw new Error('Editable redline not found.'); assertDraftOwner(agreement, suggestion.reviewRound, suggestion.authorSubjectId, user.id, 'sender'); suggestion.replacementText = input.replacementText; suggestion.comment = input.comment; suggestion.mentions = []; agreement.updatedAt = isoNow(); await repository.saveAgreement(agreement); return context.json(agreement);
   });
 
   app.delete('/v1/agreements/:agreementId/suggestions/:suggestionId', async (context) => {
-    const user = currentUser(context); const agreement = await requiredAgreement(repository, user.tenantId, context.req.param('agreementId')); const index = agreement.suggestions.findIndex((item) => item.id === context.req.param('suggestionId')); const suggestion = agreement.suggestions[index];
+    const user = currentUser(context); const agreement = currentAgreement(context); const index = agreement.suggestions.findIndex((item) => item.id === context.req.param('suggestionId')); const suggestion = agreement.suggestions[index];
     if (!suggestion || suggestion.status !== 'open') throw new Error('Removable redline not found.'); assertDraftOwner(agreement, suggestion.reviewRound, suggestion.authorSubjectId, user.id, 'sender'); restoreCounteredParents(agreement, suggestion); agreement.suggestions.splice(index, 1); agreement.updatedAt = isoNow(); await repository.saveAgreement(agreement); return context.json(agreement);
   });
 
   app.post('/v1/agreements/:agreementId/comments', async (context) => {
-    const input = CreateDocumentCommentSchema.parse(await context.req.json()); const user = currentUser(context); const agreement = await requiredAgreement(repository, user.tenantId, context.req.param('agreementId'));
+    const input = CreateDocumentCommentSchema.parse(await context.req.json()); const user = currentUser(context); const agreement = currentAgreement(context);
     assertActiveReviewSide(agreement, 'sender'); const comment = { id: `comment_${randomUUID()}`, authorId: user.id, authorName: user.name, body: input.body, status: 'open' as const, messages: [], mentions: [], reviewRound: agreement.reviewRound, createdAt: isoNow(), resolvedAt: null }; agreement.documentComments.push(comment); agreement.updatedAt = isoNow(); await repository.saveAgreement(agreement); return context.json(agreement, 201);
   });
 
   app.patch('/v1/agreements/:agreementId/comments/:commentId', async (context) => {
-    const input = UpdateDocumentCommentSchema.parse(await context.req.json()); const user = currentUser(context); const agreement = await requiredAgreement(repository, user.tenantId, context.req.param('agreementId')); const comment = agreement.documentComments.find((item) => item.id === context.req.param('commentId'));
+    const input = UpdateDocumentCommentSchema.parse(await context.req.json()); const user = currentUser(context); const agreement = currentAgreement(context); const comment = agreement.documentComments.find((item) => item.id === context.req.param('commentId'));
     if (!comment || comment.status !== 'open') throw new Error('Editable comment not found.'); assertDraftOwner(agreement, comment.reviewRound, comment.authorId, user.id, 'sender'); comment.body = input.body; comment.mentions = []; agreement.updatedAt = isoNow(); await repository.saveAgreement(agreement); return context.json(agreement);
   });
 
   app.delete('/v1/agreements/:agreementId/comments/:commentId', async (context) => {
-    const user = currentUser(context); const agreement = await requiredAgreement(repository, user.tenantId, context.req.param('agreementId')); const index = agreement.documentComments.findIndex((item) => item.id === context.req.param('commentId')); const comment = agreement.documentComments[index];
+    const user = currentUser(context); const agreement = currentAgreement(context); const index = agreement.documentComments.findIndex((item) => item.id === context.req.param('commentId')); const comment = agreement.documentComments[index];
     if (!comment || comment.status !== 'open') throw new Error('Removable comment not found.'); assertDraftOwner(agreement, comment.reviewRound, comment.authorId, user.id, 'sender'); agreement.documentComments.splice(index, 1); agreement.updatedAt = isoNow(); await repository.saveAgreement(agreement); return context.json(agreement);
   });
 
   app.post('/v1/agreements/:agreementId/suggestions/:suggestionId/messages', async (context) => {
-    const input = AddThreadMessageSchema.parse(await context.req.json()); const user = currentUser(context); const agreement = await requiredAgreement(repository, user.tenantId, context.req.param('agreementId')); const suggestion = agreement.suggestions.find((item) => item.id === context.req.param('suggestionId'));
+    const input = AddThreadMessageSchema.parse(await context.req.json()); const user = currentUser(context); const agreement = currentAgreement(context); const suggestion = agreement.suggestions.find((item) => item.id === context.req.param('suggestionId'));
     if (!suggestion) throw new Error('Redline thread not found.'); assertActiveReviewSide(agreement, 'sender'); suggestion.messages.push({ id: `msg_${randomUUID()}`, authorId: user.id, authorName: user.name, body: input.body, mentions: [], createdAt: isoNow() }); agreement.updatedAt = isoNow(); await repository.saveAgreement(agreement); return context.json(agreement);
   });
 
   app.post('/v1/agreements/:agreementId/suggestions/:suggestionId/resolve', async (context) => {
     const input = ResolveSuggestionSchema.parse(await context.req.json());
-    const agreement = await requiredAgreement(repository, currentUser(context).tenantId, context.req.param('agreementId'));
+    const agreement = currentAgreement(context);
     if (agreement.status !== 'in_review') throw new Error('Suggestions can only be resolved while an agreement is in review.');
     if (agreement.createdByParticipantId && agreement.reviewAssignedTo !== 'sender') throw new Error('Wait for the counterparty to return its review before resolving redlines.');
     const suggestion = agreement.suggestions.find((item) => item.id === context.req.param('suggestionId'));
@@ -919,28 +954,29 @@ export function createApp(repository: Repository): Hono {
   });
 
   app.post('/v1/agreements/:agreementId/comments/:commentId/resolve', async (context) => {
-    const agreement = await requiredAgreement(repository, currentUser(context).tenantId, context.req.param('agreementId')); const comment = agreement.documentComments.find((item) => item.id === context.req.param('commentId'));
+    const agreement = currentAgreement(context); const comment = agreement.documentComments.find((item) => item.id === context.req.param('commentId'));
     if (!comment) throw new Error('Document comment not found.'); if (agreement.reviewAssignedTo !== 'sender') throw new Error('Wait for the review to return before resolving feedback.'); comment.status = 'resolved'; comment.resolvedAt = isoNow(); agreement.updatedAt = isoNow(); await repository.saveAgreement(agreement); return context.json(agreement);
   });
 
   app.post('/v1/agreements/:agreementId/send-for-signature', async (context) => {
-    const agreement = await requiredAgreement(repository, currentUser(context).tenantId, context.req.param('agreementId'));
+    const agreement = currentAgreement(context);
+    await assertCanOpenSigning(repository, agreement);
     if (['draft', 'in_review'].includes(agreement.status)) openSigningRevision(agreement);
     else if (!['out_for_signature', 'partially_signed'].includes(agreement.status)) throw new Error('This agreement cannot request signatures in its current state.');
     await prepareSigningDocument(repository, agreement);
     agreement.signatureNotificationsSentAt = isoNow();
     await emitAgreementEvent(repository, 'agreement.ready_for_signature', agreement);
     await ensureSigningSnapshot(repository, agreement);
-    await notifyParticipants(repository, agreement, { type: 'signature.requested', actorName: currentUser(context).name, actorParticipantId: agreement.createdByParticipantId ?? undefined, recipientParticipantIds: unsignedSignatoryRecipients(agreement, agreement.createdByParticipantId ?? undefined), title: `Signature requested: ${agreement.title}`, body: 'Review is complete. The final revision is ready for signature; required signatories may sign in any order.' });
+    await notifyParticipants(repository, agreement, { type: 'signature.requested', actorName: currentUser(context).name, actorAccountId: currentUser(context).id, recipientParticipantIds: unsignedSignatoryRecipients(agreement), title: `Signature requested: ${agreement.title}`, body: 'Review is complete. The final revision is ready for signature; required signatories may sign in any order.' });
     return context.json(agreement);
   });
 
   app.post('/v1/agreements/:agreementId/prepare-for-signature', async (context) => {
-    const agreement = await requiredAgreement(repository, currentUser(context).tenantId, context.req.param('agreementId')); openSigningRevision(agreement); await prepareSigningDocument(repository, agreement); await repository.saveAgreement(agreement); await ensureSigningSnapshot(repository, agreement); return context.json(agreement);
+    const agreement = currentAgreement(context); await assertCanOpenSigning(repository, agreement); openSigningRevision(agreement); await prepareSigningDocument(repository, agreement); await repository.saveAgreement(agreement); await ensureSigningSnapshot(repository, agreement); return context.json(agreement);
   });
 
   app.post('/v1/agreements/:agreementId/parties/:partyId/accept-entity', async (context) => {
-    const agreement = await requiredAgreement(repository, currentUser(context).tenantId, context.req.param('agreementId'));
+    const agreement = currentAgreement(context);
     const party = agreement.parties.find((item) => item.id === context.req.param('partyId'));
     if (!party?.entity.proposedDetails) throw new Error('There are no proposed entity details to accept.');
     if (!['draft', 'in_review', 'ready_for_signature'].includes(agreement.status)) throw new Error('Company details cannot change once signing has started.');
@@ -950,8 +986,8 @@ export function createApp(repository: Repository): Hono {
   });
 
   app.post('/v1/agreements/:agreementId/sign/passkey', async (context) => {
-    const user = currentUser(context); const agreement = await requiredAgreement(repository, user.tenantId, context.req.param('agreementId'));
-    const participant = agreement.participants.find((item) => item.personId === user.id && item.role === 'signatory'); if (!participant) throw new Error('You are not a signatory on this agreement.');
+    const user = currentUser(context); const agreement = currentAgreement(context);
+    const participant = ownSigner(agreement, user); if (!participant) throw new Error('You are not a signatory on this agreement.');
     return context.json(await createSigningPrompt(repository, { agreement, participant, user }));
   });
 
@@ -959,13 +995,13 @@ export function createApp(repository: Repository): Hono {
     if (config.SIGNING_MODE === 'disabled') return context.json({ error: 'signing_unavailable', message: 'Electronic signing is not configured for this deployment.' }, 503);
     const input = SignAgreementSchema.parse(await context.req.json());
     const user = currentUser(context);
-    const agreement = await requiredAgreement(repository, user.tenantId, context.req.param('agreementId'));
+    const agreement = currentAgreement(context);
     if (!['out_for_signature', 'partially_signed'].includes(agreement.status)) throw new Error('This agreement is not open for signature.');
     const participant = agreement.participants.find((item) => item.id === input.participantId && item.role === 'signatory');
     if (!participant) throw new Error('The subject is not a signatory on this agreement.');
-    if (agreement.createdByParticipantId && participant.id !== agreement.createdByParticipantId) throw new Error('Only the agreement creator may sign from the owner workspace.');
-    if (participant.personId !== user.id) throw new Error('You may only sign for the participant record linked to your account.');
+    if (participant.id !== ownSigner(agreement, user)?.id) throw new Error('You were not chosen to sign this contract for your company.');
     if (participant.status === 'signed') throw new Error('This participant has already signed.');
+    assertSignedText(agreement, input.contentSha256); await assertApprovedToSign(repository, agreement);
     const confirmed = await confirmSigner(repository, { agreement, participant, user, proof: input.passkey }); if (confirmed.refusal) return context.json(confirmed.refusal, 403);
     await ensureSigningSnapshot(repository, agreement);
     participant.status = 'signed';
@@ -983,7 +1019,7 @@ export function createApp(repository: Repository): Hono {
     const releaseSignatureRequests = agreement.status !== 'executed' && !agreement.signatureNotificationsSentAt; if (releaseSignatureRequests) agreement.signatureNotificationsSentAt = isoNow();
     await emitAgreementEvent(repository, agreement.status === 'executed' ? 'agreement.executed' : 'agreement.partially_signed', agreement);
     if (agreement.status === 'executed') await ensureCompletionManifest(repository, agreement);
-    await notifyParticipants(repository, agreement, { type: agreement.status === 'executed' ? 'agreement.executed' : releaseSignatureRequests ? 'signature.requested' : 'signature.completed', actorName: participant.name, actorParticipantId: participant.id, recipientParticipantIds: agreement.status === 'executed' ? agreement.participants.map((item) => item.id) : unsignedSignatoryRecipients(agreement, participant.id), title: agreement.status === 'executed' ? `Agreement executed: ${agreement.title}` : releaseSignatureRequests ? `Signature requested: ${agreement.title}` : `${participant.name} signed ${agreement.title}`, body: agreement.status === 'executed' ? 'Every required signature has been collected.' : releaseSignatureRequests ? `${participant.name} signed the final revision. Your signature is now requested.` : 'Their signature is complete. Other required signatories may sign now.' });
+    await notifySigned(repository, agreement, participant, { requested: releaseSignatureRequests, bySender: true });
     return context.json(agreement);
   });
 
@@ -993,6 +1029,7 @@ export function createApp(repository: Repository): Hono {
     if (error instanceof ZodError) {
       return context.json({ error: 'validation_error', message: 'The request did not match the API contract.', issues: error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`) }, 400);
     }
+    if (error instanceof ContractChangedError) return context.json({ error: 'agreement_changed', message: error.message }, 409);
     console.error(error);
     return context.json({ error: 'request_failed', message: error instanceof Error ? error.message : 'Unexpected error.' }, 409);
   });
@@ -1000,9 +1037,15 @@ export function createApp(repository: Repository): Hono {
   return app;
 }
 
+/** Party details are filled in again on every read, so losing to someone else's save does no harm. */
+async function saveMaterialized(repository: Repository, agreement: Agreement): Promise<boolean> {
+  if (!materializePartyVariables(agreement)) return false;
+  try { await repository.saveAgreement(agreement); return true; } catch (error) { if (error instanceof ContractChangedError) return false; throw error; }
+}
+
 export async function migrateTenantAgreements(repository: Repository, tenantId: string): Promise<number> {
   const agreements = await repository.listAgreements(tenantId); let updated = 0;
-  for (const agreement of agreements) if (materializePartyVariables(agreement)) { await repository.saveAgreement(agreement); updated++; }
+  for (const agreement of agreements) if (await saveMaterialized(repository, agreement)) updated++;
   return updated;
 }
 
@@ -1018,6 +1061,18 @@ function conditionResultByPerson(agreements: Agreement[], personId: string, cond
   const agreement = matching ?? candidates[0];
   const participant = agreement?.participants.find((item) => item.personId === personId);
   return { kind: condition.kind, templateKey: condition.templateKey, minimumVersion: condition.minimumVersion, met: Boolean(matching), ...(agreement ? { status: agreement.status, agreementId: agreement.id, templateVersion: agreement.templateVersion, signedAt: participant?.signedAt ?? null, executedAt: agreement.executedAt } : {}) };
+}
+
+async function notifySigned(repository: Repository, agreement: Agreement, signer: Agreement['participants'][number], { requested, bySender }: { requested: boolean; bySender: boolean }): Promise<void> {
+  const from = { actorName: signer.name, actorParticipantId: signer.id }; const owner = await ownerRecipients(repository, agreement);
+  if (agreement.status === 'executed') {
+    await notifyParticipants(repository, agreement, { ...from, type: 'agreement.executed', recipientParticipantIds: agreement.participants.map((item) => item.id), recipientAccountIds: owner, title: `Agreement executed: ${agreement.title}`, body: 'Every required signature has been collected.' });
+    return;
+  }
+  const waiting = companySignersOf(agreement).filter((item) => item.status !== 'signed' && item.id !== signer.id);
+  if (bySender) await notifyParticipants(repository, agreement, { ...from, type: requested ? 'signature.requested' : 'signature.completed', recipientParticipantIds: unsignedSignatoryRecipients(agreement, signer.id), title: requested ? `Signature requested: ${agreement.title}` : `${signer.name} signed ${agreement.title}`, body: requested ? `${signer.name} signed the final revision. Your signature is now requested.` : 'Their signature is complete. Other required signatories may sign now.' });
+  else await notifyParticipants(repository, agreement, { ...from, type: requested ? 'signature.requested' : 'signature.completed', recipientParticipantIds: waiting.map((item) => item.id), title: `Your signature is required: ${agreement.title}`, body: `${signer.name} signed. You can add your signature at any time while the remaining signatures are collected.` });
+  await notifyParticipants(repository, agreement, { ...from, type: 'signature.completed', recipientAccountIds: owner.filter((id) => !waiting.some((item) => item.personId === id)), title: `${signer.name} signed ${agreement.title}`, body: `${signer.name} signed. Other required signatures are still outstanding.` });
 }
 
 async function createAndSendInvitation(repository: Repository, agreement: Agreement, participantId: string, inviterName: string) {
@@ -1074,21 +1129,33 @@ async function buildPersonalInbox(repository: Repository, accountId: string, ema
   const accesses = await repository.listAgreementAccesses(accountId); const accessByAssignment = new Map(accesses.map((access) => [`${access.tenantId}:${access.agreementId}:${access.participantId}`, access]));
   const candidates: Array<{ tenantId: string; agreement: Agreement; participant: Agreement['participants'][number]; accessId?: string }> = [];
   for (const access of accesses) { const agreement = await repository.getAgreement(access.tenantId, access.agreementId); const participant = agreement?.participants.find((item) => item.id === access.participantId); if (agreement && participant) candidates.push({ tenantId: access.tenantId, agreement, participant, accessId: access.id }); }
-  if (!accessOnly) for (const membership of await repository.listEntityMemberships(accountId)) {
-    if (membership.status !== 'active') continue;
-    for (const agreement of await repository.listAgreements(membership.entityId)) for (const participant of agreement.participants.filter((item) => item.personId === accountId || item.email.toLowerCase() === email.toLowerCase())) {
-      const key = `${membership.entityId}:${agreement.id}:${participant.id}`; if (!candidates.some((item) => `${item.tenantId}:${item.agreement.id}:${item.participant.id}` === key)) candidates.push({ tenantId: membership.entityId, agreement, participant, ...(accessByAssignment.get(key) ? { accessId: accessByAssignment.get(key)!.id } : {}) });
+  const memberships = accessOnly ? [] : (await repository.listEntityMemberships(accountId)).filter((item) => item.status === 'active' && item.permissions.includes('agreements.read'));
+  const own: Array<{ tenantId: string; agreement: Agreement; approverName?: string }> = [];
+  for (const { entityId, permissions } of memberships) for (const agreement of await repository.listAgreements(entityId)) {
+    if (!canReadContract(agreement, { accountId, permissions })) continue;
+    const mine = agreement.participants.filter((item) => item.personId === accountId || item.email.toLowerCase() === email.toLowerCase());
+    const asked = approvalStateOf(agreement) === 'pending' && !['executed', 'declined', 'voided', 'expired'].includes(agreement.status) ? currentApproval(agreement)!.approvers.find((item) => item.accountId === accountId && !item.decision) : undefined;
+    if (asked) own.push({ tenantId: entityId, agreement, approverName: asked.name });
+    else if (mine.length === 0 && ownerAccountIdOf(agreement) === accountId) own.push({ tenantId: entityId, agreement });
+    for (const participant of mine) {
+      const key = `${entityId}:${agreement.id}:${participant.id}`; if (!candidates.some((item) => `${item.tenantId}:${item.agreement.id}:${item.participant.id}` === key)) candidates.push({ tenantId: entityId, agreement, participant, ...(accessByAssignment.get(key) ? { accessId: accessByAssignment.get(key)!.id } : {}) });
     }
   }
+  const entityName = async (tenantId: string) => (await repository.getCustomerEntity(tenantId))?.legalName ?? tenantId;
   const items = await Promise.all(candidates.map(async ({ tenantId, agreement, participant, accessId }) => {
-    const entity = await repository.getCustomerEntity(tenantId); const counterparty = agreement.parties.find((party) => party.role === 'counterparty'); const participantIsCounterparty = participant.partyId === counterparty?.id;
+    const counterparty = agreement.parties.find((party) => party.role === 'counterparty'); const participantIsCounterparty = participant.partyId === counterparty?.id;
     const action: RecipientInboxItem['action'] = agreement.status === 'executed' || participant.status === 'declined' ? 'complete'
       : ['out_for_signature', 'partially_signed'].includes(agreement.status) && participant.role === 'signatory' && participant.status !== 'signed' ? 'sign'
       : agreement.status === 'in_review' && agreement.reviewAssignedTo === 'counterparty' && participantIsCounterparty ? 'review'
       : 'waiting';
-    return RecipientInboxItemSchema.parse({ accessId: accessId ?? `entity:${tenantId}:${agreement.id}`, tenantId, entityName: entity?.legalName ?? tenantId, agreementId: agreement.id, title: agreement.title, agreementStatus: agreement.status, participantId: participant.id, participantName: participant.name, participantRole: participant.role, participantStatus: participant.status, action, updatedAt: agreement.updatedAt });
+    return RecipientInboxItemSchema.parse({ accessId: accessId ?? `entity:${tenantId}:${agreement.id}`, tenantId, entityName: await entityName(tenantId), agreementId: agreement.id, title: agreement.title, agreementStatus: agreement.status, participantId: participant.id, participantName: participant.name, participantRole: participant.role, participantStatus: participant.status, action, updatedAt: agreement.updatedAt });
   }));
-  return items.sort((left, right) => { const priority = { sign: 0, review: 1, waiting: 2, complete: 3 }; return priority[left.action] - priority[right.action] || right.updatedAt.localeCompare(left.updatedAt); });
+  // Work that comes from the company rather than from a place on the contract.
+  for (const { tenantId, agreement, approverName } of own) {
+    const waiting = items.findIndex((item) => item.agreementId === agreement.id && item.action === 'waiting' && item.accessId.startsWith('entity:')); if (approverName && waiting >= 0) items.splice(waiting, 1);
+    items.push(RecipientInboxItemSchema.parse({ accessId: `entity:${tenantId}:${agreement.id}`, tenantId, entityName: await entityName(tenantId), agreementId: agreement.id, title: agreement.title, agreementStatus: agreement.status, participantId: `${approverName ? 'approval' : 'owner'}:${agreement.id}`, participantName: approverName ?? (await repository.getAccount(accountId))?.displayName ?? email, participantRole: approverName ? 'reviewer' : 'owner', participantStatus: 'reviewed', action: approverName ? 'approve' : ['executed', 'declined', 'voided', 'expired'].includes(agreement.status) ? 'complete' : 'waiting', updatedAt: agreement.updatedAt }));
+  }
+  return items.sort((left, right) => { const priority = { sign: 0, approve: 1, review: 2, waiting: 3, complete: 4 }; return priority[left.action] - priority[right.action] || right.updatedAt.localeCompare(left.updatedAt); });
 }
 
 async function externalView(repository: Repository, session: { tenantId: string; agreementId: string; participantId: string; accountId?: string }) {
@@ -1107,7 +1174,7 @@ async function externalView(repository: Repository, session: { tenantId: string;
 }
 
 function agreementForReviewSide(agreement: Agreement, viewerSide: 'sender' | 'counterparty'): Agreement {
-  if (viewerSide === 'counterparty') agreement = { ...agreement, documentDraft: null, fieldsDraft: null, keyDates: null };
+  if (viewerSide === 'counterparty') agreement = { ...agreement, documentDraft: null, fieldsDraft: null, keyDates: null, ownerAccountId: null, access: { visibility: 'company', accountIds: [] }, approvals: [] };
   if (agreement.status !== 'in_review' || agreement.reviewAssignedTo === viewerSide) return agreement;
   const visible = AgreementSchema.parse(agreement);
   const hiddenSuggestionIds = new Set(visible.suggestions.filter((item) => item.reviewRound === visible.reviewRound).map((item) => item.id));

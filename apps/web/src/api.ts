@@ -39,6 +39,10 @@ import {
   ExternalContractSchema,
   type CreateExternalContract,
   CompanyPositionsSchema,
+  ColleagueSchema,
+  type ContractAccess,
+  type DecideApproval,
+  type UpdateContractRules,
   type UpdateCompanyPositions,
   type UpdateExternalContract,
   type KeyDates,
@@ -160,7 +164,8 @@ async function request<T>(
   });
   const data: unknown = await response.json();
   if (!response.ok) {
-    const error = z.object({ message: z.string() }).safeParse(data);
+    const error = z.object({ message: z.string(), error: z.string().optional() }).safeParse(data);
+    if (error.success && error.data.error === "agreement_changed") throw new ContractChangedError(error.data.message);
     throw new Error(
       error.success
         ? error.data.message
@@ -199,6 +204,11 @@ async function download(path: string): Promise<void> {
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 0);
 }
+
+/** Someone else saved the contract first, so nothing of this request was stored. */
+export class ContractChangedError extends Error {}
+/** Tells the server which version a decision was based on. */
+const ifVersion = (version: number) => ({ headers: { "if-match": `"${version}"` } });
 
 export async function toUpload(document: Blob, fileName: string): Promise<UploadWordDocument> {
   const dataUrl = await new Promise<string>((resolve, reject) => {
@@ -240,6 +250,16 @@ export const api = {
       body: JSON.stringify(input),
     }),
   companyPositions: () => request("/v1/entity/positions", CompanyPositionsSchema),
+  colleagues: () => request("/v1/colleagues", z.array(ColleagueSchema)),
+  saveContractRules: (rules: UpdateContractRules) => request("/v1/entity/contract-rules", CustomerEntitySchema, { method: "PUT", body: JSON.stringify(rules) }),
+  changeOwner: (id: string, accountId: string, version: number) => request(`/v1/agreements/${id}/owner`, AgreementSchema, { method: "PUT", body: JSON.stringify({ accountId }), ...ifVersion(version) }),
+  changeAccess: (id: string, access: ContractAccess, version: number) => request(`/v1/agreements/${id}/access`, AgreementSchema, { method: "PUT", body: JSON.stringify(access), ...ifVersion(version) }),
+  changeSigners: (id: string, accountIds: string[], version: number) => request(`/v1/agreements/${id}/signers`, AgreementSchema, { method: "PUT", body: JSON.stringify({ accountIds }), ...ifVersion(version) }),
+  requestApproval: (id: string, approverAccountIds: string[], message: string, version: number) => request(`/v1/agreements/${id}/approval`, AgreementSchema, { method: "POST", body: JSON.stringify({ approverAccountIds, message }), ...ifVersion(version) }),
+  withdrawApproval: (id: string) => request(`/v1/agreements/${id}/approval`, AgreementSchema, { method: "DELETE" }),
+  decideApproval: (id: string, input: DecideApproval) => request(`/v1/agreements/${id}/approval/decision`, AgreementSchema, { method: "POST", body: JSON.stringify(input) }),
+  changeExternalContractOwner: (id: string, accountId: string) => request(`/v1/external-contracts/${id}/owner`, ExternalContractSchema, { method: "PUT", body: JSON.stringify({ accountId }) }),
+  changeExternalContractAccess: (id: string, access: ContractAccess) => request(`/v1/external-contracts/${id}/access`, ExternalContractSchema, { method: "PUT", body: JSON.stringify(access) }),
   saveCompanyPositions: (input: UpdateCompanyPositions) => request("/v1/entity/positions", CompanyPositionsSchema, { method: "PUT", body: JSON.stringify(input) }),
   updateEntityProfile: (profile: { legalName: string; businessAddress: string | null; registrationNumber: string | null; jurisdiction: string | null }) =>
     request("/v1/entity/profile", CustomerEntitySchema, { method: "PUT", body: JSON.stringify(profile) }),
@@ -391,10 +411,10 @@ export const api = {
   templateDocument: async (templateId: string) => (await fetchFile(`/v1/templates/${templateId}/document`)).blob,
   agreementDocument: async (agreementId: string) => (await fetchFile(`/v1/agreements/${agreementId}/document`)).blob,
   agreementPreview: async (agreementId: string) => (await fetchFile(`/v1/agreements/${agreementId}/preview`)).blob,
-  saveAgreementDocument: (agreementId: string, document: UploadWordDocument) =>
+  saveAgreementDocument: (agreementId: string, document: UploadWordDocument & { basedOnSha256: string }) =>
     request(`/v1/agreements/${agreementId}/document`, AgreementSchema, { method: "PUT", body: JSON.stringify(document) }),
-  saveAgreementFields: (agreementId: string, fields: AgreementFields) =>
-    request(`/v1/agreements/${agreementId}/fields`, AgreementSchema, { method: "PUT", body: JSON.stringify({ fields }) }),
+  saveAgreementFields: (agreementId: string, fields: AgreementFields, base: AgreementFields) =>
+    request(`/v1/agreements/${agreementId}/fields`, AgreementSchema, { method: "PUT", body: JSON.stringify({ fields, base }) }),
   discardAgreementDocumentDraft: (agreementId: string) =>
     request(`/v1/agreements/${agreementId}/document/draft`, AgreementSchema, { method: "DELETE" }),
   externalPreview: async () => (await fetchFile("/public/session/preview")).blob,
@@ -411,15 +431,16 @@ export const api = {
     }),
   startReview: (id: string) =>
     request(`/v1/agreements/${id}/review`, AgreementSchema, { method: "POST" }),
-  sendReview: (id: string, message = "") =>
+  sendReview: (id: string, version: number, message = "") =>
     request(`/v1/agreements/${id}/send-review`, AgreementSchema, {
       method: "POST",
+      ...ifVersion(version),
       body: JSON.stringify({ message }),
     }),
-  saveReviewDraft: (id: string, content: string) =>
+  saveReviewDraft: (id: string, content: string, base: string) =>
     request(`/v1/agreements/${id}/review-draft`, AgreementSchema, {
       method: "PUT",
-      body: JSON.stringify({ content }),
+      body: JSON.stringify({ content, base }),
     }),
   addSuggestion: (id: string, input: CreateSuggestion) =>
     request(`/v1/agreements/${id}/suggestions`, AgreementSchema, {
@@ -485,13 +506,15 @@ export const api = {
       AgreementSchema,
       { method: "POST" },
     ),
-  sendForSignature: (id: string) =>
+  sendForSignature: (id: string, version: number) =>
     request(`/v1/agreements/${id}/send-for-signature`, AgreementSchema, {
       method: "POST",
+      ...ifVersion(version),
     }),
-  prepareForSignature: (id: string) =>
+  prepareForSignature: (id: string, version: number) =>
     request(`/v1/agreements/${id}/prepare-for-signature`, AgreementSchema, {
       method: "POST",
+      ...ifVersion(version),
     }),
   acceptEntity: (agreementId: string, partyId: string) =>
     request(
@@ -502,12 +525,13 @@ export const api = {
   sign: (
     agreementId: string,
     participantId: string,
+    contentSha256: string,
     signature: SignatureInput,
     passkey?: PasskeyProof,
   ) =>
     request(`/v1/agreements/${agreementId}/sign`, AgreementSchema, {
       method: "POST",
-      body: JSON.stringify({ participantId, intentConfirmed: true, signature, passkey }),
+      body: JSON.stringify({ participantId, contentSha256, intentConfirmed: true, signature, passkey }),
     }),
   signingPrompt: (agreementId: string) => request(`/v1/agreements/${agreementId}/sign/passkey`, SigningPromptSchema, { method: "POST" }),
   externalSigningPrompt: () => request("/public/session/sign/passkey", SigningPromptSchema, { method: "POST" }),
@@ -583,10 +607,10 @@ export const api = {
       method: "POST",
       body: JSON.stringify(input),
     }),
-  externalSaveReviewDraft: (content: string) =>
+  externalSaveReviewDraft: (content: string, base: string) =>
     request("/public/session/review-draft", ExternalViewSchema, {
       method: "PUT",
-      body: JSON.stringify({ content }),
+      body: JSON.stringify({ content, base }),
     }),
   externalUpdateSuggestion: (
     suggestionId: string,
@@ -646,10 +670,10 @@ export const api = {
         confirmation: "VOID_SIGNATURES_AND_REOPEN",
       }),
     }),
-  externalSign: (signature: SignatureInput, passkey?: PasskeyProof) =>
+  externalSign: (contentSha256: string, signature: SignatureInput, passkey?: PasskeyProof) =>
     request("/public/session/sign", ExternalViewSchema, {
       method: "POST",
-      body: JSON.stringify({ intentConfirmed: true, signature, passkey }),
+      body: JSON.stringify({ contentSha256, intentConfirmed: true, signature, passkey }),
     }),
   downloadExternalSigningPdf: async () => {
     const artifacts = await request('/public/session/artifacts', z.array(AgreementArtifactSchema)); const artifact = artifacts.find((item) => item.kind === 'signing_pdf');

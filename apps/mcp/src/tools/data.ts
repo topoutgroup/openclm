@@ -28,7 +28,7 @@ const given = (values: Record<string, unknown>) => Object.fromEntries(Object.ent
 
 export function registerDataTools(server: McpServer, session: Session): void {
   const api = (entity: string | undefined) => session.client.forEntity(entity);
-  const agreementResult = (agreement: Agreement) => json(describeOwnAgreement(agreement, session.config.webUrl));
+  const agreementResult = async (agreement: Agreement, contentOffset = 0) => json(describeOwnAgreement(agreement, session.config.webUrl, (await session.client.get<Me>('/v1/me')).id, contentOffset));
   /** Registers a tool whose result is one updated agreement, addressed by a path under it. */
   const onAgreement = <Shape extends Record<string, z.ZodType>>(
     name: string, description: string, annotations: ToolAnnotations, shape: Shape,
@@ -73,7 +73,7 @@ export function registerDataTools(server: McpServer, session: Session): void {
   server.registerTool('get_agreement', {
     description: 'One agreement: text, parties, participants, redlines and comments. Long text is paged with contentOffset.', annotations: READ,
     inputSchema: { agreementId: id, contentOffset: z.number().int().nonnegative().optional(), entityId },
-  }, async (args) => guarded(async () => json(describeOwnAgreement(await api(args.entityId).agreement(args.agreementId), session.config.webUrl, args.contentOffset))));
+  }, async (args) => guarded(async () => agreementResult(await api(args.entityId).agreement(args.agreementId), args.contentOffset)));
 
   server.registerTool('get_audit_trail', { description: 'The recorded history of an agreement.', annotations: READ, inputSchema: { agreementId: id, entityId } },
     async (args) => guarded(async () => json(await api(args.entityId).get(`/v1/agreements/${segment(args.agreementId)}/audit-events`))));
@@ -149,7 +149,7 @@ export function registerDataTools(server: McpServer, session: Session): void {
     { fields: z.record(z.string(), z.string().max(4000)).describe('Values keyed by name, as listed in fields and missingFields of get_agreement') },
     async (args, base, client) => {
       const current = await client.agreement(args.agreementId);
-      return client.put(`${base}/fields`, { fields: { ...(current.fieldsDraft ?? current.fields), ...args.fields } });
+      return client.put(`${base}/fields`, { fields: { ...(current.fieldsDraft ?? current.fields), ...args.fields }, base: current.fieldsDraft ?? current.fields });
     });
 
   const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).describe('YYYY-MM-DD');

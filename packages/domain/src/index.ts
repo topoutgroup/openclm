@@ -173,6 +173,23 @@ export const EntityBrandingSchema = z.object({
 });
 export type EntityBranding = z.infer<typeof EntityBrandingSchema>;
 export const UpdateEntityBrandingSchema = EntityBrandingSchema;
+/** Who in the company can open a contract. `restricted` keeps it to its owner, its signers, its approvers, the people listed and administrators. */
+export const ContractVisibilitySchema = z.enum(['company', 'restricted']);
+export type ContractVisibility = z.infer<typeof ContractVisibilitySchema>;
+export const ContractAccessSchema = z.object({ visibility: ContractVisibilitySchema.default('company'), accountIds: z.array(z.string().min(1)).max(200).default([]) });
+export type ContractAccess = z.infer<typeof ContractAccessSchema>;
+export const ContractRulesSchema = z.object({
+  // Someone on the list must approve the exact text before the company sends it for signature or signs it.
+  approvalRequired: z.boolean().default(false),
+  approverAccountIds: z.array(z.string().min(1)).max(50).default([]),
+  newContractVisibility: ContractVisibilitySchema.default('company'),
+});
+export type ContractRules = z.infer<typeof ContractRulesSchema>;
+export const UpdateContractRulesSchema = z.strictObject({
+  approvalRequired: z.boolean(), approverAccountIds: z.array(z.string().min(1)).max(50), newContractVisibility: ContractVisibilitySchema,
+}).refine((value) => !value.approvalRequired || value.approverAccountIds.length > 0, { path: ['approverAccountIds'], message: 'Choose at least one person who can approve.' });
+export type UpdateContractRules = z.infer<typeof UpdateContractRulesSchema>;
+
 export const CustomerEntitySchema = z.object({
   id: z.string().min(1),
   slug: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
@@ -183,6 +200,7 @@ export const CustomerEntitySchema = z.object({
   branding: EntityBrandingSchema.default({ displayName: null, primaryColor: '#ed650f', secondaryColor: '#05a9ef', logoDataUrl: null, markDataUrl: null }),
   // The company's own members must confirm with a passkey, or have signed in with two factors, to sign.
   requireStrongSigning: z.boolean().default(false),
+  contractRules: ContractRulesSchema.prefault({}),
   createdAt: z.string().datetime(),
 });
 export type CustomerEntity = z.infer<typeof CustomerEntitySchema>;
@@ -387,7 +405,7 @@ export type PasskeyProof = z.infer<typeof PasskeyProofSchema>;
 export const RecipientInboxItemSchema = z.object({
   accessId: z.string().min(1), tenantId: z.string().min(1), entityName: z.string().min(1), agreementId: z.string().min(1),
   title: z.string().min(1), agreementStatus: AgreementStatusSchema, participantId: z.string().min(1), participantName: z.string().min(1),
-  participantRole: ParticipantRoleSchema, participantStatus: ParticipantStatusSchema, action: z.enum(['review', 'sign', 'waiting', 'complete']),
+  participantRole: ParticipantRoleSchema, participantStatus: ParticipantStatusSchema, action: z.enum(['review', 'sign', 'approve', 'waiting', 'complete']),
   updatedAt: z.string().datetime(),
 });
 export type RecipientInboxItem = z.infer<typeof RecipientInboxItemSchema>;
@@ -415,6 +433,9 @@ export const UploadWordDocumentSchema = z.object({
   contentBase64: z.base64().min(1).max(Math.ceil(MAX_WORD_DOCUMENT_BYTES / 3) * 4),
 });
 export type UploadWordDocument = z.infer<typeof UploadWordDocumentSchema>;
+/** `basedOnSha256` is the file the editor opened, so that a colleague's newer one is not replaced unseen. */
+export const SaveAgreementDocumentSchema = UploadWordDocumentSchema.extend({ basedOnSha256: z.string().length(64).optional() });
+export type SaveAgreementDocument = z.infer<typeof SaveAgreementDocumentSchema>;
 
 export const TEMPLATE_VARIABLES = [
   '{{sender.legal_name}}', '{{sender.business_address}}', '{{counterparty.legal_name}}', '{{counterparty.business_address}}', '{{signature_blocks}}',
@@ -442,7 +463,8 @@ export type Template = z.infer<typeof TemplateSchema>;
 export const CUSTOM_FIELD = /\{\{custom\.([a-z0-9_]{1,80})\}\}/g;
 export const AgreementFieldsSchema = z.record(z.string().regex(/^[a-z0-9_]{1,80}$/), z.string().max(4000));
 export type AgreementFields = z.infer<typeof AgreementFieldsSchema>;
-export const UpdateAgreementFieldsSchema = z.object({ fields: AgreementFieldsSchema });
+/** `base` holds the values the editor started from, so that a colleague's change to another field is kept. */
+export const UpdateAgreementFieldsSchema = z.object({ fields: AgreementFieldsSchema, base: AgreementFieldsSchema.optional() });
 
 /** Turns a name such as "Proposal due date" into the field `{{custom.proposal_due_date}}`. */
 export function customFieldFor(name: string): string | null {
@@ -616,6 +638,36 @@ export type AgreementDocument = z.infer<typeof AgreementDocumentSchema>;
 export const KeyDatesSchema = z.object({ expiresOn: z.iso.date().nullable().default(null), renewsOn: z.iso.date().nullable().default(null) });
 export type KeyDates = z.infer<typeof KeyDatesSchema>;
 
+export const ApprovalDecisionSchema = z.enum(['approved', 'changes_requested']);
+export const ApprovalSchema = z.object({
+  id: z.string().min(1),
+  // The exact text that was put forward. Any later edit leaves the approval behind.
+  contentSha256: z.string().length(64),
+  revision: z.number().int().positive(),
+  requestedBy: z.object({ accountId: z.string().min(1), name: z.string().min(1).max(160) }),
+  requestedAt: z.string().datetime(),
+  message: z.string().max(2000).default(''),
+  approvers: z.array(z.object({
+    accountId: z.string().min(1), name: z.string().min(1).max(160), email: z.string().email(),
+    decision: ApprovalDecisionSchema.nullable().default(null), note: z.string().max(2000).default(''), decidedAt: z.string().datetime().nullable().default(null),
+    // Whether this person was on the company's approver list when they decided.
+    listed: z.boolean().default(false),
+  })).min(1).max(20),
+  withdrawnAt: z.string().datetime().nullable().default(null),
+});
+export type Approval = z.infer<typeof ApprovalSchema>;
+export const RequestApprovalSchema = z.strictObject({ approverAccountIds: z.array(z.string().min(1)).min(1).max(20), message: z.string().trim().max(2000).default('') });
+export const DecideApprovalSchema = z.strictObject({ decision: ApprovalDecisionSchema, note: z.string().trim().max(2000).default(''), contentSha256: z.string().length(64) })
+  .refine((value) => value.decision === 'approved' || value.note.length > 0, { path: ['note'], message: 'Say what needs to change.' });
+export type DecideApproval = z.input<typeof DecideApprovalSchema>;
+export const ChangeOwnerSchema = z.strictObject({ accountId: z.string().min(1) });
+export const ChangeContractAccessSchema = z.strictObject({ visibility: ContractVisibilitySchema, accountIds: z.array(z.string().min(1)).max(200) });
+export const ChangeSignersSchema = z.strictObject({ accountIds: z.array(z.string().min(1)).min(1).max(10) })
+  .refine((value) => new Set(value.accountIds).size === value.accountIds.length, { path: ['accountIds'], message: 'Choose each person once.' });
+/** Someone in the company, as shown when choosing an owner, signer, approver or reader. */
+export const ColleagueSchema = z.object({ accountId: z.string().min(1), name: z.string().min(1), email: z.string().email(), canWrite: z.boolean(), canSign: z.boolean(), isAdministrator: z.boolean() });
+export type Colleague = z.infer<typeof ColleagueSchema>;
+
 export const AgreementSchema = z.object({
   id: z.string().min(1),
   tenantId: z.string().min(1),
@@ -654,8 +706,63 @@ export const AgreementSchema = z.object({
   invalidatedSignatures: z.array(InvalidatedSignatureSchema).default([]),
   signingEnvelope: SigningEnvelopeSchema.nullable().default(null),
   verificationCode: z.string().min(32).nullable().default(null),
+  // Goes up with every save. A save based on an older number is refused, so nobody overwrites a change unseen.
+  version: z.number().int().nonnegative().default(0),
+  // The company's own handling of the contract. The counterparty never sees these three.
+  // Without an owner, whoever created the contract is responsible for it.
+  ownerAccountId: z.string().min(1).nullable().default(null),
+  access: ContractAccessSchema.prefault({}),
+  approvals: z.array(ApprovalSchema).default([]),
 });
 export type Agreement = z.infer<typeof AgreementSchema>;
+
+export const senderPartyOf = (agreement: Agreement) => agreement.parties.find((party) => party.role === 'sender');
+/** Who in the company is responsible for the contract, or null for one made by an integration. */
+export function ownerAccountIdOf(agreement: Agreement): string | null {
+  return agreement.ownerAccountId ?? agreement.participants.find((item) => item.id === agreement.createdByParticipantId)?.personId ?? null;
+}
+/** The people who sign for the company that owns the contract. */
+export function companySignersOf(agreement: Agreement): Participant[] {
+  const party = senderPartyOf(agreement);
+  return party ? agreement.participants.filter((item) => item.partyId === party.id && item.role === 'signatory') : [];
+}
+export function currentApproval(agreement: Agreement): Approval | undefined {
+  return agreement.approvals.filter((item) => !item.withdrawnAt).at(-1);
+}
+export type ApprovalState = 'none' | 'pending' | 'approved' | 'changes_requested' | 'outdated';
+/** Everyone asked must approve, and only the text they were asked about counts. */
+export function approvalStateOf(agreement: Agreement): ApprovalState {
+  const approval = currentApproval(agreement);
+  if (!approval) return 'none';
+  if (approval.contentSha256 !== agreement.contentSha256 || agreement.documentDraft || agreement.fieldsDraft) return 'outdated';
+  if (approval.approvers.some((item) => item.decision === 'changes_requested')) return 'changes_requested';
+  return approval.approvers.every((item) => item.decision === 'approved') ? 'approved' : 'pending';
+}
+/** Why the company may not send or sign this text yet, or null when it may. */
+export function approvalBlock(agreement: Agreement, rules: ContractRules): string | null {
+  const approval = currentApproval(agreement); const state = approvalStateOf(agreement);
+  const names = (people: Approval['approvers']) => people.map((item) => item.name).join(', ');
+  if (state === 'pending') return `Waiting for approval from ${names(approval!.approvers.filter((item) => !item.decision))}.`;
+  if (state === 'changes_requested') return `${names(approval!.approvers.filter((item) => item.decision === 'changes_requested'))} asked for changes. Make them and ask for approval again, or withdraw the request.`;
+  if (state === 'outdated') return 'The contract changed after approval was requested. Ask for approval again, or withdraw the request.';
+  // An integration has nobody to ask, and only the other side signs those.
+  if (!rules.approvalRequired || (agreement.integrationContext && !senderPartyOf(agreement))) return null;
+  if (state === 'none') return 'Your company requires approval before a contract is sent for signature or signed. Ask for approval first.';
+  return approval!.approvers.some((item) => item.listed || rules.approverAccountIds.includes(item.accountId)) ? null
+    : 'Your company requires approval from one of the people on its approver list. Ask one of them.';
+}
+/** Whether someone in the company may open a contract that belongs to it. */
+export function canReadContract(contract: { ownerAccountId: string | null; access: ContractAccess } | Agreement, person: { accountId: string; permissions: readonly EntityPermission[] }): boolean {
+  if (contract.access.visibility === 'company' || person.permissions.includes('entity.manage') || contract.access.accountIds.includes(person.accountId)) return true;
+  if (!('participants' in contract)) return contract.ownerAccountId === person.accountId;
+  if (ownerAccountIdOf(contract) === person.accountId || currentApproval(contract)?.approvers.some((item) => item.accountId === person.accountId)) return true;
+  const counterparties = new Set(contract.parties.filter((party) => party.role === 'counterparty').map((party) => party.id));
+  return contract.participants.some((item) => item.personId === person.accountId && !(item.partyId && counterparties.has(item.partyId)));
+}
+/** Only the owner and administrators choose who can open a contract and who owns it. */
+export function canManageContract(contract: { ownerAccountId: string | null } | Agreement, person: { accountId: string; permissions: readonly EntityPermission[] }): boolean {
+  return person.permissions.includes('entity.manage') || ('participants' in contract ? ownerAccountIdOf(contract) : contract.ownerAccountId) === person.accountId;
+}
 
 export const CreateTemplateSchema = TemplateSchema.pick({
   key: true,
@@ -737,6 +844,9 @@ export const ExternalContractSchema = ExternalContractDetailsSchema.extend({
   file: z.object({ fileName: z.string().min(1).max(255), sha256: z.string().length(64), sizeBytes: z.number().int().positive() }).nullable(),
   addedBy: z.string().min(1), createdAt: z.string().datetime(),
   updatedBy: z.string().min(1), updatedAt: z.string().datetime(),
+  // Empty for records added before contracts had owners; only administrators can then restrict them.
+  ownerAccountId: z.string().min(1).nullable().default(null),
+  access: ContractAccessSchema.prefault({}),
 });
 export type ExternalContract = z.infer<typeof ExternalContractSchema>;
 
@@ -766,8 +876,8 @@ export const CreateExternalContractSchema = ExternalContractDetailsSchema.extend
   .refine((value) => value.link || value.file, { message: 'Add the signed PDF, a link to it, or both.' })
   .refine(endsAfterSigning, endsAfterSigningIssue);
 export type CreateExternalContract = z.input<typeof CreateExternalContractSchema>;
-/** Replaces every detail. Leave `file` out to keep the stored PDF, or send null to remove it. */
-export const UpdateExternalContractSchema = ExternalContractDetailsSchema.extend({ file: UploadContractPdfSchema.nullable().optional() })
+/** Replaces every detail. Leave `file` out to keep the stored PDF, or send null to remove it. `basedOnUpdatedAt` is the value last read, so that nobody overwrites a colleague's change unseen. */
+export const UpdateExternalContractSchema = ExternalContractDetailsSchema.extend({ file: UploadContractPdfSchema.nullable().optional(), basedOnUpdatedAt: z.string().datetime().optional() })
   .refine(endsAfterSigning, endsAfterSigningIssue);
 export type UpdateExternalContract = z.input<typeof UpdateExternalContractSchema>;
 
@@ -794,10 +904,11 @@ export const UpdateDocumentCommentSchema = z.object({ body: z.string().min(1).ma
 export const AddThreadMessageSchema = z.object({ body: z.string().min(1).max(4000) });
 export const CreateDocumentCommentSchema = AddThreadMessageSchema;
 export const SendReviewSchema = z.object({ message: z.string().max(2000).default('') });
-export const UpdateReviewDraftSchema = z.object({ content: z.string().min(1).max(500_000) });
+// `base` is the text the person started from, so edits a colleague saved in the meantime are kept.
+export const UpdateReviewDraftSchema = z.object({ content: z.string().min(1).max(500_000), base: z.string().max(500_000).optional() });
 export const ReopenReviewSchema = z.object({ invalidateSignatures: z.literal(true), confirmation: z.literal('VOID_SIGNATURES_AND_REOPEN') });
 
-export const NotificationTypeSchema = z.enum(['review.assigned', 'review.returned', 'redline.created', 'redline.replied', 'redline.resolved', 'comment.created', 'participant.mentioned', 'signature.requested', 'signature.completed', 'signature.invalidated', 'agreement.executed']);
+export const NotificationTypeSchema = z.enum(['review.assigned', 'review.returned', 'redline.created', 'redline.replied', 'redline.resolved', 'comment.created', 'participant.mentioned', 'signature.requested', 'signature.completed', 'signature.invalidated', 'agreement.executed', 'agreement.assigned', 'approval.requested', 'approval.decided']);
 export type NotificationType = z.infer<typeof NotificationTypeSchema>;
 export const NotificationSchema = z.object({
   id: z.string().min(1), tenantId: z.string().min(1), recipientPersonId: z.string().min(1), recipientEmail: z.string().email(),
@@ -827,6 +938,8 @@ export const AgreementAuditEventSchema = z.object({
   id: z.string().min(1), tenantId: z.string().min(1), agreementId: z.string().min(1), type: z.string().min(1),
   revision: z.number().int().positive(), status: AgreementStatusSchema, contentSha256: z.string().length(64),
   eventSha256: z.string().length(64), createdAt: z.string().datetime(),
+  // Recorded for the company's own steps, such as approvals and handovers.
+  actorName: z.string().min(1).max(160).nullable().default(null), detail: z.string().max(4000).nullable().default(null),
 });
 export type AgreementAuditEvent = z.infer<typeof AgreementAuditEventSchema>;
 
@@ -840,13 +953,16 @@ export const AgreementArtifactSchema = z.object({
 });
 export type AgreementArtifact = z.infer<typeof AgreementArtifactSchema>;
 
+/** The text the signer was shown. Signing is refused if it is no longer the current one. */
+const SignedTextSchema = z.string().length(64).optional();
 export const SignAgreementSchema = z.object({
   participantId: z.string().min(1),
   intentConfirmed: z.literal(true),
   signature: SignatureInputSchema.optional(),
   passkey: PasskeyProofSchema.optional(),
+  contentSha256: SignedTextSchema,
 });
-export const ExternalSignAgreementSchema = z.object({ intentConfirmed: z.literal(true), signature: SignatureInputSchema.optional(), passkey: PasskeyProofSchema.optional() });
+export const ExternalSignAgreementSchema = z.object({ intentConfirmed: z.literal(true), signature: SignatureInputSchema.optional(), passkey: PasskeyProofSchema.optional(), contentSha256: SignedTextSchema });
 
 export const OnboardParticipantSchema = z.object({
   name: z.string().min(1).max(160),

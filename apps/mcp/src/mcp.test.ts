@@ -117,6 +117,9 @@ describe('tools', () => {
     const ambiguous = await call('add_redline', { agreementId: agreement.id, originalText: '30 days', replacementText: '45 days' });
     expect(ambiguous.text).toContain('appears 2 times');
 
+    expect(agreement).toMatchObject({ youAreOwner: true, approval: null });
+    expect(agreement.participants.filter((p: any) => p.isYou)).toHaveLength(1);
+
     const early = await ticketFor(agreement.id);
     await ok('send_review', { agreementId: agreement.id, ticket: early });
     expect((await ok('get_agreement', { agreementId: agreement.id })).data.reviewAssignedTo).toBe('counterparty');

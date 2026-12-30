@@ -10,7 +10,7 @@ import {
   UserPlus,
   X,
 } from "lucide-react";
-import { api, statusLabel, type ExternalView } from "./api";
+import { api, ContractChangedError, statusLabel, type ExternalView } from "./api";
 import {
   DirectContractEditor,
   DocumentCommentCard,
@@ -98,6 +98,8 @@ export default function ExternalPortal() {
           ? cause.message
           : "The action could not be completed.",
       );
+      // Show what the other person saved, so the next step starts from it.
+      if (cause instanceof ContractChangedError) await api.externalSession().then(setView, () => undefined);
       return false;
     } finally {
       setLoading(false);
@@ -564,8 +566,8 @@ function Workspace({
                 activeRedlineId={activeRedline}
                 onOpenRedline={setActiveRedline}
                 onStateChange={setDraftState}
-                onSave={(content) =>
-                  update(() => api.externalSaveReviewDraft(content), "draft")
+                onSave={(content, base) =>
+                  update(() => api.externalSaveReviewDraft(content, base), "draft")
                 }
               />
             ) : (
@@ -898,7 +900,7 @@ function Workspace({
           onClose={() => setShowSigning(false)}
           onDownload={() => void api.downloadExternalSigningPdf().catch((cause) => onError(cause instanceof Error ? cause.message : 'Could not download the frozen PDF.'))}
           onSign={(signature, passkey) =>
-            void update(() => api.externalSign(signature, passkey), "sign").then(
+            void update(() => api.externalSign(view.agreement.contentSha256, signature, passkey), "sign").then(
               (signed) => {
                 if (signed) setShowSigning(false);
               },

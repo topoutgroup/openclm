@@ -1,17 +1,32 @@
 import { randomUUID } from 'node:crypto';
-import { NotificationOutboxSchema, NotificationSchema, type Agreement, type NotificationType } from '@bytecrunch/contracts-domain';
+import { NotificationOutboxSchema, NotificationSchema, senderPartyOf, type Agreement, type NotificationType } from '@bytecrunch/contracts-domain';
 import { config } from './config.js';
 import { sendNotificationEmail } from './email.js';
 import type { Repository } from './repository.js';
 
 const now = () => new Date().toISOString();
 
-export async function notifyParticipants(repository: Repository, agreement: Agreement, input: { type: NotificationType; actorName: string; actorParticipantId?: string | undefined; recipientParticipantIds: string[]; title: string; body: string; threadId?: string | undefined }) {
-  const unique = new Map(agreement.participants.filter((participant) => input.recipientParticipantIds.includes(participant.id) && participant.id !== input.actorParticipantId && participant.personId).map((participant) => [participant.personId!, participant]));
-  await Promise.all([...unique.values()].map(async (participant) => {
-    const notification = NotificationSchema.parse({ id: `note_${randomUUID()}`, tenantId: agreement.tenantId, recipientPersonId: participant.personId, recipientEmail: participant.email, type: input.type, title: input.title, body: input.body, agreementId: agreement.id, threadId: input.threadId ?? null, actorName: input.actorName, readAt: null, createdAt: now() });
-    const external = participant.id !== agreement.createdByParticipantId; const actionUrl = external ? `${config.WEB_URL}/invite` : `${config.WEB_URL}/?agreement=${encodeURIComponent(agreement.id)}`;
-    const outbox = NotificationOutboxSchema.parse({ tenantId: agreement.tenantId, id: `out_${randomUUID()}`, notificationId: notification.id, recipientEmail: participant.email, subject: input.title, body: input.body, actionUrl, status: 'pending', attempts: 0, nextAttemptAt: now(), lastError: null, createdAt: now(), deliveredAt: null });
+type NotificationInput = {
+  type: NotificationType; actorName: string; title: string; body: string; threadId?: string | undefined;
+  actorParticipantId?: string | undefined; actorAccountId?: string | undefined;
+  recipientParticipantIds?: string[]; recipientAccountIds?: string[];
+};
+
+/** Tells people about an agreement, once each. Members of the owning company get a link into the app, everyone else to their invitation. */
+export async function notifyParticipants(repository: Repository, agreement: Agreement, input: NotificationInput) {
+  const senderPartyId = senderPartyOf(agreement)?.id; const members = new Set((await repository.listEntityMembers(agreement.tenantId)).filter((item) => item.status === 'active').map((item) => item.accountId));
+  const actor = agreement.participants.find((item) => item.id === input.actorParticipantId); const actorIds = [actor?.personId, input.actorAccountId];
+  const recipients = new Map<string, { personId: string; email: string; staff: boolean }>();
+  const add = (personId: string, email: string, staff: boolean) => { const key = email.toLowerCase(); if (!actorIds.includes(personId) && !(staff && !members.has(personId)) && !recipients.has(key)) recipients.set(key, { personId, email, staff }); };
+  for (const accountId of input.recipientAccountIds ?? []) { const account = await repository.getAccount(accountId); if (account) add(account.id, account.email, true); }
+  for (const participant of agreement.participants) {
+    if (!participant.personId || participant.id === input.actorParticipantId || !input.recipientParticipantIds?.includes(participant.id)) continue;
+    add(participant.personId, participant.email, participant.id === agreement.createdByParticipantId || (senderPartyId !== undefined && participant.partyId === senderPartyId));
+  }
+  await Promise.all([...recipients.values()].map(async ({ personId, email, staff }) => {
+    const notification = NotificationSchema.parse({ id: `note_${randomUUID()}`, tenantId: agreement.tenantId, recipientPersonId: personId, recipientEmail: email, type: input.type, title: input.title.slice(0, 240), body: input.body.slice(0, 2000), agreementId: agreement.id, threadId: input.threadId ?? null, actorName: input.actorName, readAt: null, createdAt: now() });
+    const actionUrl = staff ? `${config.WEB_URL}/?agreement=${encodeURIComponent(agreement.id)}` : `${config.WEB_URL}/invite`;
+    const outbox = NotificationOutboxSchema.parse({ tenantId: agreement.tenantId, id: `out_${randomUUID()}`, notificationId: notification.id, recipientEmail: email, subject: notification.title, body: notification.body, actionUrl, status: 'pending', attempts: 0, nextAttemptAt: now(), lastError: null, createdAt: now(), deliveredAt: null });
     await repository.createNotification(notification, outbox);
   }));
 }
