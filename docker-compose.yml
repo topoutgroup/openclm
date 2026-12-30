@@ -41,7 +41,7 @@ services:
       postgres:
         condition: service_healthy
 
-  # One-off: lets MCP clients sign staff in (CIMD and DCR). Safe to run again.
+  # Lets MCP clients sign staff in (CIMD and DCR), then keeps Keycloak's brand and email server the same as the app's.
   keycloak-mcp:
     image: node:22-alpine
     command: ["node", "/setup/enable-mcp.mjs"]
@@ -49,6 +49,7 @@ services:
       KEYCLOAK_URL: http://keycloak:8080
       KEYCLOAK_ADMIN: admin
       KEYCLOAK_ADMIN_PASSWORD: admin
+      OPENCLM_API_URL: http://api:3001
     volumes:
       - ./infra/keycloak/enable-mcp.mjs:/setup/enable-mcp.mjs:ro
     depends_on:

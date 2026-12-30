@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { logger } from 'hono/logger';
+import { except } from 'hono/combine';
 import { secureHeaders } from 'hono/secure-headers';
 import { z, ZodError } from 'zod';
 import { generateAuthenticationOptions, generateRegistrationOptions, verifyAuthenticationResponse, verifyRegistrationResponse } from '@simplewebauthn/server';
@@ -66,6 +67,7 @@ import { artifactStorage } from './artifact-storage.js';
 import { fileResponse } from './file-response.js';
 import { DOCX_MEDIA_TYPE, agreementPdf, copyTemplate, createTemplate, fillText, documentVariables, readWordDocument, renderDocumentPdf, storeWordDocument } from './documents.js';
 import { assertDocumentConverter } from './document-converter.js';
+import { LOGO_PATH, registerSignInServerRoutes } from './routes/sign-in-server.js';
 import { rateLimit } from './rate-limit.js';
 import { metricsMiddleware, renderMetrics } from './metrics.js';
 import { signingProvider } from './signing.js';
@@ -281,7 +283,9 @@ export function createApp(repository: Repository): Hono {
   const app = new Hono();
   app.use('*', logger());
   app.use('*', metricsMiddleware);
-  app.use('*', secureHeaders());
+  // Webmail shows the logo in Keycloak's emails from other addresses.
+  app.use(LOGO_PATH, secureHeaders({ crossOriginResourcePolicy: 'cross-origin' }));
+  app.use('*', except(LOGO_PATH, secureHeaders()));
   app.use('*', cors({ origin: config.WEB_URL, credentials: true }));
   app.use('*', async (context, next) => {
     if (!['GET', 'HEAD', 'OPTIONS'].includes(context.req.method)) {
@@ -312,6 +316,7 @@ export function createApp(repository: Repository): Hono {
   app.use('/public/invitations/exchange', rateLimit(repository, { namespace: 'invitation-exchange', limit: 60, windowSeconds: 900 }));
   app.use('/public/verify/*', rateLimit(repository, { namespace: 'public-verification', limit: 60, windowSeconds: 900 }));
   registerPublicInstallationRoute(app, repository);
+  registerSignInServerRoutes(app, repository);
   app.get('/public/verify/:code', async (context) => {
     const agreement = await repository.findAgreementByVerificationCode(context.req.param('code'));
     if (!agreement) return context.json({ error: 'not_found', message: 'No executed agreement matched this verification code.' }, 404);

@@ -54,10 +54,12 @@ services:
 
   keycloak-mcp:
     image: node:22-alpine
-    restart: "no"
+    restart: unless-stopped
     command: ["node", "/setup/enable-mcp.mjs"]
     environment:
       KEYCLOAK_URL: http://keycloak:8080
+      # Keeps running, to copy the brand and email server saved in the app to Keycloak.
+      OPENCLM_API_URL: http://api:3001
       KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?}
     volumes:
       - ../infra/keycloak/enable-mcp.mjs:/setup/enable-mcp.mjs:ro

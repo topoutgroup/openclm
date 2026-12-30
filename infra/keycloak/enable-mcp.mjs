@@ -4,6 +4,9 @@
  * factors to sign, and puts the installation's brand on the sign-in page. Safe to run again, and on a
  * realm that already exists (realm import would skip it).
  *
+ * With OPENCLM_API_URL it then keeps running, and gives Keycloak the name, logo, colour and email server
+ * saved in the app, so that its own emails and authenticator apps show the brand.
+ *
  *   KEYCLOAK_URL=http://localhost:8080 KEYCLOAK_ADMIN_PASSWORD=admin node infra/keycloak/enable-mcp.mjs
  *
  * CIMD needs Keycloak started with --features=cimd.
@@ -22,7 +25,7 @@ const allowHttp = env.MCP_CIMD_ALLOW_HTTP === 'true'; // local testing only
 
 if (!env.KEYCLOAK_ADMIN_PASSWORD) throw new Error('Set KEYCLOAK_ADMIN_PASSWORD.');
 
-async function token() {
+async function token(attempts = 60) {
   for (let attempt = 1; ; attempt++) {
     try {
       const response = await fetch(`${base}/realms/master/protocol/openid-connect/token`, {
@@ -33,13 +36,13 @@ async function token() {
       if (response.status === 401) throw Object.assign(new Error('Keycloak refused the admin sign-in.'), { final: true });
       throw new Error(`Keycloak answered ${response.status}.`);
     } catch (error) {
-      if (error.final || attempt >= 60) throw error;
+      if (error.final || attempt >= attempts) throw error;
       await new Promise((resolve) => setTimeout(resolve, 3000));
     }
   }
 }
 
-const bearer = await token();
+let bearer = await token();
 async function admin(method, path, body) {
   const response = await fetch(`${base}/admin/realms/${realm}${path}`, {
     method,
@@ -157,3 +160,79 @@ for (let first = 0; ; first += PAGE) {
 }
 
 console.log(`Realm "${realm}" accepts MCP clients (CIMD and DCR) from: ${hosts.join(', ')}, and local apps.`);
+
+// 7. The brand and email server saved in the app. Keycloak has settings of its own for both, so this copies
+//    them over and keeps looking for changes. What an administrator set by hand in Keycloak is left alone:
+//    the realm remembers, in its attributes, which values came from here.
+const api = env.OPENCLM_API_URL?.replace(/\/$/, '');
+const EVERY = Number(env.OPENCLM_SYNC_SECONDS ?? 30) * 1000;
+const STOCK_NAMES = ['', 'Contracts', 'Bytecrunch Contracts'];
+const NAME_MARK = 'openclm.name';
+const SMTP_MARK = 'openclm.smtp';
+const smtpId = (value) => (value?.host ? `${value.user ?? ''}@${value.host}:${value.port ?? ''}` : '');
+
+async function appSettings() {
+  const [client] = await admin('GET', `/clients?clientId=${encodeURIComponent(audience)}`);
+  const secret = client && (await admin('GET', `/clients/${client.id}/client-secret`))?.value;
+  if (!secret) throw new Error(`the client "${audience}" has no secret to identify with`);
+  const response = await fetch(`${api}/internal/sign-in-server`, { headers: { authorization: `Bearer ${secret}` }, signal: AbortSignal.timeout(10_000) });
+  if (!response.ok) throw new Error(`the app answered ${response.status}`);
+  return response.json();
+}
+
+function smtpServer({ host, port, security, from, username, password }) {
+  const named = /^\s*"?([^"<]*?)"?\s*<([^<>]+)>\s*$/.exec(from);
+  return {
+    host, port: String(port), from: named ? named[2].trim() : from.trim(), ...(named?.[1] ? { fromDisplayName: named[1] } : {}),
+    // Keycloak insists on encryption when starttls is on, as the app does.
+    ssl: String(security === 'tls'), starttls: String(security === 'starttls'),
+    auth: String(Boolean(username)), ...(username ? { user: username, password } : {}),
+  };
+}
+
+/** Texts are message patterns to Keycloak, where an apostrophe or a brace has a meaning. */
+const literal = (text) => text.replaceAll("'", "''").replace(/[{}]/g, "'$&'");
+
+let applied;
+async function copySettings() {
+  bearer = await token(1);
+  const settings = await appSettings();
+  if (JSON.stringify(settings) === applied) return;
+  const current = await admin('GET', '');
+  const attributes = { ...current.attributes }; const change = {};
+
+  const mark = attributes[NAME_MARK];
+  const ours = (value, ...stock) => stock.includes(value ?? '') || (mark && value === mark);
+  if (ours(current.displayName, ...STOCK_NAMES)) change.displayName = settings.name;
+  for (const field of ['webAuthnPolicyRpEntityName', 'webAuthnPolicyPasswordlessRpEntityName']) if (ours(current[field], '', 'keycloak')) change[field] = settings.name;
+  attributes[NAME_MARK] = settings.name;
+
+  const response = await fetch(`${base}/admin/serverinfo`, { headers: { authorization: `Bearer ${bearer}` } });
+  if (!current.emailTheme && response.ok && (await response.json()).themes?.email?.some((theme) => theme.name === 'openclm')) change.emailTheme = 'openclm';
+
+  const server = smtpId(current.smtpServer);
+  if (!server || server === attributes[SMTP_MARK]) {
+    change.smtpServer = settings.smtp ? smtpServer(settings.smtp) : {};
+    attributes[SMTP_MARK] = smtpId(change.smtpServer);
+  } else console.log('Keycloak has an email server set by an administrator, so it stays.');
+
+  // Email templates can only read the realm's own texts, so the rest of the brand goes there.
+  const { logo } = settings;
+  const texts = { openclmAccent: settings.accentColor, openclmSupport: settings.supportEmail ?? '', openclmLogo: logo?.url ?? '', openclmLogoWidth: String(logo?.width ?? ''), openclmLogoHeight: String(logo?.height ?? ''), openclmLogoKind: logo?.kind ?? '', openclmLogoPlate: String(logo?.plate ?? false) };
+  await admin('POST', '/localization/en', Object.fromEntries(Object.entries(texts).map(([key, value]) => [key, literal(value)])));
+  await admin('PUT', '', { ...change, attributes });
+  applied = JSON.stringify(settings);
+  console.log('Keycloak now has the name, logo and email server saved in the app.');
+}
+
+if (api) {
+  process.on('SIGTERM', () => process.exit(0));
+  let problem;
+  for (;;) {
+    try { await copySettings(); problem = undefined; } catch (error) {
+      if (error.message !== problem) console.warn(`Could not copy the brand and email settings to Keycloak, trying again: ${error.message}`);
+      problem = error.message;
+    }
+    await new Promise((resolve) => setTimeout(resolve, EVERY));
+  }
+}

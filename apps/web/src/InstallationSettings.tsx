@@ -118,7 +118,7 @@ export function InstallationSettings({ currentEmail, onOwnershipLost, onError }:
         <section className="installation-email">
           <div className="section-title"><div><span className="bc-eyebrow">// EMAIL</span><h2>Email sending</h2></div></div>
           <form onSubmit={saveMail}>
-            <p>{installation.email ? 'Invitations, notifications and sign-in codes go out through this server.'
+            <p>{installation.email ? 'Invitations, notifications and sign-in codes go out through this server, and so do password resets from the bundled sign-in server, which keeps its own copy of these settings.'
               : installation.serverEmail ? 'Email uses the settings from the server. Save here to replace them.'
               : 'Email is not set up. Invitations and sign-in codes cannot be sent until you add a server.'}</p>
             <EmailFields value={mail} onChange={editMail} passwordSet={Boolean(installation.email?.passwordSet)} />
