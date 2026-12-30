@@ -1292,6 +1292,39 @@ paths:
             - templates:read
             - templates:write
             - webhooks:manage
+  /v1/agreements/{agreementId}/key-dates:
+    put:
+      operationId: AgreementOperations_saveKeyDates
+      description: Sets the expiry and renewal dates the sender tracks. Allowed at any time, including after signing.
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+        - name: agreementId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/Agreement'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateKeyDates'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
   /v1/agreements/{agreementId}/participants/{participantId}/invite:
     post:
       operationId: AgreementOperations_invite
@@ -1906,6 +1939,181 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/EntityBranding'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+  /v1/external-contracts:
+    get:
+      operationId: ExternalContractOperations_list
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - type: array
+                    items:
+                      $ref: '#/components/schemas/ExternalContract'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+    post:
+      operationId: ExternalContractOperations_create
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '201':
+          description: The request has succeeded and a new resource has been created as a result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExternalContract'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateExternalContract'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+  /v1/external-contracts/{contractId}:
+    get:
+      operationId: ExternalContractOperations_get
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+        - name: contractId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/ExternalContract'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+    put:
+      operationId: ExternalContractOperations_update
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+        - name: contractId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/ExternalContract'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateExternalContract'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+    delete:
+      operationId: ExternalContractOperations_remove
+      description: Deletes the record and its PDF for good. Administrators only.
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+        - name: contractId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - type: object
+                    properties:
+                      removed:
+                        type: boolean
+                        enum:
+                          - true
+                    required:
+                      - removed
+                  - $ref: '#/components/schemas/ErrorResponse'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+  /v1/external-contracts/{contractId}/file:
+    get:
+      operationId: ExternalContractOperations_file
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+        - name: contractId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The request has succeeded.
+          headers:
+            content-disposition:
+              required: true
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+            '*/*':
+              schema:
+                contentMediaType: '*/*'
       security:
         - ContractsOAuth2:
             - agreements:read
@@ -2840,6 +3048,7 @@ components:
         - createdAt
         - updatedAt
         - executedAt
+        - keyDates
         - signatureNotificationsSentAt
         - invalidatedSignatures
         - signingEnvelope
@@ -2940,6 +3149,11 @@ components:
             - type: string
               format: date-time
             - type: 'null'
+        keyDates:
+          anyOf:
+            - $ref: '#/components/schemas/KeyDates'
+            - type: 'null'
+          description: The sender's own tracking dates. Always null for a counterparty.
         signatureNotificationsSentAt:
           anyOf:
             - type: string
@@ -3247,6 +3461,51 @@ components:
           type: string
         jurisdiction:
           type: string
+    CreateExternalContract:
+      type: object
+      required:
+        - title
+        - counterparty
+        - platform
+        - signedOn
+      properties:
+        title:
+          type: string
+        counterparty:
+          type: string
+        platform:
+          type: string
+          description: Where it was signed, such as DocuSign or on paper.
+        signedOn:
+          type: string
+          format: date
+        link:
+          anyOf:
+            - type: string
+              format: uri
+            - type: 'null'
+          description: Web address of the contract on the other platform.
+        reference:
+          anyOf:
+            - type: string
+            - type: 'null'
+        notes:
+          anyOf:
+            - type: string
+            - type: 'null'
+        expiresOn:
+          anyOf:
+            - type: string
+              format: date
+            - type: 'null'
+        renewsOn:
+          anyOf:
+            - type: string
+              format: date
+            - type: 'null'
+        file:
+          $ref: '#/components/schemas/UploadContractPdf'
+      description: Needs a link, a PDF, or both.
     CreateIntegration:
       type: object
       required:
@@ -3875,6 +4134,133 @@ components:
           type: boolean
           enum:
             - true
+    ExternalContract:
+      type: object
+      required:
+        - id
+        - tenantId
+        - title
+        - counterparty
+        - platform
+        - signedOn
+        - link
+        - reference
+        - notes
+        - expiresOn
+        - renewsOn
+        - file
+        - addedBy
+        - createdAt
+        - updatedBy
+        - updatedAt
+      properties:
+        id:
+          type: string
+        tenantId:
+          type: string
+        title:
+          type: string
+        counterparty:
+          type: string
+        platform:
+          type: string
+        signedOn:
+          type: string
+          format: date
+        link:
+          anyOf:
+            - type: string
+              format: uri
+            - type: 'null'
+        reference:
+          anyOf:
+            - type: string
+            - type: 'null'
+        notes:
+          anyOf:
+            - type: string
+            - type: 'null'
+        expiresOn:
+          anyOf:
+            - type: string
+              format: date
+            - type: 'null'
+        renewsOn:
+          anyOf:
+            - type: string
+              format: date
+            - type: 'null'
+        file:
+          anyOf:
+            - $ref: '#/components/schemas/ExternalContractFile'
+            - type: 'null'
+        addedBy:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        updatedBy:
+          type: string
+        updatedAt:
+          type: string
+          format: date-time
+      description: A contract signed outside this app. The app did not witness the signatures and never seals or verifies it.
+    ExternalContractFile:
+      type: object
+      required:
+        - fileName
+        - sha256
+        - sizeBytes
+      properties:
+        fileName:
+          type: string
+        sha256:
+          type: string
+        sizeBytes:
+          type: integer
+          format: int32
+    ExternalContractInput:
+      type: object
+      required:
+        - title
+        - counterparty
+        - platform
+        - signedOn
+      properties:
+        title:
+          type: string
+        counterparty:
+          type: string
+        platform:
+          type: string
+          description: Where it was signed, such as DocuSign or on paper.
+        signedOn:
+          type: string
+          format: date
+        link:
+          anyOf:
+            - type: string
+              format: uri
+            - type: 'null'
+          description: Web address of the contract on the other platform.
+        reference:
+          anyOf:
+            - type: string
+            - type: 'null'
+        notes:
+          anyOf:
+            - type: string
+            - type: 'null'
+        expiresOn:
+          anyOf:
+            - type: string
+              format: date
+            - type: 'null'
+        renewsOn:
+          anyOf:
+            - type: string
+              format: date
+            - type: 'null'
     ExternalSuggestion:
       type: object
       required:
@@ -4362,6 +4748,22 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/EntityRole'
+    KeyDates:
+      type: object
+      required:
+        - expiresOn
+        - renewsOn
+      properties:
+        expiresOn:
+          anyOf:
+            - type: string
+              format: date
+            - type: 'null'
+        renewsOn:
+          anyOf:
+            - type: string
+              format: date
+            - type: 'null'
     LegalEntity:
       type: object
       required:
@@ -5570,6 +5972,53 @@ components:
           anyOf:
             - type: string
             - type: 'null'
+    UpdateExternalContract:
+      type: object
+      required:
+        - title
+        - counterparty
+        - platform
+        - signedOn
+      properties:
+        title:
+          type: string
+        counterparty:
+          type: string
+        platform:
+          type: string
+          description: Where it was signed, such as DocuSign or on paper.
+        signedOn:
+          type: string
+          format: date
+        link:
+          anyOf:
+            - type: string
+              format: uri
+            - type: 'null'
+          description: Web address of the contract on the other platform.
+        reference:
+          anyOf:
+            - type: string
+            - type: 'null'
+        notes:
+          anyOf:
+            - type: string
+            - type: 'null'
+        expiresOn:
+          anyOf:
+            - type: string
+              format: date
+            - type: 'null'
+        renewsOn:
+          anyOf:
+            - type: string
+              format: date
+            - type: 'null'
+        file:
+          anyOf:
+            - $ref: '#/components/schemas/UploadContractPdf'
+            - type: 'null'
+      description: Replaces every detail. Leave `file` out to keep the stored PDF, or send null to remove it.
     UpdateInstallationSettings:
       type: object
       required:
@@ -5604,6 +6053,19 @@ components:
         sourceUrl:
           type: string
           format: uri
+    UpdateKeyDates:
+      type: object
+      properties:
+        expiresOn:
+          anyOf:
+            - type: string
+              format: date
+            - type: 'null'
+        renewsOn:
+          anyOf:
+            - type: string
+              format: date
+            - type: 'null'
     UpdateReviewDraft:
       type: object
       required:
@@ -5636,6 +6098,16 @@ components:
             type: string
         enabled:
           type: boolean
+    UploadContractPdf:
+      type: object
+      required:
+        - fileName
+        - contentBase64
+      properties:
+        fileName:
+          type: string
+        contentBase64:
+          type: string
     UploadWordDocument:
       type: object
       required:

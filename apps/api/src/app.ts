@@ -23,6 +23,7 @@ import {
   PasskeyChallengeSchema,
   ExternalSignAgreementSchema,
   InvitationSchema,
+  KeyDatesSchema,
   NominateSignatorySchema,
   OnboardParticipantSchema,
   ResolveSuggestionSchema,
@@ -55,11 +56,13 @@ import { emitAgreementEvent } from './webhooks.js';
 import { notifyParticipants } from './notifications.js';
 import { registerPlatformRoutes } from './routes/platform.js';
 import { registerEntityRoutes } from './routes/entities.js';
+import { registerExternalContractRoutes } from './routes/external-contracts.js';
 import { registerPluginRoutes } from './routes/plugins.js';
 import { registerInstallationRoutes, registerPublicInstallationRoute } from './routes/installation.js';
 import { clearRecipientSession, createRecipientLoginCode, currentRecipientSession, recipientSessionMiddleware, setRecipientSession, verifyRecipientLoginCode } from './recipient-auth.js';
 import { ensureCompletionManifest, ensureSigningSnapshot, publicArtifact, readArtifactContent } from './artifacts.js';
 import { artifactStorage } from './artifact-storage.js';
+import { fileResponse } from './file-response.js';
 import { DOCX_MEDIA_TYPE, agreementPdf, copyTemplate, createTemplate, fillText, documentVariables, readWordDocument, renderDocumentPdf, storeWordDocument } from './documents.js';
 import { assertDocumentConverter } from './document-converter.js';
 import { rateLimit } from './rate-limit.js';
@@ -460,6 +463,7 @@ export function createApp(repository: Repository): Hono {
     const path = context.req.path; const method = context.req.method;
     const requiredPermission = path.startsWith('/v1/templates') ? (method === 'GET' ? 'templates.read' : 'templates.write')
       : path.startsWith('/v1/agreements') ? (method === 'GET' ? 'agreements.read' : path.endsWith('/sign') ? 'agreements.sign' : 'agreements.write')
+      : path.startsWith('/v1/external-contracts') ? (method === 'GET' ? 'agreements.read' : method === 'DELETE' ? 'entity.manage' : 'agreements.write')
       : path.startsWith('/v1/notifications') ? 'agreements.read'
       : path === '/v1/entity/profile' ? 'entity.manage'
       : path.startsWith('/v1/integrations') || path.startsWith('/v1/webhooks') || path.startsWith('/v1/webhook-deliveries') || path.startsWith('/v1/notification-deliveries') ? 'entity.manage'
@@ -474,6 +478,7 @@ export function createApp(repository: Repository): Hono {
 
   registerEntityRoutes(app, repository, { now: isoNow, personalInbox: async (user) => (await buildPersonalInbox(repository, user.id, user.email, false)).filter((item) => sessionCanReachEntity(user, item.tenantId)), publicInvitation: publicEntityMemberInvitation, assertAnotherAdministrator: (membership) => assertAnotherAdministrator(repository, membership) });
   registerPluginRoutes(app, repository);
+  registerExternalContractRoutes(app, repository);
   registerInstallationRoutes(app, repository);
 
   app.post('/public/invitations/exchange', async (context) => {
@@ -780,6 +785,11 @@ export function createApp(repository: Repository): Hono {
     else if (changed) { agreement.fields = fields; agreement.revision += 1; materializePartyVariables(agreement); }
     agreement.updatedAt = isoNow(); await repository.saveAgreement(agreement); return context.json(agreement);
   });
+  // Written on its own, so it can never overwrite a signature that arrives at the same moment.
+  app.put('/v1/agreements/:agreementId/key-dates', async (context) => {
+    const keyDates = KeyDatesSchema.parse(await context.req.json()); const { tenantId } = currentUser(context); const id = context.req.param('agreementId');
+    await repository.saveAgreementKeyDates(tenantId, id, keyDates); return context.json(agreementForReviewSide(await requiredAgreement(repository, tenantId, id), 'sender'));
+  });
   app.get('/v1/agreements/:agreementId/preview', async (context) => {
     const agreement = await requiredAgreement(repository, currentUser(context).tenantId, context.req.param('agreementId'));
     return fileResponse(await agreementPdf(repository, agreement, 'sender'), 'application/pdf', 'preview.pdf');
@@ -967,11 +977,6 @@ export async function migrateTenantAgreements(repository: Repository, tenantId: 
   return updated;
 }
 
-function fileResponse(bytes: Uint8Array, mediaType: string, fileName: string): Response {
-  const ascii = fileName.replace(/[^\x20-\x7e]|["\\]/g, '_');
-  return new Response(Uint8Array.from(bytes), { headers: { 'content-type': mediaType, 'content-disposition': `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(fileName)}`, 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' } });
-}
-
 async function requiredAgreement(repository: Repository, tenantId: string, id: string): Promise<Agreement> {
   const agreement = await repository.getAgreement(tenantId, id);
   if (!agreement) throw new Error('Agreement not found.');
@@ -1075,7 +1080,7 @@ async function externalView(repository: Repository, session: { tenantId: string;
 }
 
 function agreementForReviewSide(agreement: Agreement, viewerSide: 'sender' | 'counterparty'): Agreement {
-  if (viewerSide === 'counterparty') agreement = { ...agreement, documentDraft: null, fieldsDraft: null };
+  if (viewerSide === 'counterparty') agreement = { ...agreement, documentDraft: null, fieldsDraft: null, keyDates: null };
   if (agreement.status !== 'in_review' || agreement.reviewAssignedTo === viewerSide) return agreement;
   const visible = AgreementSchema.parse(agreement);
   const hiddenSuggestionIds = new Set(visible.suggestions.filter((item) => item.reviewRound === visible.reviewRound).map((item) => item.id));

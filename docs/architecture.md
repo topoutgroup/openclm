@@ -64,6 +64,12 @@ A template can have its own fields, written `{{custom.proposal_due_date}}`. They
 
 The content hash of a Word agreement covers the file's digest and the filled text. The sender's edits stay in `documentDraft` until they send the review. Counterparties comment on the document but do not edit it: text redlines are tied to character positions, which a Word file does not have.
 
+## Contracts signed elsewhere
+
+A contract signed on another platform is an `ExternalContract`, not an agreement. It has its own tables and routes (`/v1/external-contracts`), so it can never satisfy an `agreement_executed` condition, receive the platform seal or a certificate, or appear in public verification. The app checks only that an uploaded file is a PDF of at most 15 MB. The PDF uses the same artifact storage as executed agreements. Reading needs `agreements.read`, adding and editing need `agreements.write`, and deleting needs `entity.manage`.
+
+Expiry and renewal dates (`keyDates` on agreements) are private to the sender, are not part of the content hash, and trigger no notifications.
+
 ## Signing boundary
 
 Signature orchestration runs through a provider interface. Opening signing freezes immutable JSON and PDF artifacts; every signer record binds the content hash, frozen PDF hash, and envelope ID. Execution renders the adopted marks and an electronic completion page into the document, applies a PAdES-B-B detached CMS organizational seal, verifies the ByteRange and CMS signature, and stores a sealed PDF, standalone completion certificate, validation report, and manifest. Finalization can resume idempotently after an adjacent storage/seal outage.

@@ -64,6 +64,24 @@ describe('tools', () => {
     expect(html.text).not.toContain('/*JS*/');
   });
 
+  it('records contracts signed elsewhere, and changes only what is passed', async () => {
+    const added = (await ok('add_external_contract', { title: 'Acme MSA', counterparty: 'Acme Ltd', platform: 'DocuSign', signedOn: '2026-03-01', expiresOn: '2027-03-01', pdf: { fileName: 'msa.pdf', contentBase64: Buffer.from('%PDF-1.7').toString('base64') } })).data;
+    expect(added.webUrl).toBe(`http://web.test/?contract=${added.id}`);
+    const changed = (await ok('update_external_contract', { contractId: added.id, renewsOn: '2027-01-01' })).data;
+    expect(changed).toMatchObject({ title: 'Acme MSA', expiresOn: '2027-03-01', renewsOn: '2027-01-01', file: { fileName: 'msa.pdf' } });
+    expect((await ok('update_external_contract', { contractId: added.id, renewsOn: null })).data).toMatchObject({ expiresOn: '2027-03-01', renewsOn: null });
+    expect((await ok('list_external_contracts', { endingBy: '2027-06-30' })).data).toHaveLength(1);
+    expect((await ok('list_external_contracts', { endingBy: '2026-12-31' })).data).toHaveLength(0);
+    const file = await ok('download_external_contract', { contractId: added.id });
+    expect(Buffer.from(file.content[0].resource.blob, 'base64').toString()).toBe('%PDF-1.7');
+  });
+
+  it('sets the dates of an agreement one at a time', async () => {
+    const agreement = await draft();
+    await ok('set_agreement_dates', { agreementId: agreement.id, expiresOn: '2027-03-01' });
+    expect((await ok('set_agreement_dates', { agreementId: agreement.id, renewsOn: '2027-01-01' })).data.keyDates).toEqual({ expiresOn: '2027-03-01', renewsOn: '2027-01-01' });
+  });
+
   it('refuses a send or signature without the key the view holds', async () => {
     const agreement = await draft();
     for (const name of ['send_review', 'open_signature', 'request_signatures']) {

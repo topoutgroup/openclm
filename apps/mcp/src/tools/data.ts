@@ -1,10 +1,10 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import type { ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
+import type { CallToolResult, ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { segment } from '../api.js';
 import { describeAgreement, locate, summarizeAgreement } from '../present.js';
 import type { Session } from '../server.js';
-import type { Agreement, Me, Template } from '../types.js';
+import type { Agreement, ExternalContract, Me, Template } from '../types.js';
 import { entityId, guarded, id, json } from './shared.js';
 
 const READ: ToolAnnotations = { readOnlyHint: true, openWorldHint: false };
@@ -18,6 +18,14 @@ const person = z.object({
   role: z.enum(['owner', 'reviewer', 'signatory']).default('signatory'),
   required: z.boolean().default(true),
 });
+
+async function fileResult(response: Response, uri: string): Promise<CallToolResult> {
+  const bytes = Buffer.from(await response.arrayBuffer());
+  if (bytes.length > 5_000_000) throw new Error('This file is too large to return here. Download it from the web app.');
+  return { content: [{ type: 'resource', resource: { uri, mimeType: response.headers.get('content-type') ?? 'application/octet-stream', blob: bytes.toString('base64') } }] };
+}
+/** Only the values that were passed, so that leaving one out differs from clearing it. */
+const given = (values: Record<string, unknown>) => Object.fromEntries(Object.entries(values).filter(([, value]) => value !== undefined));
 
 export function registerDataTools(server: McpServer, session: Session): void {
   const api = (entity: string | undefined) => session.client.forEntity(entity);
@@ -68,10 +76,7 @@ export function registerDataTools(server: McpServer, session: Session): void {
   server.registerTool('download_artifact', { description: 'Fetch one file listed by list_artifacts.', annotations: READ, inputSchema: { agreementId: id, artifactId: id, entityId } },
     async (args) => guarded(async () => {
       const path = `/v1/agreements/${segment(args.agreementId)}/artifacts/${segment(args.artifactId)}/content`;
-      const response = await api(args.entityId).raw('GET', path);
-      const bytes = Buffer.from(await response.arrayBuffer());
-      if (bytes.length > 5_000_000) throw new Error('This file is too large to return here. Download it from the web app.');
-      return { content: [{ type: 'resource', resource: { uri: `openclm://agreements/${args.agreementId}/artifacts/${args.artifactId}`, mimeType: response.headers.get('content-type') ?? 'application/octet-stream', blob: bytes.toString('base64') } }] };
+      return fileResult(await api(args.entityId).raw('GET', path), `openclm://agreements/${args.agreementId}/artifacts/${args.artifactId}`);
     }));
 
   server.registerTool('list_templates', { description: 'Contract templates and their versions.', annotations: READ, inputSchema: { entityId } },
@@ -123,6 +128,47 @@ export function registerDataTools(server: McpServer, session: Session): void {
     });
     return agreementResult(agreement);
   }));
+
+  const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).describe('YYYY-MM-DD');
+  const keyDates = { expiresOn: day.nullable().optional(), renewsOn: day.nullable().optional() };
+  onAgreement('set_agreement_dates', 'Set the expiry and renewal dates your company tracks for an agreement. The other side never sees them. Leave one out to keep it; null clears it.', WRITE, keyDates,
+    async (args, base, client) => client.put(`${base}/key-dates`, { ...(await client.agreement(args.agreementId)).keyDates, ...given({ expiresOn: args.expiresOn, renewsOn: args.renewsOn }) }));
+
+  // Contracts signed on another platform or on paper. Kept apart from agreements: nothing here is sent, signed or verified by OpenCLM.
+  const contractResult = ({ tenantId: _, ...contract }: ExternalContract) => json({ ...contract, webUrl: `${session.config.webUrl}/?contract=${contract.id}` });
+  const contractPath = (contractId: string) => `/v1/external-contracts/${segment(contractId)}`;
+  const contractDetails = {
+    title: z.string().min(1).max(200), counterparty: z.string().min(1).max(240),
+    platform: z.string().min(1).max(100).describe('Where it was signed, such as DocuSign or on paper'), signedOn: day,
+    link: z.string().url().max(2000).nullable().optional().describe('Web address of the contract on the other platform'),
+    reference: z.string().max(255).nullable().optional(), notes: z.string().max(2000).nullable().optional(), ...keyDates,
+  };
+  const pdf = z.object({ fileName: z.string().min(5).max(255), contentBase64: z.string().min(1) }).optional().describe('The signed PDF, up to about 700 KB. The person can upload larger ones in the web app.');
+
+  server.registerTool('list_external_contracts', {
+    description: 'Contracts signed outside OpenCLM, with dates and where they were signed. list_agreements does not include them.', annotations: READ,
+    inputSchema: { search: z.string().optional().describe('Match on title, counterparty, platform or reference'), endingBy: day.optional().describe('Only those that expire or renew on or before this date, YYYY-MM-DD'), entityId },
+  }, async (args) => guarded(async () => {
+    const needle = args.search?.toLowerCase(); const by = args.endingBy;
+    const all = await api(args.entityId).get<ExternalContract[]>('/v1/external-contracts');
+    return json(all.filter((item) => (!needle || [item.title, item.counterparty, item.platform, item.reference ?? ''].join(' ').toLowerCase().includes(needle))
+      && (!by || [item.expiresOn, item.renewsOn].some((date) => date && date <= by))).map(({ tenantId: _, notes: __, ...item }) => item));
+  }));
+  server.registerTool('get_external_contract', { description: 'One contract signed outside OpenCLM.', annotations: READ, inputSchema: { contractId: id, entityId } },
+    async (args) => guarded(async () => contractResult(await api(args.entityId).get(contractPath(args.contractId)))));
+  server.registerTool('add_external_contract', {
+    description: 'Record a contract that was already signed outside OpenCLM. Needs a link, a PDF, or both. Nothing is sent to anyone.', annotations: WRITE,
+    inputSchema: { ...contractDetails, pdf, entityId },
+  }, async ({ entityId: entity, pdf: file, ...details }) => guarded(async () => contractResult(await api(entity).post('/v1/external-contracts', given({ ...details, file })))));
+  server.registerTool('update_external_contract', {
+    description: 'Change details of a contract signed outside OpenCLM. Leave a detail out to keep it; null clears an optional one. A new PDF replaces the stored one.', annotations: DESTRUCTIVE,
+    inputSchema: { contractId: id, ...z.object(contractDetails).partial().shape, pdf, entityId },
+  }, async ({ entityId: entity, contractId, pdf: file, ...changes }) => guarded(async () => {
+    const client = api(entity); const { file: _, ...current } = await client.get<ExternalContract>(contractPath(contractId));
+    return contractResult(await client.put(contractPath(contractId), given({ ...current, ...given(changes), file })));
+  }));
+  server.registerTool('download_external_contract', { description: 'Fetch the stored PDF of a contract signed outside OpenCLM.', annotations: READ, inputSchema: { contractId: id, entityId } },
+    async (args) => guarded(async () => fileResult(await api(args.entityId).raw('GET', `${contractPath(args.contractId)}/file`), `openclm://external-contracts/${args.contractId}`)));
 
   onAgreement('add_redline', 'Propose replacing a passage. It must be your turn in review. Quote originalText exactly; an empty replacementText deletes it.', WRITE,
     { originalText: z.string().min(1), replacementText: z.string(), comment: z.string().max(2000).default(''), occurrence: z.number().int().positive().optional().describe('Which match, when the passage repeats') },

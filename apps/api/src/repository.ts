@@ -2,6 +2,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import {
   AgreementSchema,
+  ExternalContractSchema,
+  type ExternalContract,
+  type KeyDates,
   InvitationSchema,
   PersonSchema,
   IntegrationSchema,
@@ -102,11 +105,18 @@ export interface Repository {
   createTemplate(tenantId: string, input: NewTemplate): Promise<Template>;
   saveDocument(tenantId: string, document: StoredDocument): Promise<void>;
   getDocument(tenantId: string, sha256: string): Promise<StoredDocument | undefined>;
+  listExternalContracts(tenantId: string): Promise<ExternalContract[]>;
+  getExternalContract(tenantId: string, id: string): Promise<ExternalContract | undefined>;
+  /** Stores the record and its file together. Leave `file` out to keep the stored one; null removes it. */
+  saveExternalContract(contract: ExternalContract, file?: StoredDocument | null): Promise<void>;
+  getExternalContractFile(tenantId: string, id: string): Promise<StoredDocument | undefined>;
+  deleteExternalContract(tenantId: string, id: string): Promise<void>;
   listAgreements(tenantId: string): Promise<Agreement[]>;
   getAgreement(tenantId: string, id: string): Promise<Agreement | undefined>;
   findAgreementByVerificationCode(code: string): Promise<Agreement | undefined>;
   createAgreement(tenantId: string, input: CreateAgreement): Promise<Agreement>;
   saveAgreement(agreement: Agreement): Promise<void>;
+  saveAgreementKeyDates(tenantId: string, id: string, keyDates: KeyDates): Promise<void>;
   listWebhooks(tenantId: string): Promise<WebhookEndpoint[]>;
   getWebhook(tenantId: string, id: string): Promise<WebhookEndpoint | undefined>;
   createWebhook(tenantId: string, input: Pick<WebhookEndpoint, 'url' | 'events' | 'secretCiphertext'>): Promise<WebhookEndpoint>;
@@ -219,6 +229,8 @@ export class MemoryRepository implements Repository {
   readonly kind: 'memory' | 'postgres' = 'memory';
   protected templates: Template[] = [];
   protected documents = new Map<string, StoredDocument>();
+  protected externalContracts = new Map<string, ExternalContract>();
+  protected externalContractFiles = new Map<string, StoredDocument>();
   protected agreements: Agreement[] = [];
   protected webhooks: WebhookEndpoint[] = [];
   protected webhookDeliveries: WebhookDelivery[] = [];
@@ -280,6 +292,24 @@ export class MemoryRepository implements Repository {
 
   async saveDocument(tenantId: string, document: StoredDocument): Promise<void> { this.documents.set(`${tenantId}:${document.sha256}`, structuredClone(document)); }
   async getDocument(tenantId: string, sha256: string): Promise<StoredDocument | undefined> { return structuredClone(this.documents.get(`${tenantId}:${sha256}`)); }
+
+  async listExternalContracts(tenantId: string): Promise<ExternalContract[]> {
+    return [...this.externalContracts.values()].filter((item) => item.tenantId === tenantId).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).map((item) => structuredClone(item));
+  }
+  async getExternalContract(tenantId: string, id: string): Promise<ExternalContract | undefined> {
+    const contract = this.externalContracts.get(id); return contract?.tenantId === tenantId ? structuredClone(contract) : undefined;
+  }
+  async saveExternalContract(contract: ExternalContract, file?: StoredDocument | null): Promise<void> {
+    this.externalContracts.set(contract.id, ExternalContractSchema.parse(contract));
+    if (file) this.externalContractFiles.set(contract.id, structuredClone(file));
+    else if (file === null) this.externalContractFiles.delete(contract.id);
+  }
+  async getExternalContractFile(tenantId: string, id: string): Promise<StoredDocument | undefined> {
+    return await this.getExternalContract(tenantId, id) ? structuredClone(this.externalContractFiles.get(id)) : undefined;
+  }
+  async deleteExternalContract(tenantId: string, id: string): Promise<void> {
+    if (await this.getExternalContract(tenantId, id)) { this.externalContracts.delete(id); this.externalContractFiles.delete(id); }
+  }
 
   async listAgreements(tenantId: string): Promise<Agreement[]> {
     return this.agreements.filter((agreement) => agreement.tenantId === tenantId).map((agreement) => structuredClone(agreement));
@@ -344,6 +374,11 @@ export class MemoryRepository implements Repository {
     const index = this.agreements.findIndex((item) => item.id === agreement.id && item.tenantId === agreement.tenantId);
     if (index < 0) throw new Error('Agreement was not found.');
     this.agreements[index] = structuredClone(agreement);
+  }
+
+  async saveAgreementKeyDates(tenantId: string, id: string, keyDates: KeyDates): Promise<void> {
+    const agreement = this.agreements.find((item) => item.tenantId === tenantId && item.id === id);
+    if (agreement) agreement.keyDates = structuredClone(keyDates);
   }
 
   async listWebhooks(tenantId: string): Promise<WebhookEndpoint[]> {
@@ -580,6 +615,13 @@ export class PostgresRepository extends MemoryRepository {
         tenant_id text NOT NULL, sha256 text NOT NULL, payload jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now(),
         PRIMARY KEY (tenant_id, sha256)
       );
+      CREATE TABLE IF NOT EXISTS external_contracts (
+        id text PRIMARY KEY, tenant_id text NOT NULL, payload jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS external_contracts_tenant_idx ON external_contracts (tenant_id);
+      CREATE TABLE IF NOT EXISTS external_contract_files (
+        contract_id text PRIMARY KEY REFERENCES external_contracts (id) ON DELETE CASCADE, tenant_id text NOT NULL, payload jsonb NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS agreements (
         id text PRIMARY KEY, tenant_id text NOT NULL, payload jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT now()
       );
@@ -711,6 +753,37 @@ export class PostgresRepository extends MemoryRepository {
     return result.rows[0]?.payload as StoredDocument | undefined;
   }
 
+  override async listExternalContracts(tenantId: string): Promise<ExternalContract[]> {
+    const result = await this.pool.query('SELECT payload FROM external_contracts WHERE tenant_id = $1 ORDER BY updated_at DESC', [tenantId]);
+    return result.rows.map((row) => ExternalContractSchema.parse(row.payload));
+  }
+
+  override async getExternalContract(tenantId: string, id: string): Promise<ExternalContract | undefined> {
+    const result = await this.pool.query('SELECT payload FROM external_contracts WHERE tenant_id = $1 AND id = $2', [tenantId, id]);
+    return result.rows[0] ? ExternalContractSchema.parse(result.rows[0].payload) : undefined;
+  }
+
+  override async saveExternalContract(contract: ExternalContract, file?: StoredDocument | null): Promise<void> {
+    ExternalContractSchema.parse(contract);
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('INSERT INTO external_contracts (id, tenant_id, payload) VALUES ($1, $2, $3) ON CONFLICT (id) DO UPDATE SET payload = excluded.payload, updated_at = now() WHERE external_contracts.tenant_id = excluded.tenant_id', [contract.id, contract.tenantId, JSON.stringify(contract)]);
+      if (file) await client.query('INSERT INTO external_contract_files (contract_id, tenant_id, payload) VALUES ($1, $2, $3) ON CONFLICT (contract_id) DO UPDATE SET payload = excluded.payload', [contract.id, contract.tenantId, JSON.stringify(file)]);
+      else if (file === null) await client.query('DELETE FROM external_contract_files WHERE contract_id = $1 AND tenant_id = $2', [contract.id, contract.tenantId]);
+      await client.query('COMMIT');
+    } catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
+  }
+
+  override async getExternalContractFile(tenantId: string, id: string): Promise<StoredDocument | undefined> {
+    const result = await this.pool.query('SELECT payload FROM external_contract_files WHERE tenant_id = $1 AND contract_id = $2', [tenantId, id]);
+    return result.rows[0]?.payload as StoredDocument | undefined;
+  }
+
+  override async deleteExternalContract(tenantId: string, id: string): Promise<void> {
+    await this.pool.query('DELETE FROM external_contracts WHERE tenant_id = $1 AND id = $2', [tenantId, id]);
+  }
+
   override async listAgreements(tenantId: string): Promise<Agreement[]> {
     const result = await this.pool.query('SELECT payload FROM agreements WHERE tenant_id = $1 ORDER BY updated_at DESC', [tenantId]);
     return result.rows.map((row) => AgreementSchema.parse(row.payload));
@@ -751,6 +824,10 @@ export class PostgresRepository extends MemoryRepository {
   override async saveAgreement(agreement: Agreement): Promise<void> {
     AgreementSchema.parse(agreement);
     await this.pool.query('UPDATE agreements SET payload = $1, updated_at = now() WHERE id = $2 AND tenant_id = $3', [JSON.stringify(agreement), agreement.id, agreement.tenantId]);
+  }
+
+  override async saveAgreementKeyDates(tenantId: string, id: string, keyDates: KeyDates): Promise<void> {
+    await this.pool.query("UPDATE agreements SET payload = jsonb_set(payload, '{keyDates}', $1::jsonb) WHERE tenant_id = $2 AND id = $3", [JSON.stringify(keyDates), tenantId, id]);
   }
 
   override async listWebhooks(tenantId: string): Promise<WebhookEndpoint[]> {

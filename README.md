@@ -22,6 +22,8 @@ It is designed to work as a standalone product first. Each customer legal entity
 - Provider-attributed signature evidence with authentication method and versioned consent text
 - Frozen signing PDFs that every signature binds to by SHA-256
 - Executed PDFs with document-native signatures, an embedded completion record, and a PAdES-B-B detached CMS platform seal
+- Records of contracts signed on other platforms: a stored PDF, a link, or both, marked "Signed elsewhere" and never sealed or verified by the app
+- Optional expiry and renewal dates, with a 90-day view on the overview
 - Standalone completion certificates, machine-readable manifests, CMS validation reports, and public opaque-code verification
 
 ### Accounts and access

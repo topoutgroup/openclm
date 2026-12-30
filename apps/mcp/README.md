@@ -13,6 +13,8 @@ It uses standard MCP (Streamable HTTP, OAuth 2.1 with PKCE, CIMD and DCR) and no
 
 The model can read, create templates and draft agreements, and draft redlines and comments on your turn. Drafts stay private to your side until sent.
 
+The model can also list, add and edit records of contracts signed on other platforms, and set expiry and renewal dates. A PDF sent this way can be up to about 700 KB; add larger ones in the web app. Deleting a record is only possible in the web app or the API.
+
 These are app-only tools, run by a button in the view after a second confirming click: send to the counterparty, accept or reject a redline, reply in a redline thread, resolve a comment, invite a participant, open for signature, request signatures, accept the other side's company details, and sign. Each needs a key that expires after 30 minutes, is tied to you and to the agreement as shown, and reaches only the view (in result `_meta`). If the agreement changes, you have to look again. If your MCP host does not pass `_meta` to the view, the buttons stay disabled.
 
 This depends on the host honoring app-only tool visibility and keeping `_meta` from the model.
