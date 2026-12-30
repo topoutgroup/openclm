@@ -27,6 +27,7 @@ import {
   SignatureCeremony,
 } from "./SigningExperience";
 import { BrandIdentity, BusyMark, Dialog, IconButton } from "./components";
+import { EndAgreementDialog, closedMessage } from "./AgreementLifecycle";
 import { usePageBrand } from "./installation";
 import type { EntityBranding } from "@bytecrunch/contracts-domain";
 
@@ -142,6 +143,19 @@ export default function ExternalPortal() {
       </PortalFrame>
     );
 
+  // Someone who never confirmed their details has nothing left to confirm once the agreement is closed.
+  const closed = closedMessage(view.agreement);
+  if (closed && !view.participant.onboardingCompletedAt)
+    return (
+      <PortalFrame branding={view.branding}>
+        <div className="portal-error">
+          <span className="bc-eyebrow">// CLOSED</span>
+          <h1>{closed.title}</h1>
+          <p>{view.agreement.title}</p>
+          <p>{closed.body}</p>
+        </div>
+      </PortalFrame>
+    );
   if (!view.participant.onboardingCompletedAt) {
     return (
       <PortalFrame branding={view.branding}>
@@ -150,6 +164,7 @@ export default function ExternalPortal() {
           busy={loading}
           {...(error ? { error } : {})}
           onSubmit={(input) => update(() => api.onboardExternal(input))}
+          onDecline={(reason) => update(() => api.declineExternal(reason))}
         />
       </PortalFrame>
     );
@@ -165,6 +180,10 @@ export default function ExternalPortal() {
       />
     </PortalFrame>
   );
+}
+
+function canDeclineAs(view: ExternalView) {
+  return view.participant.role === "signatory" && view.participant.permissions.includes("sign");
 }
 
 function PortalFrame({ children, branding }: { children: ReactNode; branding?: EntityBranding | null }) {
@@ -190,12 +209,15 @@ function Onboarding({
   busy,
   error,
   onSubmit,
+  onDecline,
 }: {
   view: ExternalView;
   busy: boolean;
   error?: string;
   onSubmit: (input: Parameters<typeof api.onboardExternal>[0]) => void;
+  onDecline: (reason: string) => void;
 }) {
+  const [declining, setDeclining] = useState(false);
   const [name, setName] = useState(view.participant.name);
   const [title, setTitle] = useState(view.participant.title ?? "");
   const [capacity, setCapacity] = useState("authorized_representative");
@@ -350,7 +372,24 @@ function Onboarding({
             </>
           )}
         </button>
+        {canDeclineAs(view) && (
+          <button type="button" className="text-button danger decline-link" disabled={busy} onClick={() => setDeclining(true)}>
+            Decline this agreement
+          </button>
+        )}
       </form>
+      {declining && (
+        <EndAgreementDialog
+          action="decline"
+          agreement={view.agreement}
+          busy={busy}
+          onClose={() => setDeclining(false)}
+          onConfirm={(reason) => {
+            onDecline(reason);
+            setDeclining(false);
+          }}
+        />
+      )}
     </section>
   );
 }
@@ -379,6 +418,8 @@ function Workspace({
   const [showSigning, setShowSigning] = useState(false);
   const [showNominate, setShowNominate] = useState(false);
   const [showReopen, setShowReopen] = useState(false);
+  const [declining, setDeclining] = useState(false);
+  const closed = closedMessage(view.agreement);
   const [draftState, setDraftState] = useState<DraftSaveState>("saved");
   const [downloading, setDownloading] = useState(false);
   async function downloadCompletion() {
@@ -411,6 +452,8 @@ function Workspace({
     ["out_for_signature", "partially_signed"].includes(view.agreement.status) &&
     view.participant.status !== "signed" &&
     view.participant.permissions.includes("suggest");
+  const canDecline =
+    canDeclineAs(view) && view.participant.status !== "signed" && (canReview || canSign);
   const actorId = view.participant.personId ?? view.participant.id;
   const incomingOpenSuggestions = view.agreement.suggestions.filter(
     (item) =>
@@ -473,7 +516,9 @@ function Workspace({
         </span>
       </div>
       {error && <div className="inline-error">{error}</div>}
-      {canSign ? (
+      {closed ? (
+        <NextActionBanner eyebrow="// CLOSED" waiting title={closed.title} body={closed.body} />
+      ) : canSign ? (
         <NextActionBanner
           title="Your signature is required"
           body="The review is complete. Review the final revision and add your signature to continue."
@@ -544,6 +589,20 @@ function Workspace({
             Propose more changes
           </button>
         </section>
+      )}
+      {canDecline && (
+        <button className="text-button danger decline-link" onClick={() => setDeclining(true)}>
+          Decline this agreement
+        </button>
+      )}
+      {declining && (
+        <EndAgreementDialog
+          action="decline"
+          agreement={view.agreement}
+          busy={busy === "decline"}
+          onClose={() => setDeclining(false)}
+          onConfirm={(reason) => void update(() => api.declineExternal(reason), "decline").then(() => setDeclining(false))}
+        />
       )}
       <div className="external-contract-grid">
         <article className="external-document">
@@ -840,7 +899,8 @@ function Workspace({
                 )}
             </section>
           )}
-          {view.participant.permissions.includes("nominate_signatory") &&
+          {!closed &&
+            view.participant.permissions.includes("nominate_signatory") &&
             view.participant.status !== "signed" && (
               <section className="nominate-card">
                 <UserPlus />

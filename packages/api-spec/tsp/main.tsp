@@ -156,7 +156,9 @@ model SignatureRecord {
   consentText: string;
   consentVersion: string;
 }
-model InvalidatedSignature { participantId: string; participantName: string; signature: SignatureRecord; invalidatedAt: utcDateTime; invalidatedByParticipantId: string; reason: "review_reopened"; }
+model InvalidatedSignature { participantId: string; participantName: string; signature: SignatureRecord; invalidatedAt: utcDateTime; invalidatedByParticipantId: string; reason: "review_reopened" | "agreement_voided" | "agreement_declined"; }
+model AgreementClosure { side: "sender" | "counterparty"; byName: string; reason: string | null; at: utcDateTime; }
+model CloseAgreement { reason?: string; }
 model SigningEnvelope { id: string; revision: int32; contentSha256: string; signingArtifactId: string; signingArtifactSha256: string; status: "active" | "invalidated" | "executed"; frozenAt: utcDateTime; invalidatedAt: utcDateTime | null; }
 
 model CreateParticipant {
@@ -263,6 +265,7 @@ model Agreement {
   signatureNotificationsSentAt: utcDateTime | null;
   invalidatedSignatures: InvalidatedSignature[];
   signingEnvelope: SigningEnvelope | null;
+  closure: AgreementClosure | null;
   verificationCode: string | null;
 }
 
@@ -837,6 +840,14 @@ interface AgreementOperations {
   @post @route("/{agreementId}/send-for-signature")
   sendForSignature(@path agreementId: string): Agreement | ErrorResponse;
 
+  @doc("Cancels an agreement that is not fully signed. Signatures already given stop counting. This cannot be undone.")
+  @post @route("/{agreementId}/void")
+  voidAgreement(@path agreementId: string, @body body: CloseAgreement): Agreement | ErrorResponse;
+
+  @doc("Takes a sent agreement back to correct it. Signatures already given stop counting.")
+  @post @route("/{agreementId}/reopen")
+  reopenAgreement(@path agreementId: string, @body body: ReopenReview): Agreement | ErrorResponse;
+
   @post @route("/{agreementId}/prepare-for-signature")
   prepareForSignature(@path agreementId: string): Agreement | ErrorResponse;
 
@@ -1048,6 +1059,10 @@ interface ExternalParticipantOperations {
 
   @post @route("/session/reopen-review")
   reopenReview(@body body: ReopenReview): ExternalView | ErrorResponse;
+
+  @doc("Turns the agreement down for this side. This cannot be undone.")
+  @post @route("/session/decline")
+  decline(@body body: CloseAgreement): ExternalView | ErrorResponse;
 
   @post @route("/session/sign/passkey")
   signingPrompt(): SigningPrompt | ErrorResponse;

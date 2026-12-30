@@ -38,7 +38,7 @@ import {
   SendReviewSchema,
   requiredEntityFieldsForTemplate,
   assertReadyForSignature,
-  canTransition,
+  CloseAgreementSchema,
   isExecutionComplete,
   isPartySignatureComplete,
   permissionsForEntityRoles,
@@ -74,6 +74,9 @@ import { LOGO_PATH, accountRequestState, registerSignInServerRoutes, signInServe
 import { rateLimit } from './rate-limit.js';
 import { metricsMiddleware, renderMetrics } from './metrics.js';
 import { signingProvider } from './signing.js';
+import { assertAgreementOpen, isAgreementClosed, closeAgreement, reopenForReview, transition } from './agreement-lifecycle.js';
+import { assertAgreementPrintable } from './pdf.js';
+import { assertPrintable } from './pdf-text.js';
 import { confirmSigner, createSigningPrompt, webauthnOrigin, webauthnRPID } from './strong-signing.js';
 import { registerStrongSigningRoutes } from './routes/strong-signing.js';
 import { enterpriseOidcConnection } from './integration-plugins.js';
@@ -81,14 +84,6 @@ import { registerIntegrationOAuthRoutes } from './integration-oauth.js';
 import { registerIntegrationApiRoutes } from './routes/integration-api.js';
 
 function isoNow(): string { return new Date().toISOString(); }
-
-function transition(agreement: Agreement, status: AgreementStatus): void {
-  if (!canTransition(agreement.status, status)) {
-    throw new Error(`Agreement cannot transition from '${agreement.status}' to '${status}'.`);
-  }
-  agreement.status = status;
-  agreement.updatedAt = isoNow();
-}
 
 function assignReview(agreement: Agreement, assignedTo: 'sender' | 'counterparty', sentBy: string, message = ''): void {
   if (agreement.status === 'draft') transition(agreement, 'in_review');
@@ -220,6 +215,9 @@ function singleTrackedChange(before: string, after: string) {
   return { originalText: before.slice(start, oldEnd), replacementText: after.slice(start, newEnd), anchor: { start, end: oldEnd } };
 }
 
+// Everyone who has been brought into the agreement. Someone who was never invited has not heard of it.
+function involvedRecipients(agreement: Agreement) { return agreement.participants.filter((participant) => participant.status !== 'not_invited').map((participant) => participant.id); }
+function voidedSignatures(count: number): string { return count === 0 ? '' : count === 1 ? ' The signature already given no longer counts.' : ` The ${count} signatures already given no longer count.`; }
 function creatorRecipients(agreement: Agreement) { return agreement.createdByParticipantId ? [agreement.createdByParticipantId] : []; }
 function counterpartyRecipients(agreement: Agreement, signatoriesOnly = false) { const partyIds = new Set(agreement.parties.filter((party) => party.role === 'counterparty').map((party) => party.id)); return agreement.participants.filter((participant) => participant.partyId && partyIds.has(participant.partyId) && (!signatoriesOnly || participant.role === 'signatory')).map((participant) => participant.id); }
 function unsignedSignatoryRecipients(agreement: Agreement, exceptParticipantId?: string) { return agreement.participants.filter((participant) => participant.role === 'signatory' && participant.required && participant.status !== 'signed' && participant.id !== exceptParticipantId).map((participant) => participant.id); }
@@ -252,8 +250,6 @@ function materializePartyVariables(agreement: Agreement): boolean {
   if (withSignatures !== agreement.content) { agreement.content = withSignatures; agreement.contentSha256 = hashContent(withSignatures); agreement.updatedAt = isoNow(); changed = true; }
   return changed;
 }
-// A closed agreement is evidence: the names and people in it must stay as they were signed.
-function assertAgreementOpen(agreement: Agreement): void { if (['executed', 'declined', 'voided', 'expired'].includes(agreement.status)) throw new Error('This agreement is closed and can no longer be changed.'); }
 function assertActiveReviewSide(agreement: Agreement, side: 'sender' | 'counterparty') { if (agreement.status !== 'in_review' || agreement.reviewAssignedTo !== side) throw new Error('This review turn is no longer editable.'); }
 function assertDraftOwner(agreement: Agreement, reviewRound: number, authorId: string, actorId: string, side: 'sender' | 'counterparty') { assertActiveReviewSide(agreement, side); if (reviewRound !== agreement.reviewRound || authorId !== actorId) throw new Error('Submitted review items are immutable. Only your changes from the active turn can be edited or removed.'); }
 function assertIncomingSuggestionsResolved(agreement: Agreement): void {
@@ -613,6 +609,7 @@ export function createApp(repository: Repository): Hono {
     if (!participant) throw new Error('Participant not found.');
     if (participant.signature) throw new Error('You have already signed. The details you signed with cannot be changed.');
     assertAgreementOpen(agreement);
+    assertPrintable([input.name, input.title, ...Object.values(input.entity)].join('\n'));
     participant.name = input.name; participant.title = input.title; participant.capacity = input.capacity;
     participant.authorityConfirmed = input.authorityConfirmed; participant.onboardingCompletedAt = isoNow(); participant.status = 'reviewed';
     const party = agreement.parties.find((item) => item.id === participant.partyId);
@@ -708,15 +705,19 @@ export function createApp(repository: Repository): Hono {
     if (!participant?.permissions.includes('suggest')) throw new Error('You do not have permission to propose changes.');
     if (participant.status === 'signed') throw new Error('Your approval and signature are complete. Only an unsigned reviewer can reopen negotiation.');
     if (!['out_for_signature', 'partially_signed'].includes(agreement.status)) throw new Error('Only an agreement awaiting signatures can be reopened for review.');
-    const invalidatedAt = isoNow(); const signed = agreement.participants.filter((item) => item.signature);
-    if (agreement.signingEnvelope) { agreement.signingEnvelope.status = 'invalidated'; agreement.signingEnvelope.invalidatedAt = invalidatedAt; }
-    for (const signer of signed) {
-      agreement.invalidatedSignatures.push({ participantId: signer.id, participantName: signer.name, signature: signer.signature!, invalidatedAt, invalidatedByParticipantId: participant.id, reason: 'review_reopened' });
-      signer.signature = null; signer.signedAt = null; signer.status = 'reviewed';
-    }
-    transition(agreement, 'in_review'); agreement.executedAt = null; agreement.signatureNotificationsSentAt = null; agreement.parties.forEach((party) => { party.status = party.role === 'counterparty' ? 'reviewing' : 'ready'; }); assignReview(agreement, 'counterparty', participant.name, 'Reopened signing revision to propose additional changes.');
+    const signed = reopenForReview(agreement, participant.id); assignReview(agreement, 'counterparty', participant.name, 'Reopened signing revision to propose additional changes.');
     await emitAgreementEvent(repository, 'agreement.signature_invalidated', agreement);
-    await notifyParticipants(repository, agreement, { type: 'signature.invalidated', actorName: participant.name, actorParticipantId: participant.id, recipientParticipantIds: signed.map((item) => item.id).filter((id) => id !== participant.id), title: `Signature voided: ${agreement.title}`, body: `${participant.name} reopened the agreement for review. ${signed.length} signature${signed.length === 1 ? '' : 's'} were voided because the document may change.` });
+    await notifyParticipants(repository, agreement, { type: 'signature.invalidated', actorName: participant.name, actorParticipantId: participant.id, recipientParticipantIds: [...signed.map((item) => item.id), ...creatorRecipients(agreement)], title: `Reopened for changes: ${agreement.title}`, body: `${participant.name} reopened the agreement for review.${voidedSignatures(signed.length)}` });
+    return context.json(await externalView(repository, session));
+  });
+
+  app.post('/public/session/decline', externalSessionMiddleware(), async (context) => {
+    const { reason } = CloseAgreementSchema.parse(await context.req.json()); const session = currentExternalSession(context); const agreement = await requiredAgreement(repository, session.tenantId, session.agreementId); const participant = agreement.participants.find((item) => item.id === session.participantId);
+    if (!participant || participant.role !== 'signatory' || !participant.permissions.includes('sign')) throw new Error('Only a signatory can decline this agreement.');
+    if (participant.status === 'signed') throw new Error('You have already signed. Ask the sender to cancel the agreement instead.');
+    const signed = closeAgreement(agreement, { status: 'declined', side: 'counterparty', actorId: participant.id, byName: participant.name, reason }); participant.status = 'declined';
+    await emitAgreementEvent(repository, 'agreement.declined', agreement);
+    await notifyParticipants(repository, agreement, { type: 'agreement.declined', actorName: participant.name, actorParticipantId: participant.id, recipientParticipantIds: involvedRecipients(agreement), title: `Declined: ${agreement.title}`, body: `${participant.name} declined to sign.${reason ? ` Reason: ${reason}` : ''}${voidedSignatures(signed.length)}` });
     return context.json(await externalView(repository, session));
   });
 
@@ -737,6 +738,7 @@ export function createApp(repository: Repository): Hono {
     if (!participant.onboardingCompletedAt || !participant.authorityConfirmed) throw new Error('Complete onboarding and confirm your authority before signing.');
     if (!['out_for_signature', 'partially_signed'].includes(agreement.status)) throw new Error('This agreement is not open for signature.');
     const confirmed = await confirmSigner(repository, { agreement, participant, accountId: session.accountId, proof: body.passkey }); if (confirmed.refusal) return context.json(confirmed.refusal, 403);
+    assertAgreementPrintable(agreement, body.signature?.typedName);
     await ensureSigningSnapshot(repository, agreement); participant.status = 'signed'; participant.signedAt = isoNow(); participant.signature = { ...await signingProvider().sign({ agreement, participant, ...(body.signature ? { signature: body.signature } : {}), authenticationMethod: confirmed.passkey ? 'passkey' : session.authenticationMethod ?? 'invitation', signedAt: participant.signedAt }), authenticationIssuer: session.authenticationIssuer ?? null, authenticationSubject: session.authenticationSubject ?? null, authenticationTime: confirmed.passkey ? isoNow() : session.authenticationTime ?? null }; agreement.updatedAt = isoNow();
     if (isExecutionComplete(agreement)) { transition(agreement, 'executed'); agreement.executedAt = isoNow(); agreement.parties.forEach((party) => { party.status = 'executed'; }); }
     else {
@@ -753,7 +755,7 @@ export function createApp(repository: Repository): Hono {
     const input = NominateSignatorySchema.parse(await context.req.json());
     const session = currentExternalSession(context);
     const agreement = await requiredAgreement(repository, session.tenantId, session.agreementId);
-    assertAgreementOpen(agreement);
+    assertAgreementOpen(agreement); assertPrintable(`${input.name}\n${input.title ?? ''}`);
     const nominator = agreement.participants.find((item) => item.id === session.participantId);
     if (!nominator?.permissions.includes('nominate_signatory') || !nominator.partyId) throw new Error('You cannot nominate a signatory for this party.');
     const person = await repository.findPersonByEmail(session.tenantId, input.email) ?? await repository.createPerson(session.tenantId, input.email, input.name);
@@ -959,6 +961,27 @@ export function createApp(repository: Repository): Hono {
     return context.json(agreement);
   });
 
+  app.post('/v1/agreements/:agreementId/void', async (context) => {
+    const { reason } = CloseAgreementSchema.parse(await context.req.json()); const user = currentUser(context); const agreement = await requiredAgreement(repository, user.tenantId, context.req.param('agreementId')); const wasDraft = agreement.status === 'draft';
+    const self = agreement.participants.find((item) => item.personId === user.id);
+    const signed = closeAgreement(agreement, { status: 'voided', side: 'sender', actorId: self?.id ?? user.id, byName: user.name, reason });
+    await emitAgreementEvent(repository, 'agreement.voided', agreement);
+    if (!wasDraft) await notifyParticipants(repository, agreement, { type: 'agreement.voided', actorName: user.name, actorParticipantId: self?.id, recipientParticipantIds: involvedRecipients(agreement), title: `Cancelled: ${agreement.title}`, body: `${user.name} cancelled this agreement. You don't need to do anything.${reason ? ` Reason: ${reason}` : ''}${voidedSignatures(signed.length)}` });
+    return context.json(agreement);
+  });
+
+  app.post('/v1/agreements/:agreementId/reopen', async (context) => {
+    ReopenReviewSchema.parse(await context.req.json()); const user = currentUser(context); const agreement = await requiredAgreement(repository, user.tenantId, context.req.param('agreementId')); const self = agreement.participants.find((item) => item.personId === user.id);
+    const signing = ['ready_for_signature', 'out_for_signature', 'partially_signed'].includes(agreement.status);
+    if (!signing && !(agreement.status === 'in_review' && agreement.reviewAssignedTo === 'counterparty')) throw new Error('Only an agreement you have sent, and that is not fully signed, can be taken back.');
+    // Their unsent work is private, so taking the review back would either expose it or throw it away.
+    if (!signing && [...agreement.suggestions, ...agreement.documentComments].some((item) => item.status === 'open' && item.reviewRound === agreement.reviewRound)) throw new Error('The other side has started its review. Ask them to send it back, or cancel the agreement.');
+    const signed = signing ? reopenForReview(agreement, self?.id ?? user.id) : []; assignReview(agreement, 'sender', user.name, 'Taken back to correct the agreement.');
+    await emitAgreementEvent(repository, signing ? 'agreement.signature_invalidated' : 'agreement.sent_for_review', agreement);
+    await notifyParticipants(repository, agreement, { type: 'signature.invalidated', actorName: user.name, actorParticipantId: self?.id, recipientParticipantIds: involvedRecipients(agreement), title: `Taken back for a correction: ${agreement.title}`, body: `${user.name} took this agreement back to correct it. We'll email you when it is ready for you again.${voidedSignatures(signed.length)}` });
+    return context.json(agreement);
+  });
+
   app.post('/v1/agreements/:agreementId/prepare-for-signature', async (context) => {
     const agreement = await requiredAgreement(repository, currentUser(context).tenantId, context.req.param('agreementId')); openSigningRevision(agreement); await prepareSigningDocument(repository, agreement); await repository.saveAgreement(agreement); await ensureSigningSnapshot(repository, agreement); return context.json(agreement);
   });
@@ -991,6 +1014,7 @@ export function createApp(repository: Repository): Hono {
     if (participant.personId !== user.id) throw new Error('You may only sign for the participant record linked to your account.');
     if (participant.status === 'signed') throw new Error('This participant has already signed.');
     const confirmed = await confirmSigner(repository, { agreement, participant, user, proof: input.passkey }); if (confirmed.refusal) return context.json(confirmed.refusal, 403);
+    assertAgreementPrintable(agreement, input.signature?.typedName);
     await ensureSigningSnapshot(repository, agreement);
     participant.status = 'signed';
     participant.signedAt = isoNow();
@@ -1047,6 +1071,7 @@ function conditionResultByPerson(agreements: Agreement[], personId: string, cond
 async function createAndSendInvitation(repository: Repository, agreement: Agreement, participantId: string, inviterName: string) {
   const participant = agreement.participants.find((item) => item.id === participantId);
   if (!participant) throw new Error('Participant not found.');
+  assertAgreementOpen(agreement);
   await assertEmailReady(repository);
   const first = participant.status === 'not_invited'; if (first) participant.status = 'invited';
   // Once it is out for signature, a new link changes nothing else about the agreement.
@@ -1096,7 +1121,7 @@ async function buildPersonalInbox(repository: Repository, accountId: string, ema
   }
   const items = await Promise.all(candidates.map(async ({ tenantId, agreement, participant, accessId }) => {
     const entity = await repository.getCustomerEntity(tenantId); const counterparty = agreement.parties.find((party) => party.role === 'counterparty'); const participantIsCounterparty = participant.partyId === counterparty?.id;
-    const action: RecipientInboxItem['action'] = agreement.status === 'executed' || participant.status === 'declined' ? 'complete'
+    const action: RecipientInboxItem['action'] = isAgreementClosed(agreement) ? 'complete'
       : ['out_for_signature', 'partially_signed'].includes(agreement.status) && participant.role === 'signatory' && participant.status !== 'signed' ? 'sign'
       : agreement.status === 'in_review' && agreement.reviewAssignedTo === 'counterparty' && participantIsCounterparty ? 'review'
       : 'waiting';

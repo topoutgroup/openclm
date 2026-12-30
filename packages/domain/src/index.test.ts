@@ -17,6 +17,9 @@ describe('agreement lifecycle', () => {
   it('allows only explicit transitions', () => {
     expect(canTransition('draft', 'in_review')).toBe(true);
     expect(canTransition('executed', 'in_review')).toBe(false);
+    expect(canTransition('executed', 'voided')).toBe(false);
+    expect(canTransition('out_for_signature', 'in_review')).toBe(true);
+    expect(canTransition('voided', 'in_review')).toBe(false);
   });
 
   it('requires every required signatory', () => {

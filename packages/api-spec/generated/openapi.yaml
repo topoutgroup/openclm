@@ -536,6 +536,26 @@ paths:
                 anyOf:
                   - $ref: '#/components/schemas/ExternalView'
                   - $ref: '#/components/schemas/ErrorResponse'
+  /public/session/decline:
+    post:
+      operationId: ExternalParticipantOperations_decline
+      description: Turns the agreement down for this side. This cannot be undone.
+      parameters: []
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/ExternalView'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CloseAgreement'
   /public/session/finalize:
     post:
       operationId: ExternalParticipantOperations_finalizeSession
@@ -1482,6 +1502,38 @@ paths:
             - templates:read
             - templates:write
             - webhooks:manage
+  /v1/agreements/{agreementId}/reopen:
+    post:
+      operationId: AgreementOperations_reopenAgreement
+      description: Takes a sent agreement back to correct it. Signatures already given stop counting.
+      parameters:
+        - name: agreementId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/Agreement'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReopenReview'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
   /v1/agreements/{agreementId}/review:
     post:
       operationId: AgreementOperations_startReview
@@ -1811,6 +1863,38 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/ResolveSuggestion'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+  /v1/agreements/{agreementId}/void:
+    post:
+      operationId: AgreementOperations_voidAgreement
+      description: Cancels an agreement that is not fully signed. Signatures already given stop counting. This cannot be undone.
+      parameters:
+        - name: agreementId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/Agreement'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CloseAgreement'
       security:
         - ContractsOAuth2:
             - agreements:read
@@ -3591,6 +3675,7 @@ components:
         - signatureNotificationsSentAt
         - invalidatedSignatures
         - signingEnvelope
+        - closure
         - verificationCode
       properties:
         id:
@@ -3706,6 +3791,10 @@ components:
           anyOf:
             - $ref: '#/components/schemas/SigningEnvelope'
             - type: 'null'
+        closure:
+          anyOf:
+            - $ref: '#/components/schemas/AgreementClosure'
+            - type: 'null'
         verificationCode:
           anyOf:
             - type: string
@@ -3795,6 +3884,28 @@ components:
         createdAt:
           type: string
           format: date-time
+    AgreementClosure:
+      type: object
+      required:
+        - side
+        - byName
+        - reason
+        - at
+      properties:
+        side:
+          type: string
+          enum:
+            - sender
+            - counterparty
+        byName:
+          type: string
+        reason:
+          anyOf:
+            - type: string
+            - type: 'null'
+        at:
+          type: string
+          format: date-time
     AgreementCondition:
       type: object
       required:
@@ -3863,6 +3974,11 @@ components:
         - declined
         - voided
         - expired
+    CloseAgreement:
+      type: object
+      properties:
+        reason:
+          type: string
     CompanyPosition:
       type: object
       required:
@@ -5434,6 +5550,8 @@ components:
           type: string
           enum:
             - review_reopened
+            - agreement_voided
+            - agreement_declined
     Invitation:
       type: object
       required:
