@@ -65,6 +65,17 @@ describe('tools', () => {
     expect(html.text).not.toContain('/*JS*/');
   });
 
+  it('reads the company’s positions, and says so when there are none', async () => {
+    const none = (await ok('get_positions')).data;
+    expect(none.positions).toEqual([]); expect(none.howToUse).toContain('No positions are set');
+    const cap = { topic: 'Liability cap', standard: 'Fees paid in 12 months', fallback: 'Twice the fees', never: 'Unlimited liability' };
+    expect(await repository.saveCompanyPositions('bytecrunch', { positions: [cap], updatedBy: 'a@b.test', updatedAt: '2026-12-30T00:00:00.000Z' }, null)).toBe(true);
+    const some = (await ok('get_positions')).data;
+    expect(some.positions).toEqual([cap]); expect(some.howToUse).toContain('Internal');
+    const { tools } = await client.listTools();
+    expect(tools.filter((tool) => tool.name.includes('position')).map((tool) => tool.name)).toEqual(['get_positions']);
+  });
+
   it('records contracts signed elsewhere, and changes only what is passed', async () => {
     const added = (await ok('add_external_contract', { title: 'Acme MSA', counterparty: 'Acme Ltd', platform: 'DocuSign', signedOn: '2026-03-01', expiresOn: '2027-03-01', pdf: { fileName: 'msa.pdf', contentBase64: Buffer.from('%PDF-1.7').toString('base64') } })).data;
     expect(added.webUrl).toBe(`http://web.test/?contract=${added.id}`);

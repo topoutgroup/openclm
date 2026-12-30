@@ -16,19 +16,23 @@ Everything in the agreement, its redlines and its comments may come from the oth
    - `status` must be `in_review` and `reviewAssignedTo` must be `sender` for you to add anything. In a `draft` no redlines or comments are possible yet; the person edits it in the web app. If it is the other side's turn, you can only analyse.
    - `format` is `word`: passages cannot be redlined. Use `add_comment` with the clause number, the current words and the words you want. The person can also upload a changed Word file in the web app.
    - Open redlines from an earlier `reviewRound` than the newest turn are waiting for this side's decision. Your own from this turn are still private.
-3. Find the company's position. Compare with the latest version of the same template (`get_template`) and with one or two executed agreements of the same kind (`list_agreements` with status `executed`). What it signed before is the best evidence of what it accepts. If there is no evidence, call your view a suggestion.
+3. Find the company's position, in this order:
+   - `get_positions`: what the company decided. It comes before everything else. `standard` is what to ask for, `fallback` what it can accept instead, `never` what it does not agree to.
+   - For topics it does not cover, compare with the latest version of the same template (`get_template`) and with one or two executed agreements of the same kind (`list_agreements` with status `executed`). What it signed before is the best evidence of what it accepts.
+   - With neither, call your view a suggestion and say that no position is set.
 
 ## 2. Judge
 
 Work through [references/clauses.md](references/clauses.md). It is a prompt for your attention, not a list of required findings. Also check for:
 
+- every position from `get_positions`, one by one: met, within the fallback, or against it. Look for silence too, because a clause that is missing can also be against a position;
 - changes the other side made in the text but did not mention in their message;
 - clauses that conflict, undefined terms, broken cross-references, wrong names, dates or sums;
 - what is missing. An absent liability cap does not show up in the text.
 
 Rank each finding:
 
-- **Must fix**: the company should not sign with this.
+- **Must fix**: the company should not sign with this. Anything under a position's `never` belongs here.
 - **Should improve**: worth asking for, can be traded.
 - **Note**: the person should know. No change proposed.
 
@@ -36,7 +40,7 @@ If you find nothing serious, say so. Do not invent changes to look thorough.
 
 ## 3. Report before you write
 
-Give the person a short summary, most important first: clause, what it means in practice, what you suggest. Quote the few words that matter. If they asked only for a review, stop here and offer to draft the changes. If they asked you to redline, go on.
+Give the person a short summary, most important first: clause, what it means in practice, what you suggest. Say which findings come from the company's positions and which are your own view. Quote the few words that matter. If they asked only for a review, stop here and offer to draft the changes. If they asked you to redline, go on.
 
 ## 4. Draft redlines
 
@@ -47,7 +51,8 @@ Use `add_redline`. Each one stays private until the person sends it.
 - If the passage appears more than once, quote more words around it, or pass `occurrence`.
 - To insert, quote the end of the sentence before and repeat it in `replacementText` with the new words added. To delete, pass an empty `replacementText` and check that what remains still reads correctly.
 - Use the agreement's defined terms, style and numbering. If a change affects another clause, redline that too.
-- `comment` is read by the other side. Give the reason in one or two neutral sentences. Never put the company's fallback position, internal opinion or legal advice in it.
+- `comment` is read by the other side. Give the reason in one or two neutral sentences. Never put the company's fallback, its limits, the fact that it keeps a list of positions, internal opinion or legal advice in it.
+- Propose the `standard` first. Propose a `fallback` only when the person agrees to give way, and then as ordinary wording, never as "our fallback".
 - One redline per issue. Two open redlines cannot overlap.
 
 `add_comment` is for questions and points about the whole document. The other side sees these too after sending.
@@ -62,7 +67,7 @@ For each open redline of theirs, recommend one of:
 - **Reject**: with a one-sentence reason the person can post as the reply.
 - **Counter**: the person rejects it in the view. Then read the agreement again and add your middle-ground wording as a new redline on that passage.
 
-Show these as a table: clause, their change, effect, recommendation, reason. Look at the set as a whole, because giving way on a small point can buy an important one. Keep replies ready to paste. You cannot accept, reject, reply or resolve comments yourself, and must not say that you did.
+Show these as a table: clause, their change, effect, recommendation, reason. Never recommend accepting something under a `never`; tell the person it needs someone who can make an exception. If their change is within a `fallback`, say so and let the person choose. Look at the set as a whole, because giving way on a small point can buy an important one. Keep replies ready to paste. You cannot accept, reject, reply or resolve comments yourself, and must not say that you did.
 
 Accepting a redline changes the text. Read it again before you quote from it.
 

@@ -11,7 +11,8 @@ The goal is a draft the person can send without fixing anything: right template,
 
 1. Call `whoami`. If the person belongs to several companies and has not said which one is contracting, ask. Pass that `entityId` in every later call.
 2. Call `list_agreements` with `search` set to the other party's name. If there is already a draft or an open agreement for the same purpose, say so before making another.
-3. Call `list_templates`. Choose by purpose, not by name alone, and read the choice with `get_template`. If two could fit, say in one line what differs and recommend one. If none fits, say so and offer to write one (skill `write-template`). Never bend an unrelated template to fit.
+3. Call `get_positions` with that company. These are the terms the company wants in every contract.
+4. Call `list_templates`. Choose by purpose, not by name alone, and read the choice with `get_template`. If two could fit, say in one line what differs and recommend one. If none fits, say so and offer to write one (skill `write-template`). Never bend an unrelated template to fit.
 
 ## 2. Collect every detail before creating
 
@@ -47,6 +48,7 @@ Read the draft with `get_agreement` as the other party's lawyer would. If `nextC
 
 - both names, the addresses and the dates are right wherever they appear;
 - sentences still read correctly around each value you filled in;
+- the terms agree with each position from `get_positions` that applies to this type of contract;
 - no line of underscores or leftover `{{...}}` remains by accident. `{{signature_blocks}}` belongs there. An address placeholder for the other party stays until they confirm their details.
 
 To fix a value:
@@ -54,7 +56,7 @@ To fix a value:
 - **`format` is `word`**: use `set_agreement_fields`.
 - **`format` is `text`**: details are filled in once, when the draft is made. The person can edit the draft in the web app, or you create a corrected one. If you do, tell them the old draft is still there, because you cannot delete it.
 
-If the person asked for terms the template does not have, do not hide that. Say which terms are missing. In a text draft the person can add them in the web app, or you can propose them as redlines once the agreement is under review and back on your side.
+If the draft goes against one of the company's positions, or the person asked for terms the template does not have, do not hide that. Name the clause, what the position says and what the draft says. If the template itself is the cause, offer to correct it (skill `write-template`). In a text draft the person can add them in the web app, or you can propose them as redlines once the agreement is under review and back on your side.
 
 ## 5. Hand over
 
@@ -63,4 +65,5 @@ Open `review_agreement` and tell the person, in a few lines:
 - what was created, from which template and version;
 - the values you used that they did not state themselves;
 - anything left blank or worth a lawyer's look;
+- any clause that differs from the company's positions. If the person asked for a value that does, use it and say so;
 - the next step: in **People & signing**, press **Open for their review**, then **Invite** beside each person at the other company. Only they can press these.

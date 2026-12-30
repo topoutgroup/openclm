@@ -3,6 +3,8 @@ import { Pool } from 'pg';
 import {
   AgreementSchema,
   ExternalContractSchema,
+  CompanyPositionsSchema,
+  type CompanyPositions,
   type ExternalContract,
   type KeyDates,
   InvitationSchema,
@@ -87,6 +89,7 @@ export interface DeliveryQueueStats {
   notification: { pending: number; failed: number; deadLetter: number; oldestQueuedAt: string | null };
   webhook: { pending: number; failed: number; deadLetter: number; oldestQueuedAt: string | null };
 }
+const noPositions: CompanyPositions = { positions: [], updatedBy: null, updatedAt: null };
 type CreateCustomerEntityInput = Omit<CustomerEntity, 'id' | 'createdAt' | 'branding' | 'requireStrongSigning'> & {
   id?: string;
   branding?: CustomerEntity['branding'];
@@ -105,6 +108,9 @@ export interface Repository {
   createTemplate(tenantId: string, input: NewTemplate): Promise<Template>;
   saveDocument(tenantId: string, document: StoredDocument): Promise<void>;
   getDocument(tenantId: string, sha256: string): Promise<StoredDocument | undefined>;
+  getCompanyPositions(entityId: string): Promise<CompanyPositions>;
+  /** Saves only if the stored list is still the one last read; returns false if someone else changed it. */
+  saveCompanyPositions(entityId: string, positions: CompanyPositions, lastRead: string | null): Promise<boolean>;
   listExternalContracts(tenantId: string): Promise<ExternalContract[]>;
   getExternalContract(tenantId: string, id: string): Promise<ExternalContract | undefined>;
   /** Stores the record and its file together. Leave `file` out to keep the stored one; null removes it. */
@@ -229,6 +235,7 @@ export class MemoryRepository implements Repository {
   readonly kind: 'memory' | 'postgres' = 'memory';
   protected templates: Template[] = [];
   protected documents = new Map<string, StoredDocument>();
+  protected companyPositions = new Map<string, CompanyPositions>();
   protected externalContracts = new Map<string, ExternalContract>();
   protected externalContractFiles = new Map<string, StoredDocument>();
   protected agreements: Agreement[] = [];
@@ -292,6 +299,14 @@ export class MemoryRepository implements Repository {
 
   async saveDocument(tenantId: string, document: StoredDocument): Promise<void> { this.documents.set(`${tenantId}:${document.sha256}`, structuredClone(document)); }
   async getDocument(tenantId: string, sha256: string): Promise<StoredDocument | undefined> { return structuredClone(this.documents.get(`${tenantId}:${sha256}`)); }
+
+  async getCompanyPositions(entityId: string): Promise<CompanyPositions> {
+    return structuredClone(this.companyPositions.get(entityId) ?? noPositions);
+  }
+  async saveCompanyPositions(entityId: string, positions: CompanyPositions, lastRead: string | null): Promise<boolean> {
+    if ((this.companyPositions.get(entityId)?.updatedAt ?? null) !== lastRead) return false;
+    this.companyPositions.set(entityId, CompanyPositionsSchema.parse(positions)); return true;
+  }
 
   async listExternalContracts(tenantId: string): Promise<ExternalContract[]> {
     return [...this.externalContracts.values()].filter((item) => item.tenantId === tenantId).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).map((item) => structuredClone(item));
@@ -615,6 +630,9 @@ export class PostgresRepository extends MemoryRepository {
         tenant_id text NOT NULL, sha256 text NOT NULL, payload jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now(),
         PRIMARY KEY (tenant_id, sha256)
       );
+      CREATE TABLE IF NOT EXISTS company_positions (
+        entity_id text PRIMARY KEY, payload jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT now()
+      );
       CREATE TABLE IF NOT EXISTS external_contracts (
         id text PRIMARY KEY, tenant_id text NOT NULL, payload jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT now()
       );
@@ -751,6 +769,19 @@ export class PostgresRepository extends MemoryRepository {
   override async getDocument(tenantId: string, sha256: string): Promise<StoredDocument | undefined> {
     const result = await this.pool.query('SELECT payload FROM documents WHERE tenant_id = $1 AND sha256 = $2', [tenantId, sha256]);
     return result.rows[0]?.payload as StoredDocument | undefined;
+  }
+
+  override async getCompanyPositions(entityId: string): Promise<CompanyPositions> {
+    const result = await this.pool.query('SELECT payload FROM company_positions WHERE entity_id = $1', [entityId]);
+    return result.rows[0] ? CompanyPositionsSchema.parse(result.rows[0].payload) : structuredClone(noPositions);
+  }
+
+  override async saveCompanyPositions(entityId: string, positions: CompanyPositions, lastRead: string | null): Promise<boolean> {
+    const payload = JSON.stringify(CompanyPositionsSchema.parse(positions));
+    const result = lastRead === null
+      ? await this.pool.query('INSERT INTO company_positions (entity_id, payload) VALUES ($1, $2) ON CONFLICT (entity_id) DO NOTHING', [entityId, payload])
+      : await this.pool.query("UPDATE company_positions SET payload = $2, updated_at = now() WHERE entity_id = $1 AND payload->>'updatedAt' = $3", [entityId, payload, lastRead]);
+    return result.rowCount === 1;
   }
 
   override async listExternalContracts(tenantId: string): Promise<ExternalContract[]> {

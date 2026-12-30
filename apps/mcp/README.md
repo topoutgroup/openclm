@@ -36,6 +36,12 @@ The server hands every connected assistant step-by-step guidance for contract wo
 
 They are Markdown files in `skills/staff` and `skills/client`, read when the server starts. The two sides never see each other's. To change one, edit its `SKILL.md`; the folder name has to match `name` at the top. The server does not start with an invalid skill, and a test fails if a skill names a tool its server does not have.
 
+### The company's positions
+
+An administrator writes down the company's standard positions in the web app under **Settings, Positions**: for each topic what to ask for, what it can accept instead, and what it never agrees to. `get_positions` returns them, and the skills check every draft, template, review and final text against them. Only the staff server has this tool. The model can read positions but not change them.
+
+The other party's tools and pages never return positions. What a model writes in a redline or comment is still up to the model, so the skills tell it to keep fallbacks and limits out, and nothing is sent until a person presses the button.
+
 ## Assistants
 
 An assistant that connects to remote MCP servers gets the tools. The views and their buttons also need MCP Apps support, which ChatGPT, Claude, Microsoft 365 Copilot, VS Code, Cursor and Goose list. Elsewhere the person reads and drafts through the model and finishes in the web app (`webUrl`).

@@ -23,6 +23,7 @@ Call `get_agreement` and read the whole text (follow `nextContentOffset`). Signi
 Then check what the app does not check:
 
 - blanks: lines of underscores in the text, or `missingFields`;
+- the final text against `get_positions`. Report every clause under a `never`, and every one weaker than the `fallback`. The person decides whether to sign anyway;
 - names, dates, sums and exhibits match what was agreed;
 - the signatories are the right people, with authority for a contract like this;
 - the text is the version the person thinks it is. After a negotiation, compare it with the template and list every difference in plain words.

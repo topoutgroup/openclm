@@ -270,6 +270,19 @@ model KeyDates { expiresOn: plainDate | null; renewsOn: plainDate | null; }
 model UpdateKeyDates { expiresOn?: plainDate | null; renewsOn?: plainDate | null; }
 
 model UploadContractPdf { fileName: string; contentBase64: string; }
+/** What the company wants on one contract topic. */
+model CompanyPosition {
+  @maxLength(100) topic: string;
+  /** What the company asks for. */
+  @maxLength(2000) standard: string;
+  /** What it can accept instead. */
+  @maxLength(2000) fallback?: string | null;
+  /** What it does not agree to. */
+  @maxLength(2000) `never`?: string | null;
+}
+model CompanyPositions { positions: CompanyPosition[]; updatedBy: string | null; updatedAt: utcDateTime | null; }
+/** Replaces the whole list. Send the `updatedAt` you last read; if someone changed the list since then, the answer is 409. */
+model UpdateCompanyPositions { @maxItems(60) positions: CompanyPosition[]; updatedAt: utcDateTime | null; }
 model ExternalContractFile { fileName: string; sha256: string; sizeBytes: int32; }
 model ExternalContractInput {
   title: string;
@@ -626,6 +639,14 @@ interface EntityBrandingOperations { @put update(...EntityContext, @body body: E
 @route("/v1/entity/signing")
 @useAuth(ContractsOAuth2)
 interface EntitySigningOperations { @put update(...EntityContext, @body body: UpdateSigningRule): CustomerEntity | ErrorResponse; }
+
+@doc("The company's negotiating positions. Every member can read them, administrators change them, and the other party never sees them.")
+@route("/v1/entity/positions")
+@useAuth(ContractsOAuth2)
+interface EntityPositionOperations {
+  @get get(...EntityContext): CompanyPositions | ErrorResponse;
+  @put update(...EntityContext, @body body: UpdateCompanyPositions): CompanyPositions | ErrorResponse;
+}
 
 @doc("The signed-in person's own passkeys for signing. Browser sessions only; API tokens are refused.")
 @route("/v1/passkeys")

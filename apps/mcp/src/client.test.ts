@@ -1,4 +1,5 @@
 import { auth, Client, StreamableHTTPClientTransport, type OAuthClientProvider } from '@modelcontextprotocol/client';
+import { clientSkills } from './skills.js';
 import { SkillsClient } from '@modelcontextprotocol/client/ext/skills';
 import type { Server } from 'node:http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -158,6 +159,8 @@ describe('counterparty tools', () => {
     await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/client/mcp`), { requestInit: { headers: { authorization: `Bearer ${state.tokens.access_token}` } } }));
     const { skills } = await new SkillsClient(client).list();
     expect(skills.map((item) => item.frontmatter.name)).toEqual(['review-received-agreement', 'sign-received-agreement']);
+    expect((await client.listTools()).tools.map((tool) => tool.name)).not.toContain('get_positions');
+    for (const skill of clientSkills.skills) for (const [, text] of skill.files) expect(text).not.toContain('get_positions');
     const agreement = (await client.callTool({ name: 'my_agreements', arguments: {} })) as any;
     const detail = (await client.callTool({ name: 'get_agreement', arguments: { agreementId: JSON.parse(agreement.content[0].text)[0].id } })) as any;
     const shown = JSON.parse(detail.content[0].text);

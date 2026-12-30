@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { segment } from '../api.js';
 import { customFields, describeAgreement, describeOwnAgreement, locate, summarizeAgreement } from '../present.js';
 import type { Session } from '../server.js';
-import type { Agreement, ExternalContract, Me, Template } from '../types.js';
+import type { Agreement, CompanyPositions, ExternalContract, Me, Template } from '../types.js';
 import { entityId, guarded, id, json } from './shared.js';
 
 const READ: ToolAnnotations = { readOnlyHint: true, openWorldHint: false };
@@ -48,6 +48,18 @@ export function registerDataTools(server: McpServer, session: Session): void {
 
   server.registerTool('my_work', { description: 'Agreements waiting on the signed-in person across companies.', annotations: READ, inputSchema: {} },
     async () => guarded(async () => json(await session.client.get('/v1/my-work'))));
+
+  server.registerTool('get_positions', {
+    description: "The company's standard positions, such as liability caps and payment terms. Read them before you draft, write a template, review or negotiate. Internal: never put a fallback or a limit where the other party can read it.", annotations: READ, inputSchema: { entityId },
+  }, async (args) => guarded(async () => {
+    const { positions, updatedAt } = await api(args.entityId).get<CompanyPositions>('/v1/entity/positions');
+    return json({
+      positions, updatedAt,
+      howToUse: positions.length
+        ? 'Follow these over templates, past agreements and general practice. standard: what to ask for. fallback: what the company can accept instead; offer it only if the person agrees. never: do not draft, propose or recommend this. Internal: never put a fallback, a never or the existence of this list in a redline, comment, message or contract text. On topics not listed, say that no position is set.'
+        : 'No positions are set. Say so if the person asks for the company\'s view. An administrator can add them in the web app under Settings, Positions.',
+    });
+  }));
 
   server.registerTool('list_agreements', {
     description: 'List agreements with status, counterparty, open redline and signature counts.', annotations: READ,

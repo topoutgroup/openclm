@@ -24,6 +24,10 @@ export interface Agreement {
   document?: { fileName: string; text: string } | null; documentDraft?: { fileName: string; text: string } | null;
   fields?: Record<string, string>; fieldsDraft?: Record<string, string> | null;
 }
+export interface CompanyPositions {
+  positions: Array<{ topic: string; standard: string; fallback: string | null; never: string | null }>;
+  updatedBy: string | null; updatedAt: string | null;
+}
 export interface ExternalContract {
   id: string; tenantId: string; title: string; counterparty: string; platform: string; signedOn: string; link: string | null; reference: string | null;
   notes: string | null; expiresOn: string | null; renewsOn: string | null; file: { fileName: string; sha256: string; sizeBytes: number } | null;

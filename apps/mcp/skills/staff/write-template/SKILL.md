@@ -10,8 +10,9 @@ A template is used many times by people who may not read it closely. It has to b
 ## Before writing
 
 1. Call `list_templates`, and read related ones with `get_template`. Match the company's existing structure, defined terms, numbering and tone.
-2. If the person wants a change, work from the latest version of that template. Change what was asked and keep every other word. A rewrite nobody asked for has to be reviewed from scratch.
-3. Ask, in one message, for what decides the content: purpose, which side the company is on, governing law, one-off or ongoing, and any terms that must or must not appear.
+2. Call `get_positions`. Write each `standard` that fits this type of contract into the clauses. If several companies are possible, ask which one first. The other party reads templates, so a `fallback`, a `never` or a note about them must not appear in the text.
+3. If the person wants a change, work from the latest version of that template. Change what was asked and keep every other word. A rewrite nobody asked for has to be reviewed from scratch.
+4. Ask, in one message, for what decides the content: purpose, which side the company is on, governing law, one-off or ongoing, and any terms that must or must not appear. Do not ask what the positions already answer.
 
 `create_template` saves **text** templates only. If the source is a Word file with formatting the person wants to keep, or the existing template has a Word file, they import the new version under Templates in the web app instead. Saving text under that key would replace a formatted template with plain text for every new agreement. Do not do that unless they ask for it.
 
@@ -37,11 +38,11 @@ A template is used many times by people who may not read it closely. It has to b
 - State periods and amounts exactly. Avoid "promptly" or "reasonable" where a number is possible.
 - Check every cross-reference after any change to the numbering.
 - Cover what this type of contract needs. Usually: parties, purpose, each side's duties, payment, term and termination, confidentiality, intellectual property, data protection, liability, insurance or indemnity where relevant, what survives the end, notices, assignment, governing law and disputes, entire agreement, amendments, signatures.
-- If the person gave no position on something important, such as a liability cap, do not pick one silently. Make it a placeholder or ask.
+- If neither the person nor `get_positions` gives a position on something important, such as a liability cap, do not pick one silently. Make it a placeholder or ask.
 
 ## Save
 
 1. Show the person the text, or for a change only the altered clauses as before and after, and get their yes.
 2. Call `create_template`. A new `key` makes a new template. An existing `key` publishes the next version for all new agreements; agreements already made keep the version they started with.
 3. Read it back with `get_template` and check the placeholders and the numbering.
-4. Tell the person the name and version, the details it will ask for each time, and which clauses a lawyer should check before first use. You are drafting, not certifying that it is enforceable.
+4. Tell the person the name and version, the details it will ask for each time, and which clauses follow the company's positions, and which a lawyer should check before first use. You are drafting, not certifying that it is enforceable.

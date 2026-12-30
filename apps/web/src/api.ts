@@ -38,6 +38,8 @@ import {
   type UpdateEmailSettings,
   ExternalContractSchema,
   type CreateExternalContract,
+  CompanyPositionsSchema,
+  type UpdateCompanyPositions,
   type UpdateExternalContract,
   type KeyDates,
   type CreateWebhook,
@@ -237,6 +239,8 @@ export const api = {
       method: "POST",
       body: JSON.stringify(input),
     }),
+  companyPositions: () => request("/v1/entity/positions", CompanyPositionsSchema),
+  saveCompanyPositions: (input: UpdateCompanyPositions) => request("/v1/entity/positions", CompanyPositionsSchema, { method: "PUT", body: JSON.stringify(input) }),
   updateEntityProfile: (profile: { legalName: string; businessAddress: string | null; registrationNumber: string | null; jurisdiction: string | null }) =>
     request("/v1/entity/profile", CustomerEntitySchema, { method: "PUT", body: JSON.stringify(profile) }),
   updateEmailSettings: (settings: UpdateEmailSettings) => request("/v1/installation/email", InstallationViewSchema, { method: "PUT", body: JSON.stringify(settings) }),

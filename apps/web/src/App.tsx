@@ -80,6 +80,7 @@ import { ProductLogo, useBrandColors, useInstallation } from "./installation";
 import { SetupWizard } from "./SetupWizard";
 import { InstallationSettings } from "./InstallationSettings";
 import { CompanyDetails } from "./CompanyDetails";
+import { PositionSettings } from './PositionSettings';
 import { WebhookManager } from "./WebhookManager";
 import { ExternalContractDetail, ExternalContractDialog, SignedElsewhereBadge } from "./ExternalContracts";
 import { KeyDateCell, KeyDatesPanel, UpcomingDates } from "./KeyDates";
@@ -3888,7 +3889,7 @@ function SetupStep({ number, complete, title, children }: { number: string; comp
   return <article className={complete ? 'complete' : ''}><div className="setup-step-number">{complete ? <Check /> : number}</div><div><h3>{title}</h3>{children}</div></article>;
 }
 
-const settingsTabs = [['company', 'Company'], ['brand', 'Brand'], ['signing', 'Signing'], ['integrations', 'Integrations'], ['developers', 'Developers']] as const;
+const settingsTabs = [['company', 'Company'], ['brand', 'Brand'], ['positions', 'Positions'], ['signing', 'Signing'], ['integrations', 'Integrations'], ['developers', 'Developers']] as const;
 type SettingsTab = typeof settingsTabs[number][0];
 
 function CompanySettings({ entity, canManage, onSaved, onError }: { entity: CustomerEntity; canManage: boolean; onSaved: (entity: CustomerEntity) => void; onError: (message: string | undefined) => void }) {
@@ -3897,7 +3898,7 @@ function CompanySettings({ entity, canManage, onSaved, onError }: { entity: Cust
   const [integrationRevision, setIntegrationRevision] = useState(0);
   const [tab, setTab] = useState<SettingsTab>(() => new URLSearchParams(window.location.search).get('settings') === 'signing' ? 'signing' : 'company');
   const [target, setTarget] = useState<string>();
-  const tabs = settingsTabs.filter(([key]) => canManage || key === 'company' || key === 'brand' || key === 'signing');
+  const tabs = settingsTabs.filter(([key]) => canManage || key === 'company' || key === 'brand' || key === 'positions' || key === 'signing');
   // The link that opened this tab has done its job; a reload should not keep coming back here.
   useEffect(() => { if (new URLSearchParams(window.location.search).has('settings')) window.history.replaceState({}, '', window.location.pathname); }, []);
   const navigate = (id: string) => { setTab(id === 'api-clients' ? 'developers' : 'integrations'); setTarget(id); };
@@ -3954,6 +3955,7 @@ function CompanySettings({ entity, canManage, onSaved, onError }: { entity: Cust
         </div>
       </form>
       </div>
+      <div {...panel('positions')}><PositionSettings canManage={canManage} onError={onError} /></div>
       <div {...panel('signing')}><SigningSettings entity={entity} canManage={canManage} onSaved={onSaved} onError={onError} /></div>
       {canManage && <div {...panel('integrations')}>
       <IntegrationSetupGuide entity={entity} refreshKey={integrationRevision} onNavigate={navigate} />
