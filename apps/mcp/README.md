@@ -85,7 +85,8 @@ With Docker Compose the `keycloak-mcp` service runs it for you. It:
 
 - adds a default client scope `openclm-api`, so self-registered clients get the API's audience and `tenant_id` claim (`TENANT_ID`, default `bytecrunch`);
 - lets assistants on known hosts and local apps register (DCR). The registering address is no longer checked, only where the client sends people back to. Keycloak still asks each person for consent;
-- accepts metadata documents (CIMD) from the same hosts.
+- accepts metadata documents (CIMD) from the same hosts. Claude's document lists the JWT bearer grant, which Keycloak allows only for clients with a secret, so that grant is dropped instead of refusing Claude with "invalid request" (needs Keycloak 26.8 or later);
+- requires PKCE (S256) from every client in the realm that has no secret.
 
 Change the hosts with `MCP_CLIENT_HOSTS`. Back up an existing Keycloak database before upgrading it: Keycloak migrates the schema on start and cannot go back.
 
@@ -102,9 +103,9 @@ Counterparties have no account in Keycloak, so this server is their authorizatio
 ## Not yet verified
 
 - Running inside any real assistant. Views were tested in a local MCP Apps host; sign-in with the MCP SDK's OAuth client.
-- Fetching a real assistant's metadata document (CIMD) over the network.
+- Fetching a real assistant's metadata document (CIMD) over the network, for counterparty sign-in.
 - Upgrading an existing Keycloak database from 26.3. Sign-in, CIMD and DCR were tested on a fresh 26.8.4.
-- Fetching a real assistant's metadata document through Keycloak.
+- Fetching metadata documents other than Claude's through Keycloak. Claude's was tested on 26.8.4, up to a staff token.
 - The Docker image build.
 
 Word document import and signing are not covered.
