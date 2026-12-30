@@ -58,7 +58,8 @@ export const SignatureRecordSchema = z.object({
   signingEnvelopeId: z.string().min(1).nullable().default(null),
   provider: z.enum(['development_witness', 'platform_electronic_signature', 'external_provider']).default('development_witness'),
   providerSignatureId: z.string().min(1).nullable().default(null),
-  authenticationMethod: z.enum(['development', 'oidc', 'invitation', 'email_code', 'passkey', 'integration_handoff', 'federated_oidc']).default('development'),
+  // 'oidc_mfa' is a sign-in the identity provider reported as two-factor or passkey.
+  authenticationMethod: z.enum(['development', 'oidc', 'oidc_mfa', 'invitation', 'email_code', 'passkey', 'integration_handoff', 'federated_oidc']).default('development'),
   authenticationIssuer: z.string().min(1).max(500).nullable().default(null),
   authenticationSubject: z.string().min(1).max(255).nullable().default(null),
   authenticationTime: z.string().datetime().nullable().default(null),
@@ -180,6 +181,8 @@ export const CustomerEntitySchema = z.object({
   registrationNumber: z.string().max(100).nullable().default(null),
   jurisdiction: z.string().max(100).nullable().default(null),
   branding: EntityBrandingSchema.default({ displayName: null, primaryColor: '#ed650f', secondaryColor: '#05a9ef', logoDataUrl: null, markDataUrl: null }),
+  // The company's own members must confirm with a passkey, or have signed in with two factors, to sign.
+  requireStrongSigning: z.boolean().default(false),
   createdAt: z.string().datetime(),
 });
 export type CustomerEntity = z.infer<typeof CustomerEntitySchema>;
@@ -231,6 +234,14 @@ export type UpdateEmailSettings = z.infer<typeof UpdateEmailSettingsSchema>;
 export const StoredEmailSettingsSchema = z.object({ ...emailFields, passwordCiphertext: z.string().nullable() });
 export type StoredEmailSettings = z.infer<typeof StoredEmailSettingsSchema>;
 export const EmailSettingsViewSchema = z.object({ ...emailFields, passwordSet: z.boolean() });
+/** Written into each sealed PDF, and the retention recorded on each new file. */
+export const SigningSettingsSchema = z.strictObject({
+  sealName: z.string().trim().min(1).max(120),
+  sealLocation: z.string().trim().max(120),
+  sealContact: z.string().trim().max(320),
+  retentionDays: z.number().int().min(1).max(36_500),
+});
+export type SigningSettings = z.infer<typeof SigningSettingsSchema>;
 export const PublicInstallationSchema = InstallationSettingsSchema.extend({
   /** What the server is running as, so the app can mark anything that is not the live one. */
   environment: z.enum(['development', 'test', 'staging', 'production']),
@@ -245,12 +256,13 @@ export const InstallationRecordSchema = z.object({
   settings: InstallationSettingsSchema.prefault({}),
   owners: z.array(InstallationOwnerSchema).default([]),
   email: StoredEmailSettingsSchema.nullable().default(null),
+  signing: SigningSettingsSchema.nullable().default(null),
   setupCompletedAt: z.string().datetime().nullable().default(null),
 });
 export type InstallationRecord = z.infer<typeof InstallationRecordSchema>;
 export const InstallationAuditEventSchema = z.object({
   id: z.string().min(1),
-  type: z.enum(['settings.updated', 'owner.added', 'owner.removed', 'email.updated', 'setup.completed']),
+  type: z.enum(['settings.updated', 'owner.added', 'owner.removed', 'email.updated', 'signing.updated', 'setup.completed']),
   actorAccountId: z.string().min(1),
   actorEmail: z.string().email(),
   changes: z.array(z.object({ field: z.string().min(1), before: z.string().nullable(), after: z.string().nullable() })),
@@ -273,6 +285,9 @@ export const InstallationViewSchema = z.object({
   emailFromServer: z.boolean(),
   /** The server's own SMTP variables, used until settings are saved in the app. */
   serverEmail: z.object({ host: z.string(), port: z.number(), from: z.string() }).nullable(),
+  signing: SigningSettingsSchema.nullable(),
+  /** The server's own values, used until signing settings are saved in the app. */
+  serverSigning: SigningSettingsSchema,
   setupCompletedAt: z.string().datetime().nullable(),
 });
 export type InstallationView = z.infer<typeof InstallationViewSchema>;
@@ -342,13 +357,23 @@ export const PasskeyCredentialSchema = z.object({
   id: z.string().min(1), accountId: z.string().min(1), publicKey: z.string().min(1), counter: z.number().int().nonnegative(),
   transports: z.array(z.string()).default([]), deviceType: z.enum(['singleDevice', 'multiDevice']), backedUp: z.boolean(),
   name: z.string().min(1).max(100), createdAt: z.string().datetime(), lastUsedAt: z.string().datetime().nullable(),
+  // Only a passkey added from a signed-in workspace proves a member's identity for signing.
+  // One added in the recipient inbox rests on access to the mailbox alone.
+  addedFrom: z.enum(['recipient_inbox', 'workspace']).default('recipient_inbox'),
+  // Set when added from a company SSO session: that company vouches for it, so it counts there only.
+  companySsoEntityId: z.string().min(1).nullable().default(null),
 });
 export type PasskeyCredential = z.infer<typeof PasskeyCredentialSchema>;
 export const PasskeyChallengeSchema = z.object({
-  id: z.string().min(1), accountId: z.string().min(1).nullable(), purpose: z.enum(['registration', 'authentication']), challenge: z.string().min(20),
+  id: z.string().min(1), accountId: z.string().min(1).nullable(), purpose: z.enum(['registration', 'authentication', 'member_registration', 'member_confirmation', 'signing']), challenge: z.string().min(20),
+  // What a 'signing' challenge confirms. It is useless for any other agreement or revision.
+  signing: z.object({ agreementId: z.string().min(1), participantId: z.string().min(1), revision: z.number().int().positive(), contentSha256: z.string().length(64) }).nullable().default(null),
   status: z.enum(['pending', 'accepted', 'expired']), attempts: z.number().int().nonnegative().max(5), expiresAt: z.string().datetime(), createdAt: z.string().datetime(),
 });
 export type PasskeyChallenge = z.infer<typeof PasskeyChallengeSchema>;
+/** An answer to a passkey prompt, with the request it answers. */
+export const PasskeyProofSchema = z.object({ requestId: z.string().min(1), response: z.looseObject({ id: z.string().min(1) }) });
+export type PasskeyProof = z.infer<typeof PasskeyProofSchema>;
 export const RecipientInboxItemSchema = z.object({
   accessId: z.string().min(1), tenantId: z.string().min(1), entityName: z.string().min(1), agreementId: z.string().min(1),
   title: z.string().min(1), agreementStatus: AgreementStatusSchema, participantId: z.string().min(1), participantName: z.string().min(1),
@@ -744,8 +769,9 @@ export const SignAgreementSchema = z.object({
   participantId: z.string().min(1),
   intentConfirmed: z.literal(true),
   signature: SignatureInputSchema.optional(),
+  passkey: PasskeyProofSchema.optional(),
 });
-export const ExternalSignAgreementSchema = z.object({ intentConfirmed: z.literal(true), signature: SignatureInputSchema.optional() });
+export const ExternalSignAgreementSchema = z.object({ intentConfirmed: z.literal(true), signature: SignatureInputSchema.optional(), passkey: PasskeyProofSchema.optional() });
 
 export const OnboardParticipantSchema = z.object({
   name: z.string().min(1).max(160),

@@ -666,8 +666,23 @@ paths:
                     - true
                 signature:
                   $ref: '#/components/schemas/SignatureInput'
+                passkey:
+                  $ref: '#/components/schemas/VerifyPasskey'
               required:
                 - intentConfirmed
+  /public/session/sign/passkey:
+    post:
+      operationId: ExternalParticipantOperations_signingPrompt
+      parameters: []
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/SigningPrompt'
+                  - $ref: '#/components/schemas/ErrorResponse'
   /public/session/suggestions:
     post:
       operationId: ExternalParticipantOperations_suggest
@@ -1553,6 +1568,31 @@ paths:
             - templates:read
             - templates:write
             - webhooks:manage
+  /v1/agreements/{agreementId}/sign/passkey:
+    post:
+      operationId: AgreementOperations_signingPrompt
+      parameters:
+        - name: agreementId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/SigningPrompt'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
   /v1/agreements/{agreementId}/suggestions:
     post:
       operationId: AgreementOperations_suggest
@@ -1886,6 +1926,44 @@ paths:
             - templates:read
             - templates:write
             - webhooks:manage
+  /v1/entity-members/{membershipId}/reset-passkeys:
+    post:
+      operationId: EntityMemberOperations_resetPasskeys
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+        - name: membershipId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - type: object
+                    properties:
+                      removed:
+                        type: integer
+                        format: int32
+                    required:
+                      - removed
+                  - $ref: '#/components/schemas/ErrorResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Confirmation'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
   /v1/entity/branding:
     put:
       operationId: EntityBrandingOperations_update
@@ -1906,6 +1984,33 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/EntityBranding'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+  /v1/entity/signing:
+    put:
+      operationId: EntitySigningOperations_update
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/CustomerEntity'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateSigningRule'
       security:
         - ContractsOAuth2:
             - agreements:read
@@ -2087,6 +2192,51 @@ paths:
   /v1/installation/setup/complete:
     post:
       operationId: InstallationOperations_completeSetup
+      parameters: []
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/Installation'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+  /v1/installation/signing:
+    put:
+      operationId: InstallationOperations_updateSigning
+      parameters: []
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/Installation'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SigningSettings'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+    delete:
+      operationId: InstallationOperations_removeSigning
       parameters: []
       responses:
         '200':
@@ -2335,6 +2485,144 @@ paths:
                 anyOf:
                   - $ref: '#/components/schemas/Notification'
                   - $ref: '#/components/schemas/ErrorResponse'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+  /v1/passkeys:
+    get:
+      operationId: MemberPasskeyOperations_list
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/PasskeyOverview'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+    post:
+      operationId: MemberPasskeyOperations_add
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '201':
+          description: The request has succeeded and a new resource has been created as a result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PasskeyOverview'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VerifyPasskey'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+  /v1/passkeys/confirm:
+    post:
+      operationId: MemberPasskeyOperations_confirm
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - type: object
+                    properties:
+                      prompt:
+                        anyOf:
+                          - $ref: '#/components/schemas/PasskeyOptions'
+                          - type: 'null'
+                    required:
+                      - prompt
+                  - $ref: '#/components/schemas/ErrorResponse'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+  /v1/passkeys/options:
+    post:
+      operationId: MemberPasskeyOperations_options
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/PasskeyOptions'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Confirmation'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+  /v1/passkeys/{id}/remove:
+    post:
+      operationId: MemberPasskeyOperations_remove
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/PasskeyOverview'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Confirmation'
       security:
         - ContractsOAuth2:
             - agreements:read
@@ -3185,6 +3473,12 @@ components:
           additionalProperties: {}
         enabled:
           type: boolean
+    Confirmation:
+      type: object
+      properties:
+        proof:
+          $ref: '#/components/schemas/VerifyPasskey'
+          description: An answer to the prompt from /v1/passkeys/confirm. Not needed after a two-factor sign-in.
     CreateAgreement:
       type: object
       required:
@@ -3455,6 +3749,7 @@ components:
         - registrationNumber
         - jurisdiction
         - branding
+        - requireStrongSigning
         - createdAt
       properties:
         id:
@@ -3477,6 +3772,9 @@ components:
             - type: 'null'
         branding:
           $ref: '#/components/schemas/EntityBranding'
+        requireStrongSigning:
+          type: boolean
+          description: Members must confirm with a passkey, or be signed in with two factors, to sign.
         createdAt:
           type: string
           format: date-time
@@ -3953,6 +4251,8 @@ components:
         - email
         - emailFromServer
         - serverEmail
+        - signing
+        - serverSigning
         - setupCompletedAt
       properties:
         settings:
@@ -3988,6 +4288,13 @@ components:
                 - from
             - type: 'null'
           description: The server's own SMTP variables, used until settings are saved in the app.
+        signing:
+          anyOf:
+            - $ref: '#/components/schemas/SigningSettings'
+            - type: 'null'
+        serverSigning:
+          $ref: '#/components/schemas/SigningSettings'
+          description: The server's own values, used until signing settings are saved in the app.
         setupCompletedAt:
           anyOf:
             - type: string
@@ -4012,6 +4319,7 @@ components:
             - owner.added
             - owner.removed
             - email.updated
+            - signing.updated
             - setup.completed
         actorAccountId:
           type: string
@@ -4727,6 +5035,50 @@ components:
         options:
           type: object
           additionalProperties: {}
+    PasskeyOverview:
+      type: object
+      required:
+        - passkeys
+        - canConfirm
+        - strongSignIn
+        - canSetUpAuthenticator
+        - signInAgainPath
+      properties:
+        passkeys:
+          type: array
+          items:
+            $ref: '#/components/schemas/PasskeySummary'
+        canConfirm:
+          type: boolean
+          description: Whether this person can already confirm who they are.
+        strongSignIn:
+          type: boolean
+        canSetUpAuthenticator:
+          type: boolean
+        signInAgainPath:
+          anyOf:
+            - type: string
+            - type: 'null'
+    PasskeySummary:
+      type: object
+      required:
+        - id
+        - name
+        - createdAt
+        - lastUsedAt
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        lastUsedAt:
+          anyOf:
+            - type: string
+              format: date-time
+            - type: 'null'
     PluginField:
       type: object
       required:
@@ -5205,6 +5557,9 @@ components:
             - true
         signature:
           $ref: '#/components/schemas/SignatureInput'
+        passkey:
+          $ref: '#/components/schemas/VerifyPasskey'
+          description: Needed when the company requires its members to confirm with a passkey.
     SignatureInput:
       anyOf:
         - type: object
@@ -5293,6 +5648,7 @@ components:
           enum:
             - development
             - oidc
+            - oidc_mfa
             - invitation
             - email_code
             - passkey
@@ -5360,6 +5716,46 @@ components:
             - type: string
               format: date-time
             - type: 'null'
+    SigningPrompt:
+      type: object
+      required:
+        - required
+        - hasPasskey
+        - prompt
+      properties:
+        required:
+          type: boolean
+        hasPasskey:
+          type: boolean
+        prompt:
+          anyOf:
+            - $ref: '#/components/schemas/PasskeyOptions'
+            - type: 'null'
+    SigningSettings:
+      type: object
+      required:
+        - sealName
+        - sealLocation
+        - sealContact
+        - retentionDays
+      properties:
+        sealName:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: Shown in a PDF reader's signature panel.
+        sealLocation:
+          type: string
+          maxLength: 120
+        sealContact:
+          type: string
+          maxLength: 320
+        retentionDays:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 36500
+          description: Recorded on each new file as the earliest date it may be deleted. Nothing is deleted automatically.
     Suggestion:
       type: object
       required:
@@ -5611,6 +6007,16 @@ components:
       properties:
         content:
           type: string
+    UpdateSigningRule:
+      type: object
+      required:
+        - requireStrongSigning
+      properties:
+        proof:
+          $ref: '#/components/schemas/VerifyPasskey'
+          description: An answer to the prompt from /v1/passkeys/confirm. Not needed after a two-factor sign-in.
+        requireStrongSigning:
+          type: boolean
     UpdateSuggestion:
       type: object
       required:

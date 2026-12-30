@@ -57,6 +57,8 @@ import {
   type EntityBranding,
   type Template,
 } from "@bytecrunch/contracts-domain";
+import { confirmItsMe } from "./passkeys";
+import { SigningSettings } from "./SigningSettings";
 import {
   api,
   statusLabel,
@@ -138,7 +140,7 @@ function VerificationPage() {
 }
 
 function AdminApp() {
-  const [view, setView] = useState<View>("dashboard");
+  const [view, setView] = useState<View>(() => new URLSearchParams(window.location.search).has("settings") ? "settings" : "dashboard");
   const [user, setUser] = useState<User>();
   const [agreements, setAgreements] = useState<Agreement[]>([]);
   const [templates, setTemplates] = useState<Template[]>([]);
@@ -2790,11 +2792,13 @@ function AgreementDetail({
           agreement={agreement}
           signer={owner}
           busy={busy === "sign"}
+          place="workspace"
+          loadPrompt={() => api.signingPrompt(agreement.id)}
           onClose={() => setSigning(false)}
           onDownload={() => void api.downloadSigningPdf(agreement.id).catch((cause) => onError(cause instanceof Error ? cause.message : 'Could not download the frozen PDF.'))}
-          onSign={(signature) =>
+          onSign={(signature, passkey) =>
             void mutate(
-              () => api.sign(agreement.id, owner.id, signature),
+              () => api.sign(agreement.id, owner.id, signature, passkey),
               "sign",
             ).then((signed) => {
               if (signed) setSigning(false);
@@ -3354,6 +3358,18 @@ function MemberSettings({
       setBusy(undefined);
     }
   }
+  const strongSigning = user.entities.find((item) => item.entityId === user.activeEntityId)?.entity.requireStrongSigning;
+  async function resetPasskeys(id: string, name: string) {
+    if (!window.confirm(`Remove every signing passkey ${name} has? Do this if they lost their device. They add a new one the next time they sign in.`)) return;
+    try {
+      setBusy(`passkeys-${id}`);
+      await api.resetMemberPasskeys(id, await confirmItsMe());
+    } catch (cause) {
+      onError(cause instanceof Error ? cause.message : "Could not reset these passkeys.");
+    } finally {
+      setBusy(undefined);
+    }
+  }
   async function suspendMember(id: string) {
     if (
       !window.confirm(
@@ -3450,6 +3466,7 @@ function MemberSettings({
                 busy={busy}
                 onSave={updateMember}
                 onSuspend={suspendMember}
+                onResetPasskeys={strongSigning ? resetPasskeys : undefined}
               />
             ))
           )}
@@ -3489,12 +3506,14 @@ function MemberRow({
   busy,
   onSave,
   onSuspend,
+  onResetPasskeys,
 }: {
   item: EntityMemberList["members"][number];
   currentAccountId: string;
   busy: string | undefined;
   onSave: (id: string, roles: EntityRole[]) => void;
   onSuspend: (id: string) => void;
+  onResetPasskeys: ((id: string, name: string) => void) | undefined;
 }) {
   const [roles, setRoles] = useState<EntityRole[]>(item.membership.roles);
   const changed =
@@ -3522,6 +3541,15 @@ function MemberRow({
             onClick={() => onSave(item.membership.id, roles)}
           >
             {busy === item.membership.id ? <BusyMark /> : "Save roles"}
+          </button>
+        )}
+        {onResetPasskeys && item.account.id !== currentAccountId && (
+          <button
+            disabled={Boolean(busy)}
+            className="button button-secondary button-small"
+            onClick={() => onResetPasskeys(item.membership.id, item.account.displayName)}
+          >
+            {busy === `passkeys-${item.membership.id}` ? <><BusyMark /> Resetting…</> : "Reset passkeys"}
           </button>
         )}
         <button
@@ -3751,16 +3779,18 @@ function SetupStep({ number, complete, title, children }: { number: string; comp
   return <article className={complete ? 'complete' : ''}><div className="setup-step-number">{complete ? <Check /> : number}</div><div><h3>{title}</h3>{children}</div></article>;
 }
 
-const settingsTabs = [['company', 'Company'], ['brand', 'Brand'], ['integrations', 'Integrations'], ['developers', 'Developers']] as const;
+const settingsTabs = [['company', 'Company'], ['brand', 'Brand'], ['signing', 'Signing'], ['integrations', 'Integrations'], ['developers', 'Developers']] as const;
 type SettingsTab = typeof settingsTabs[number][0];
 
 function CompanySettings({ entity, canManage, onSaved, onError }: { entity: CustomerEntity; canManage: boolean; onSaved: (entity: CustomerEntity) => void; onError: (message: string | undefined) => void }) {
   const [branding, setBranding] = useState<EntityBranding>(entity.branding);
   const [busy, setBusy] = useState(false);
   const [integrationRevision, setIntegrationRevision] = useState(0);
-  const [tab, setTab] = useState<SettingsTab>('company');
+  const [tab, setTab] = useState<SettingsTab>(() => new URLSearchParams(window.location.search).get('settings') === 'signing' ? 'signing' : 'company');
   const [target, setTarget] = useState<string>();
-  const tabs = settingsTabs.filter(([key]) => canManage || key === 'company' || key === 'brand');
+  const tabs = settingsTabs.filter(([key]) => canManage || key === 'company' || key === 'brand' || key === 'signing');
+  // The link that opened this tab has done its job; a reload should not keep coming back here.
+  useEffect(() => { if (new URLSearchParams(window.location.search).has('settings')) window.history.replaceState({}, '', window.location.pathname); }, []);
   const navigate = (id: string) => { setTab(id === 'api-clients' ? 'developers' : 'integrations'); setTarget(id); };
   // Runs after the new tab is shown: a hidden section cannot be scrolled to.
   useEffect(() => { if (target) { scrollToSection(target); setTarget(undefined); } }, [target]);
@@ -3819,6 +3849,7 @@ function CompanySettings({ entity, canManage, onSaved, onError }: { entity: Cust
         </div>
       </form>
       </div>
+      <div {...panel('signing')}><SigningSettings entity={entity} canManage={canManage} onSaved={onSaved} onError={onError} /></div>
       {canManage && <div {...panel('integrations')}>
       <IntegrationSetupGuide entity={entity} refreshKey={integrationRevision} onNavigate={navigate} />
       <PluginManager entity={entity} canManage onError={onError} onChanged={() => setIntegrationRevision((value) => value + 1)} />

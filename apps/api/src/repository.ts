@@ -84,7 +84,7 @@ export interface DeliveryQueueStats {
   notification: { pending: number; failed: number; deadLetter: number; oldestQueuedAt: string | null };
   webhook: { pending: number; failed: number; deadLetter: number; oldestQueuedAt: string | null };
 }
-type CreateCustomerEntityInput = Omit<CustomerEntity, 'id' | 'createdAt' | 'branding'> & {
+type CreateCustomerEntityInput = Omit<CustomerEntity, 'id' | 'createdAt' | 'branding' | 'requireStrongSigning'> & {
   id?: string;
   branding?: CustomerEntity['branding'];
 };

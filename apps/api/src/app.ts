@@ -65,6 +65,8 @@ import { assertDocumentConverter } from './document-converter.js';
 import { rateLimit } from './rate-limit.js';
 import { metricsMiddleware, renderMetrics } from './metrics.js';
 import { signingProvider } from './signing.js';
+import { confirmSigner, createSigningPrompt, webauthnOrigin, webauthnRPID } from './strong-signing.js';
+import { registerStrongSigningRoutes } from './routes/strong-signing.js';
 import { enterpriseOidcConnection } from './integration-plugins.js';
 import { registerIntegrationOAuthRoutes } from './integration-oauth.js';
 import { registerIntegrationApiRoutes } from './routes/integration-api.js';
@@ -367,7 +369,9 @@ export function createApp(repository: Repository): Hono {
     } catch { if (challenge.attempts >= 5) challenge.status = 'expired'; await repository.savePasskeyChallenge(challenge); return invalid(); }
   });
   app.get('/public/recipient/inbox', recipientSessionMiddleware(), async (context) => context.json(await buildPersonalInbox(repository, currentRecipientSession(context).accountId, currentRecipientSession(context).email, true)));
-  app.get('/public/recipient/passkeys', recipientSessionMiddleware(), async (context) => context.json((await repository.listPasskeyCredentials(currentRecipientSession(context).accountId)).map(publicPasskey)));
+  // Members' signing passkeys are left out: reading someone's mail must not be enough to see or remove them.
+  const inboxPasskeys = async (accountId: string) => (await repository.listPasskeyCredentials(accountId)).filter((item) => item.addedFrom === 'recipient_inbox').map(publicPasskey);
+  app.get('/public/recipient/passkeys', recipientSessionMiddleware(), async (context) => context.json(await inboxPasskeys(currentRecipientSession(context).accountId)));
   app.post('/public/recipient/passkeys/registration/options', recipientSessionMiddleware(), async (context) => {
     const recipient = currentRecipientSession(context); const account = await repository.getAccount(recipient.accountId); if (!account) return context.json({ error: 'not_found', message: 'Recipient account not found.' }, 404); const credentials = await repository.listPasskeyCredentials(account.id);
     const options = await generateRegistrationOptions({ rpName: (await repository.getInstallation()).settings.productName, rpID: webauthnRPID(), userID: new TextEncoder().encode(account.id), userName: account.email, userDisplayName: account.displayName, attestationType: 'none', excludeCredentials: credentials.map((item) => ({ id: item.id, transports: item.transports as AuthenticatorTransportFuture[] })), authenticatorSelection: { residentKey: 'required', userVerification: 'required' } }); const challenge = PasskeyChallengeSchema.parse({ id: `passkey_challenge_${randomUUID()}`, accountId: account.id, purpose: 'registration', challenge: options.challenge, status: 'pending', attempts: 0, expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(), createdAt: isoNow() }); await repository.createPasskeyChallenge(challenge); return context.json({ requestId: challenge.id, options });
@@ -380,7 +384,7 @@ export function createApp(repository: Repository): Hono {
       const verification = await verifyRegistrationResponse({ response: parsed.response as unknown as RegistrationResponseJSON, expectedChallenge: challenge.challenge, expectedOrigin: webauthnOrigin(), expectedRPID: webauthnRPID(), requireUserVerification: true }); if (!verification.verified || !verification.registrationInfo) throw new Error('Registration was not verified'); const info = verification.registrationInfo; const credential = PasskeyCredentialSchema.parse({ id: info.credential.id, accountId: recipient.accountId, publicKey: Buffer.from(info.credential.publicKey).toString('base64url'), counter: info.credential.counter, transports: parsed.response.response.transports ?? [], deviceType: info.credentialDeviceType, backedUp: info.credentialBackedUp, name: `Passkey · ${new Date().toLocaleDateString('en-CA')}`, createdAt: isoNow(), lastUsedAt: null }); await repository.savePasskeyCredential(credential); challenge.status = 'accepted'; await repository.savePasskeyChallenge(challenge); return context.json(publicPasskey(credential), 201);
     } catch { challenge.attempts += 1; if (challenge.attempts >= 5) challenge.status = 'expired'; await repository.savePasskeyChallenge(challenge); return context.json({ error: 'invalid_passkey_registration', message: 'The authenticator response could not be verified.' }, 400); }
   });
-  app.delete('/public/recipient/passkeys/:credentialId', recipientSessionMiddleware(), async (context) => { const recipient = currentRecipientSession(context); await repository.deletePasskeyCredential(context.req.param('credentialId'), recipient.accountId); return context.json({ ok: true }); });
+  app.delete('/public/recipient/passkeys/:credentialId', recipientSessionMiddleware(), async (context) => { const recipient = currentRecipientSession(context); const id = context.req.param('credentialId'); if ((await inboxPasskeys(recipient.accountId)).some((item) => item.id === id)) await repository.deletePasskeyCredential(id, recipient.accountId); return context.json({ ok: true }); });
   app.post('/public/recipient/open', recipientSessionMiddleware(), async (context) => {
     const { accessId } = z.object({ accessId: z.string().min(1) }).parse(await context.req.json()); const recipient = currentRecipientSession(context); const access = (await repository.listAgreementAccesses(recipient.accountId)).find((item) => item.id === accessId);
     if (!access) return context.json({ error: 'not_found', message: 'That agreement assignment is no longer available.' }, 404); access.lastAccessedAt = isoNow(); await repository.saveAgreementAccess(access); await setExternalSession(context, { invitationId: 'recipient-inbox', agreementId: access.agreementId, participantId: access.participantId, tenantId: access.tenantId, accountId: access.accountId, authenticationMethod: recipient.authenticationMethod }); return context.json({ opened: true });
@@ -459,12 +463,12 @@ export function createApp(repository: Repository): Hono {
     if (!activeMembership) return context.json({ error: 'forbidden', message: 'You do not have an active customer entity membership.' }, 403);
     const path = context.req.path; const method = context.req.method;
     const requiredPermission = path.startsWith('/v1/templates') ? (method === 'GET' ? 'templates.read' : 'templates.write')
-      : path.startsWith('/v1/agreements') ? (method === 'GET' ? 'agreements.read' : path.endsWith('/sign') ? 'agreements.sign' : 'agreements.write')
+      : path.startsWith('/v1/agreements') ? (method === 'GET' ? 'agreements.read' : path.endsWith('/sign') || path.endsWith('/sign/passkey') ? 'agreements.sign' : 'agreements.write')
       : path.startsWith('/v1/notifications') ? 'agreements.read'
       : path === '/v1/entity/profile' ? 'entity.manage'
       : path.startsWith('/v1/integrations') || path.startsWith('/v1/webhooks') || path.startsWith('/v1/webhook-deliveries') || path.startsWith('/v1/notification-deliveries') ? 'entity.manage'
       : path.startsWith('/v1/entity-members') ? 'members.manage'
-      : path.startsWith('/v1/entity/branding') ? 'entity.manage'
+      : path.startsWith('/v1/entity/branding') || path === '/v1/entity/signing' ? 'entity.manage'
       : path.startsWith('/v1/plugin-') ? 'entity.manage'
       : undefined;
     if (requiredPermission && !activeMembership.permissions.includes(requiredPermission)) return context.json({ error: 'forbidden', message: `Your role cannot perform '${requiredPermission}' for this customer entity.` }, 403);
@@ -475,6 +479,7 @@ export function createApp(repository: Repository): Hono {
   registerEntityRoutes(app, repository, { now: isoNow, personalInbox: async (user) => (await buildPersonalInbox(repository, user.id, user.email, false)).filter((item) => sessionCanReachEntity(user, item.tenantId)), publicInvitation: publicEntityMemberInvitation, assertAnotherAdministrator: (membership) => assertAnotherAdministrator(repository, membership) });
   registerPluginRoutes(app, repository);
   registerInstallationRoutes(app, repository);
+  registerStrongSigningRoutes(app, repository);
 
   app.post('/public/invitations/exchange', async (context) => {
     const body = await context.req.json() as { token?: unknown };
@@ -679,6 +684,13 @@ export function createApp(repository: Repository): Hono {
     return context.json(await externalView(repository, session));
   });
 
+  // Says whether this person must confirm with a passkey, and gives the prompt if so.
+  app.post('/public/session/sign/passkey', rateLimit(repository, { namespace: 'signing-passkey', limit: 60, windowSeconds: 900 }), externalSessionMiddleware(), async (context) => {
+    const session = currentExternalSession(context); const agreement = await requiredAgreement(repository, session.tenantId, session.agreementId);
+    const participant = agreement.participants.find((item) => item.id === session.participantId); if (!participant) throw new Error('You are not a signatory on this agreement.');
+    return context.json(await createSigningPrompt(repository, { agreement, participant, accountId: session.accountId }));
+  });
+
   app.post('/public/session/sign', externalSessionMiddleware(), async (context) => {
     if (config.SIGNING_MODE === 'disabled') return context.json({ error: 'signing_unavailable', message: 'Electronic signing is not configured for this deployment.' }, 503);
     const session = currentExternalSession(context);
@@ -688,7 +700,8 @@ export function createApp(repository: Repository): Hono {
     if (!participant || participant.role !== 'signatory' || !participant.permissions.includes('sign')) throw new Error('You are not a signatory on this agreement.');
     if (!participant.onboardingCompletedAt || !participant.authorityConfirmed) throw new Error('Complete onboarding and confirm your authority before signing.');
     if (!['out_for_signature', 'partially_signed'].includes(agreement.status)) throw new Error('This agreement is not open for signature.');
-    await ensureSigningSnapshot(repository, agreement); participant.status = 'signed'; participant.signedAt = isoNow(); participant.signature = { ...await signingProvider().sign({ agreement, participant, ...(body.signature ? { signature: body.signature } : {}), authenticationMethod: session.authenticationMethod ?? 'invitation', signedAt: participant.signedAt }), authenticationIssuer: session.authenticationIssuer ?? null, authenticationSubject: session.authenticationSubject ?? null, authenticationTime: session.authenticationTime ?? null }; agreement.updatedAt = isoNow();
+    const confirmed = await confirmSigner(repository, { agreement, participant, accountId: session.accountId, proof: body.passkey }); if (confirmed.refusal) return context.json(confirmed.refusal, 403);
+    await ensureSigningSnapshot(repository, agreement); participant.status = 'signed'; participant.signedAt = isoNow(); participant.signature = { ...await signingProvider().sign({ agreement, participant, ...(body.signature ? { signature: body.signature } : {}), authenticationMethod: confirmed.passkey ? 'passkey' : session.authenticationMethod ?? 'invitation', signedAt: participant.signedAt }), authenticationIssuer: session.authenticationIssuer ?? null, authenticationSubject: session.authenticationSubject ?? null, authenticationTime: confirmed.passkey ? isoNow() : session.authenticationTime ?? null }; agreement.updatedAt = isoNow();
     if (isExecutionComplete(agreement)) { transition(agreement, 'executed'); agreement.executedAt = isoNow(); agreement.parties.forEach((party) => { party.status = 'executed'; }); }
     else {
       if (participant.partyId && isPartySignatureComplete(agreement, participant.partyId)) agreement.parties.find((party) => party.id === participant.partyId)!.status = 'executed';
@@ -917,6 +930,12 @@ export function createApp(repository: Repository): Hono {
     await repository.saveAgreement(agreement); return context.json(agreement);
   });
 
+  app.post('/v1/agreements/:agreementId/sign/passkey', async (context) => {
+    const user = currentUser(context); const agreement = await requiredAgreement(repository, user.tenantId, context.req.param('agreementId'));
+    const participant = agreement.participants.find((item) => item.personId === user.id && item.role === 'signatory'); if (!participant) throw new Error('You are not a signatory on this agreement.');
+    return context.json(await createSigningPrompt(repository, { agreement, participant, user }));
+  });
+
   app.post('/v1/agreements/:agreementId/sign', async (context) => {
     if (config.SIGNING_MODE === 'disabled') return context.json({ error: 'signing_unavailable', message: 'Electronic signing is not configured for this deployment.' }, 503);
     const input = SignAgreementSchema.parse(await context.req.json());
@@ -928,10 +947,11 @@ export function createApp(repository: Repository): Hono {
     if (agreement.createdByParticipantId && participant.id !== agreement.createdByParticipantId) throw new Error('Only the agreement creator may sign from the owner workspace.');
     if (participant.personId !== user.id) throw new Error('You may only sign for the participant record linked to your account.');
     if (participant.status === 'signed') throw new Error('This participant has already signed.');
+    const confirmed = await confirmSigner(repository, { agreement, participant, user, proof: input.passkey }); if (confirmed.refusal) return context.json(confirmed.refusal, 403);
     await ensureSigningSnapshot(repository, agreement);
     participant.status = 'signed';
     participant.signedAt = isoNow();
-    participant.signature = { ...await signingProvider().sign({ agreement, participant, ...(input.signature ? { signature: input.signature } : {}), authenticationMethod: user.authProvider === 'oidc' ? 'oidc' : 'development', signedAt: participant.signedAt }), authenticationIssuer: user.authIssuer, authenticationSubject: user.authSubjectId, authenticationTime: null };
+    participant.signature = { ...await signingProvider().sign({ agreement, participant, ...(input.signature ? { signature: input.signature } : {}), authenticationMethod: confirmed.passkey ? 'passkey' : user.authProvider === 'dev' ? 'development' : user.strongSignIn ? 'oidc_mfa' : 'oidc', signedAt: participant.signedAt }), authenticationIssuer: user.authIssuer, authenticationSubject: user.authSubjectId, authenticationTime: confirmed.passkey ? isoNow() : null };
     agreement.updatedAt = isoNow();
     if (isExecutionComplete(agreement)) {
       transition(agreement, 'executed');
@@ -1026,8 +1046,6 @@ function publicEntityMemberInvitation(invitation: import('@bytecrunch/contracts-
 }
 
 function publicPasskey(credential: import('@bytecrunch/contracts-domain').PasskeyCredential) { const { publicKey: _, ...safe } = credential; return safe; }
-function webauthnOrigin(): string { return new URL(config.WEBAUTHN_ORIGIN ?? config.WEB_URL).origin; }
-function webauthnRPID(): string { return config.WEBAUTHN_RP_ID ?? new URL(config.WEB_URL).hostname; }
 
 function maskEmail(email: string): string {
   const [local = '', domain = ''] = email.split('@'); return `${local.slice(0, 2)}${local.length > 2 ? '•••' : ''}@${domain}`;

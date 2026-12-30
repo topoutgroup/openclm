@@ -4,17 +4,19 @@ import {
   AddInstallationOwnerSchema,
   InstallationViewSchema,
   PublicInstallationSchema,
+  SigningSettingsSchema,
   UpdateEmailSettingsSchema,
   UpdateInstallationSettingsSchema,
   type InstallationAuditEvent,
   type InstallationSettings,
   type InstallationView,
+  type SigningSettings,
 } from '@bytecrunch/contracts-domain';
 import { currentUser, type AuthUser } from '../auth.js';
 import { config } from '../config.js';
 import { sendTestEmail } from '../email.js';
 import { encryptSecrets } from '../integration-plugins.js';
-import { isInstallationOwner, serverOwnerEmails } from '../installation.js';
+import { isInstallationOwner, serverOwnerEmails, serverSigningSettings, signingSettings } from '../installation.js';
 import type { Repository } from '../repository.js';
 
 const HISTORY_LIMIT = 50;
@@ -36,6 +38,8 @@ async function installationView(repository: Repository): Promise<InstallationVie
     email: record.email ? { host: record.email.host, port: record.email.port, security: record.email.security, username: record.email.username, from: record.email.from, passwordSet: Boolean(record.email.passwordCiphertext) } : null,
     emailFromServer: !record.email && Boolean(config.SMTP_HOST),
     serverEmail: config.SMTP_HOST ? { host: config.SMTP_HOST, port: config.SMTP_PORT, from: config.SMTP_FROM } : null,
+    signing: record.signing,
+    serverSigning: serverSigningSettings(),
     setupCompletedAt: record.setupCompletedAt,
   });
 }
@@ -94,6 +98,25 @@ export function registerInstallationRoutes(app: Hono, repository: Repository): v
     await repository.changeInstallation((current) => current.email
       ? { record: { ...current, email: null }, event: auditEvent(user, 'email.updated', [{ field: 'email', before: current.email.host, after: null }]) }
       : undefined);
+    return context.json(await installationView(repository));
+  });
+
+  // Applies to documents sealed and files stored from now on; nothing already stored is touched.
+  const saveSigning = async (user: AuthUser, next: SigningSettings | null) => repository.changeInstallation((current) => {
+    const before = signingSettings(current); const after = signingSettings({ ...current, signing: next });
+    const changes = (Object.keys(after) as Array<keyof SigningSettings>).filter((field) => before[field] !== after[field])
+      .map((field) => ({ field: `signing.${field}`, before: String(before[field]) || null, after: String(after[field]) || null }));
+    if (!changes.length && Boolean(current.signing) === Boolean(next)) return undefined;
+    // Saving the server's own values still matters: it stops following the server.
+    if (!changes.length) changes.push({ field: 'signing', before: current.signing ? 'app' : 'server', after: next ? 'app' : 'server' });
+    return { record: { ...current, signing: next }, event: auditEvent(user, 'signing.updated', changes) };
+  });
+  app.put('/v1/installation/signing', async (context) => {
+    await saveSigning(currentUser(context), SigningSettingsSchema.parse(await context.req.json()));
+    return context.json(await installationView(repository));
+  });
+  app.delete('/v1/installation/signing', async (context) => {
+    await saveSigning(currentUser(context), null);
     return context.json(await installationView(repository));
   });
 

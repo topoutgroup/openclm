@@ -68,6 +68,13 @@ export async function sendNotificationEmail(repository: Repository, input: { ent
   });
 }
 
+/** Tells someone that how they prove who they are has changed, in case it was not them. */
+export async function sendSecurityEmail(repository: Repository, input: { entityId: string; email: string; subject: string; body: string }): Promise<void> {
+  const mail = await mailer(repository, input.entityId);
+  if (!mail.transport) { console.log(`Security notice for ${input.email}: ${input.subject}`); return; }
+  await mail.transport.sendMail({ from: mail.from, to: input.email, subject: input.subject, text: `${input.body}${supportLine(mail)}`, html: render(mail, { heading: input.subject, body: `<p>${escapeHtml(input.body)}</p>` }) });
+}
+
 export async function sendAccessEmail(repository: Repository, input: { entityId: string; email: string; name: string; agreementTitle: string; accessUrl: string }): Promise<void> {
   const mail = await mailer(repository, input.entityId);
   if (!mail.transport) { console.log(`Return access for ${input.email}: ${input.accessUrl}`); return; }
