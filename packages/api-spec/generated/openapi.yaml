@@ -110,6 +110,30 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/ExchangeInvitation'
+  /public/entity-member-invitations/account:
+    post:
+      operationId: ExternalParticipantOperations_requestMemberAccount
+      description: Emails the invited address a link to choose a password, if it has no account yet.
+      parameters: []
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '202':
+          description: The request has been accepted for processing, but processing has not yet completed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemberAccountRequested'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExchangeInvitation'
   /public/entity-member-invitations/preview:
     get:
       operationId: ExternalParticipantOperations_previewEntityMemberInvitation
@@ -2098,6 +2122,33 @@ paths:
             - templates:read
             - templates:write
             - webhooks:manage
+  /v1/entity/signer-reminders:
+    put:
+      operationId: EntitySignerReminderOperations_update
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/CustomerEntity'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SignerReminders'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
   /v1/entity/signing:
     put:
       operationId: EntitySigningOperations_update
@@ -3353,6 +3404,14 @@ components:
       schema:
         type: string
   schemas:
+    AccountRequestState:
+      type: string
+      enum:
+        - none
+        - working
+        - done
+        - failed
+      description: '`done` means the sign-in server handled the request. It does not say whether the address already had an account.'
     AccountSummary:
       type: object
       required:
@@ -4130,6 +4189,7 @@ components:
         - branding
         - requireStrongSigning
         - dateReminders
+        - signerReminders
         - createdAt
       properties:
         id:
@@ -4157,6 +4217,8 @@ components:
           description: Members must confirm with a passkey, or be signed in with two factors, to sign.
         dateReminders:
           $ref: '#/components/schemas/DateReminders'
+        signerReminders:
+          $ref: '#/components/schemas/SignerReminders'
         createdAt:
           type: string
           format: date-time
@@ -4278,6 +4340,15 @@ components:
           type: string
         passwordSet:
           type: boolean
+    EmailStatus:
+      type: string
+      enum:
+        - sending
+        - retrying
+        - sent
+        - refused
+        - failed
+      description: What happened to the email. Failed sends are tried again until the link in them expires; `refused` means the address was turned down.
     EntityBranding:
       type: object
       required:
@@ -4385,6 +4456,8 @@ components:
             - type: string
               format: date-time
             - type: 'null'
+        emailStatus:
+          $ref: '#/components/schemas/EmailStatus'
         invitationUrl:
           type: string
           format: uri
@@ -4395,6 +4468,8 @@ components:
         - emailHint
         - roles
         - expiresAt
+        - canCreateAccount
+        - accountRequest
       properties:
         entityName:
           type: string
@@ -4407,6 +4482,11 @@ components:
         expiresAt:
           type: string
           format: date-time
+        canCreateAccount:
+          type: boolean
+          description: Whether the sign-in server can create an account for the invited person.
+        accountRequest:
+          $ref: '#/components/schemas/AccountRequestState'
     EntityMemberList:
       type: object
       required:
@@ -5188,6 +5268,8 @@ components:
             - type: string
               format: date-time
             - type: 'null'
+        emailStatus:
+          $ref: '#/components/schemas/EmailStatus'
     InviteEntityMember:
       type: object
       required:
@@ -5256,6 +5338,13 @@ components:
           anyOf:
             - $ref: '#/components/schemas/EntityDetails'
             - type: 'null'
+    MemberAccountRequested:
+      type: object
+      required:
+        - accountRequest
+      properties:
+        accountRequest:
+          $ref: '#/components/schemas/AccountRequestState'
     Mention:
       type: object
       required:
@@ -6224,6 +6313,18 @@ components:
           type: string
         consentVersion:
           type: string
+    SignerReminders:
+      type: object
+      required:
+        - daysAfter
+      properties:
+        daysAfter:
+          type: array
+          items:
+            type: integer
+            format: int32
+          maxItems: 6
+      description: Days after signatures were requested on which people who have not signed get a reminder. Empty turns them off.
     SigningCapacity:
       type: string
       enum:

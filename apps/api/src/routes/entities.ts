@@ -7,6 +7,7 @@ import {
   UpdateEntityMemberSchema,
   UpdateEntityBrandingSchema,
   DateRemindersSchema,
+  SignerRemindersSchema,
   UpdateEntityProfileSchema,
   permissionsForEntityRoles,
   type EntityMemberInvitation,
@@ -16,7 +17,8 @@ import {
 import { currentUser, type AuthUser } from "../auth.js";
 import { config } from "../config.js";
 import { isInstallationOwner } from "../installation.js";
-import { sendMemberInvitationEmail } from "../email.js";
+import { assertEmailReady } from "../email.js";
+import { sendQueued, withEmailStatus } from "../email-queue.js";
 import {
   createInvitationToken,
   hashInvitationToken,
@@ -30,7 +32,7 @@ type EntityRouteServices = {
   personalInbox: (user: AuthUser) => Promise<RecipientInboxItem[]>;
   publicInvitation: (
     invitation: EntityMemberInvitation,
-  ) => Omit<EntityMemberInvitation, "tokenHash">;
+  ) => Omit<EntityMemberInvitation, "tokenHash" | "signInAccount">;
   assertAnotherAdministrator: (membership: EntityMembership) => Promise<void>;
 };
 
@@ -119,6 +121,15 @@ export function registerEntityRoutes(
     return context.json(updated);
   });
 
+  app.put("/v1/entity/signer-reminders", async (context) => {
+    const signerReminders = SignerRemindersSchema.parse(await context.req.json());
+    const entity = await repository.getCustomerEntity(currentUser(context).tenantId);
+    if (!entity) throw new Error("The active customer entity could not be found.");
+    const updated = { ...entity, signerReminders };
+    await repository.saveCustomerEntity(updated);
+    return context.json(updated);
+  });
+
   app.put("/v1/entity/branding", async (context) => {
     const user = currentUser(context);
     const branding = UpdateEntityBrandingSchema.parse(await context.req.json());
@@ -143,7 +154,7 @@ export function registerEntityRoutes(
     const invitations = (
       await repository.listEntityMemberInvitations(user.tenantId)
     ).map(services.publicInvitation);
-    return context.json({ members, invitations });
+    return context.json({ members, invitations: await withEmailStatus(repository, invitations) });
   });
 
   app.post("/v1/entity-members/invitations", async (context) => {
@@ -165,6 +176,7 @@ export function registerEntityRoutes(
         },
         409,
       );
+    await assertEmailReady(repository);
     const invitations = await repository.listEntityMemberInvitations(
       user.tenantId,
     );
@@ -192,15 +204,14 @@ export function registerEntityRoutes(
     });
     await repository.createEntityMemberInvitation(invitation);
     const invitationUrl = `${config.WEB_URL}/membership?token=${encodeURIComponent(token)}`;
-    await sendMemberInvitationEmail(repository, {
-      entityId: entity.id,
-      email,
-      inviterName: user.name,
-      entityName: entity.legalName,
-      invitationUrl,
+    const emailStatus = await sendQueued(repository, {
+      kind: "member_invitation",
+      subjectId: invitation.id,
+      expiresAt: invitation.expiresAt,
+      input: { entityId: entity.id, email, inviterName: user.name, entityName: entity.legalName, invitationUrl },
     });
     return context.json(
-      { ...services.publicInvitation(invitation), invitationUrl },
+      { ...services.publicInvitation(invitation), invitationUrl, emailStatus },
       201,
     );
   });

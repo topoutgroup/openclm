@@ -499,7 +499,11 @@ model Invitation {
   acceptedAt: utcDateTime | null;
   acceptedByAccountId: string | null;
   recoverySentAt: utcDateTime | null;
+  emailStatus?: EmailStatus;
 }
+
+/** What happened to the email. Failed sends are tried again until the link in them expires; `refused` means the address was turned down. */
+enum EmailStatus { sending, retrying, sent, refused, failed }
 
 model ExchangeInvitation { token: string; }
 model ExchangeResult { accepted: true; }
@@ -517,7 +521,9 @@ model EntityBranding {
 }
 @doc("Emails before a signed contract expires or renews. Leave daysBefore empty to send none.")
 model DateReminders { @maxItems(6) daysBefore: int32[]; @minItems(1) roles: ("administrator" | "contract_manager")[]; }
-model CustomerEntity { id: string; slug: string; legalName: string; businessAddress: string | null; registrationNumber: string | null; jurisdiction: string | null; branding: EntityBranding; @doc("Members must confirm with a passkey, or be signed in with two factors, to sign.") requireStrongSigning: boolean; dateReminders: DateReminders; createdAt: utcDateTime; }
+@doc("Days after signatures were requested on which people who have not signed get a reminder. Empty turns them off.")
+model SignerReminders { @maxItems(6) daysAfter: int32[]; }
+model CustomerEntity { id: string; slug: string; legalName: string; businessAddress: string | null; registrationNumber: string | null; jurisdiction: string | null; branding: EntityBranding; @doc("Members must confirm with a passkey, or be signed in with two factors, to sign.") requireStrongSigning: boolean; dateReminders: DateReminders; signerReminders: SignerReminders; createdAt: utcDateTime; }
 model CreateCustomerEntity { slug: string; legalName: string; businessAddress?: string; registrationNumber?: string; jurisdiction?: string; }
 enum PluginKey { google_drive: "google-drive", enterprise_oidc: "enterprise-oidc", participant_oidc: "participant-oidc" }
 model PluginField { key: string; label: string; kind: "text" | "url" | "email" | "password" | "textarea" | "string_list"; required: boolean; secret: boolean; help: string; }
@@ -548,11 +554,14 @@ model AddInstallationOwner { email: string; }
 model EntityContext { @header("x-bytecrunch-entity-id") entityId?: string; }
 model AccountSummary { id: string; email: string; displayName: string; createdAt: utcDateTime; @doc("Set when only this company's SSO vouches for the email.") companySsoEntityId?: string; }
 model EntityMember { membership: EntityMembershipRecord; account: AccountSummary; }
-model EntityMemberInvitation { id: string; entityId: string; email: string; roles: EntityRole[]; status: "pending" | "accepted" | "revoked" | "expired"; invitedByAccountId: string; acceptedByAccountId: string | null; expiresAt: utcDateTime; createdAt: utcDateTime; acceptedAt: utcDateTime | null; invitationUrl?: url; }
+model EntityMemberInvitation { id: string; entityId: string; email: string; roles: EntityRole[]; status: "pending" | "accepted" | "revoked" | "expired"; invitedByAccountId: string; acceptedByAccountId: string | null; expiresAt: utcDateTime; createdAt: utcDateTime; acceptedAt: utcDateTime | null; emailStatus?: EmailStatus; invitationUrl?: url; }
 model EntityMemberList { members: EntityMember[]; invitations: EntityMemberInvitation[]; }
 model InviteEntityMember { email: string; roles: EntityRole[]; }
 model UpdateEntityMember { roles: EntityRole[]; }
-model EntityMemberInvitationPreview { entityName: string; emailHint: string; roles: EntityRole[]; expiresAt: utcDateTime; }
+/** `done` means the sign-in server handled the request. It does not say whether the address already had an account. */
+enum AccountRequestState { none, working, done, failed }
+model EntityMemberInvitationPreview { entityName: string; emailHint: string; roles: EntityRole[]; expiresAt: utcDateTime; @doc("Whether the sign-in server can create an account for the invited person.") canCreateAccount: boolean; accountRequest: AccountRequestState; }
+model MemberAccountRequested { accountRequest: AccountRequestState; }
 model RecipientInboxItem { accessId: string; tenantId: string; entityName: string; agreementId: string; title: string; agreementStatus: AgreementStatus; participantId: string; participantName: string; participantRole: ParticipantRole; participantStatus: ParticipantStatus; action: "review" | "sign" | "waiting" | "complete"; updatedAt: utcDateTime; }
 model RequestRecipientCode { email: string; }
 model RecipientCodeRequested { accepted: true; requestId: string; expiresAt: utcDateTime; developmentCode?: string; }
@@ -641,6 +650,10 @@ interface EntityBrandingOperations { @put update(...EntityContext, @body body: E
 @route("/v1/entity/date-reminders")
 @useAuth(ContractsOAuth2)
 interface EntityDateReminderOperations { @put update(...EntityContext, @body body: DateReminders): CustomerEntity | ErrorResponse; }
+
+@route("/v1/entity/signer-reminders")
+@useAuth(ContractsOAuth2)
+interface EntitySignerReminderOperations { @put update(...EntityContext, @body body: SignerReminders): CustomerEntity | ErrorResponse; }
 
 @route("/v1/entity/signing")
 @useAuth(ContractsOAuth2)
@@ -932,6 +945,10 @@ interface ExternalParticipantOperations {
 
   @get @route("/entity-member-invitations/preview")
   previewEntityMemberInvitation(@query token: string): EntityMemberInvitationPreview | ErrorResponse;
+
+  /** Emails the invited address a link to choose a password, if it has no account yet. */
+  @post @route("/entity-member-invitations/account")
+  requestMemberAccount(@body body: ExchangeInvitation): { @statusCode statusCode: 202; @body body: MemberAccountRequested } | ErrorResponse;
 
   @post @route("/invitations/exchange")
   exchange(@body body: ExchangeInvitation): ExchangeResult | RecoveryRequired | ErrorResponse;

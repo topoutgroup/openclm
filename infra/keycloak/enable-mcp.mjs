@@ -5,7 +5,8 @@
  * realm that already exists (realm import would skip it).
  *
  * With OPENCLM_API_URL it then keeps running, and gives Keycloak the name, logo, colour and email server
- * saved in the app, so that its own emails and authenticator apps show the brand.
+ * saved in the app, so that its own emails and authenticator apps show the brand. It also creates accounts
+ * for invited people who ask for one.
  *
  *   KEYCLOAK_URL=http://localhost:8080 KEYCLOAK_ADMIN_PASSWORD=admin node infra/keycloak/enable-mcp.mjs
  *
@@ -171,11 +172,14 @@ const NAME_MARK = 'openclm.name';
 const SMTP_MARK = 'openclm.smtp';
 const smtpId = (value) => (value?.host ? `${value.user ?? ''}@${value.host}:${value.port ?? ''}` : '');
 
-async function appSettings() {
+let clientSecret;
+async function readClientSecret() {
   const [client] = await admin('GET', `/clients?clientId=${encodeURIComponent(audience)}`);
-  const secret = client && (await admin('GET', `/clients/${client.id}/client-secret`))?.value;
-  if (!secret) throw new Error(`the client "${audience}" has no secret to identify with`);
-  const response = await fetch(`${api}/internal/sign-in-server`, { headers: { authorization: `Bearer ${secret}` }, signal: AbortSignal.timeout(10_000) });
+  clientSecret = client && (await admin('GET', `/clients/${client.id}/client-secret`))?.value;
+  if (!clientSecret) throw new Error(`the client "${audience}" has no secret to identify with`);
+}
+async function app(method, path) {
+  const response = await fetch(`${api}/internal/sign-in-server${path}`, { method, headers: { authorization: `Bearer ${clientSecret}` }, signal: AbortSignal.timeout(10_000) });
   if (!response.ok) throw new Error(`the app answered ${response.status}`);
   return response.json();
 }
@@ -196,7 +200,8 @@ const literal = (text) => text.replaceAll("'", "''").replace(/[{}]/g, "'$&'");
 let applied;
 async function copySettings() {
   bearer = await token(1);
-  const settings = await appSettings();
+  await readClientSecret();
+  const settings = await app('GET', '');
   if (JSON.stringify(settings) === applied) return;
   const current = await admin('GET', '');
   const attributes = { ...current.attributes }; const change = {};
@@ -225,14 +230,47 @@ async function copySettings() {
   console.log('Keycloak now has the name, logo and email server saved in the app.');
 }
 
+// 8. Accounts for invited people. Open registration stays off, and the app itself has no rights in Keycloak:
+//    it only lists who asked. Keycloak emails each one a link to choose a password. Opening that link is what
+//    proves the address is theirs, so the account starts out unverified and without a password.
+const handled = new Set();
+async function createAccounts() {
+  if (!clientSecret) return;
+  const { returnUrl, requests } = await app('GET', '/accounts');
+  if (!requests.length) return;
+  bearer = await token(1);
+  const [client] = await admin('GET', `/clients?clientId=${encodeURIComponent(audience)}`);
+  if (!client.redirectUris.includes(returnUrl)) await admin('PUT', `/clients/${client.id}`, { ...client, redirectUris: [...client.redirectUris, returnUrl] });
+  let problem;
+  for (const { id, email, requestedAt } of requests) {
+    try {
+      const request = `${id} ${requestedAt}`;
+      if (!handled.has(request)) {
+        const find = async () => (await admin('GET', `/users?${new URLSearchParams({ email, exact: 'true' })}`))[0];
+        let user = await find();
+        if (!user) { await admin('POST', '/users', { username: email, email, emailVerified: false, enabled: true }); user = await find(); }
+        // Someone who can already sign in is not sent a link they did not need. "Forgot password" is there for them.
+        const canSignIn = (await admin('GET', `/users/${user.id}/credentials`)).length > 0 || (await admin('GET', `/users/${user.id}/federated-identity`)).length > 0;
+        // With VERIFY_EMAIL in the list, opening the link marks the address as verified. No second email follows.
+        if (!canSignIn) await admin('PUT', `/users/${user.id}/execute-actions-email?${new URLSearchParams({ client_id: audience, redirect_uri: returnUrl })}`, ['VERIFY_EMAIL', 'UPDATE_PASSWORD', 'UPDATE_PROFILE']);
+        handled.add(request);
+      }
+      await app('POST', `/accounts/${encodeURIComponent(id)}/done`);
+    } catch (error) { problem = error; }
+  }
+  if (problem) throw problem;
+}
+
 if (api) {
   process.on('SIGTERM', () => process.exit(0));
-  let problem;
-  for (;;) {
-    try { await copySettings(); problem = undefined; } catch (error) {
-      if (error.message !== problem) console.warn(`Could not copy the brand and email settings to Keycloak, trying again: ${error.message}`);
-      problem = error.message;
+  /** Runs a step over and over. A problem that stays the same is reported once. */
+  const keepDoing = async (what, step, every) => {
+    for (let problem; ; await new Promise((resolve) => setTimeout(resolve, every))) {
+      try { await step(); problem = undefined; } catch (error) {
+        if (error.message !== problem) console.warn(`Could not ${what}, trying again: ${error.message}`);
+        problem = error.message;
+      }
     }
-    await new Promise((resolve) => setTimeout(resolve, EVERY));
-  }
+  };
+  await Promise.all([keepDoing('copy the brand and email settings to Keycloak', copySettings, EVERY), keepDoing('create an account for an invited person', createAccounts, 5000)]);
 }

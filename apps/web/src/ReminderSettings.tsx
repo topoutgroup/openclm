@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { Save } from 'lucide-react';
-import type { CustomerEntity, DateReminders } from '@bytecrunch/contracts-domain';
+import type { CustomerEntity, DateReminders, SignerReminders } from '@bytecrunch/contracts-domain';
 import { api } from './api';
 import { BusyMark } from './components';
 
@@ -34,6 +34,33 @@ export function ReminderSettings({ entity, canManage, onSaved, onError }: { enti
     {canManage ? <footer>
       <button className="button button-accent" disabled={busy || !draft.roles.length || draft.daysBefore.length > 6 || key(draft) === key(entity.dateReminders)}>{busy ? <><BusyMark /> Saving…</> : <><Save /> Save reminders</>}</button>
       <span role="status">{saved ? 'Reminders saved.' : draft.daysBefore.length > 6 ? 'Choose up to six.' : ''}</span>
+    </footer> : <p>Only a company administrator can change this.</p>}
+  </form>;
+}
+
+const usualDaysAfter = [1, 3, 7, 14, 21, 30];
+export function SignerReminderSettings({ entity, canManage, onSaved, onError }: { entity: CustomerEntity; canManage: boolean; onSaved: (entity: CustomerEntity) => void; onError: (message: string | undefined) => void }) {
+  const [draft, setDraft] = useState<SignerReminders>(entity.signerReminders);
+  const [busy, setBusy] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const chosen = draft.daysAfter; const current = entity.signerReminders.daysAfter;
+  const days = [...new Set([...usualDaysAfter, ...current])].sort((a, b) => a - b);
+  const save = async (event: FormEvent) => {
+    event.preventDefault(); setBusy(true); onError(undefined);
+    try { const updated = await api.updateSignerReminders(draft); setDraft(updated.signerReminders); setSaved(true); onSaved(updated); }
+    catch (cause) { onError(cause instanceof Error ? cause.message : 'Could not save the reminders.'); }
+    finally { setBusy(false); }
+  };
+  return <form className="settings-form" onSubmit={(event) => void save(event)}>
+    <h2>Signature reminders</h2>
+    <p>Emailed to everyone who still has to sign, on both sides, counted from the day signatures were requested. They stop as soon as the person signs.</p>
+    <fieldset disabled={!canManage || busy}>
+      <fieldset className="webhook-events"><legend>Remind signers</legend>{days.map((value) => <label key={value}><input type="checkbox" checked={chosen.includes(value)} onChange={() => { setSaved(false); setDraft({ daysAfter: toggled(chosen, value) }); }} /><span>{value === 1 ? 'After 1 day' : `After ${value} days`}</span></label>)}</fieldset>
+    </fieldset>
+    {!chosen.length && <p>No reminders are sent.</p>}
+    {canManage ? <footer>
+      <button className="button button-accent" disabled={busy || chosen.length > 6 || [...chosen].sort((a, b) => a - b).join() === current.join()}>{busy ? <><BusyMark /> Saving…</> : <><Save /> Save signature reminders</>}</button>
+      <span role="status">{saved ? 'Reminders saved.' : chosen.length > 6 ? 'Choose up to six.' : ''}</span>
     </footer> : <p>Only a company administrator can change this.</p>}
   </form>;
 }

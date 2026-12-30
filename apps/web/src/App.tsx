@@ -60,7 +60,9 @@ import {
 } from "@bytecrunch/contracts-domain";
 import { readBrandImage } from './brand-image';
 import { confirmItsMe } from "./passkeys";
-import { ReminderSettings } from "./ReminderSettings";
+import { ReminderSettings, SignerReminderSettings } from "./ReminderSettings";
+import { MembershipInvitationPage } from "./MembershipInvitation";
+import { emailNote, useEmailStatuses } from "./email-status";
 import { SigningSettings } from "./SigningSettings";
 import {
   api,
@@ -2286,6 +2288,8 @@ function AgreementDetail({
   const owner = agreement.participants.find(
     (participant) => participant.id === agreement.createdByParticipantId,
   );
+  const outForSignature = ["out_for_signature", "partially_signed"].includes(agreement.status);
+  const [emailStatuses, setEmailStatus] = useEmailStatuses(agreement.id, canWrite);
   const ownerCanSign = Boolean(
     owner &&
     owner.status !== "signed" &&
@@ -2794,19 +2798,22 @@ function AgreementDetail({
                     {participant.email} · {participant.role} ·{" "}
                     {participant.status.replace("_", " ")}
                   </span>
+                  {participant.status !== "signed" && emailNote(emailStatuses[participant.id])}
                 </div>
                 {participant.status === "signed" ? (
                   <span className="signed">
                     <Check /> Signed
                   </span>
-                ) : ["draft", "in_review"].includes(agreement.status) &&
+                ) : canWrite &&
                   participant.id !== agreement.createdByParticipantId &&
-                  ["not_invited", "invited"].includes(participant.status) ? (
+                  (["draft", "in_review"].includes(agreement.status)
+                    ? ["not_invited", "invited"].includes(participant.status)
+                    : outForSignature && participant.role === "signatory" && !participant.externalPrincipalId && !participant.externalSubjectId) ? (
                   <button
                     disabled={Boolean(busy)}
                     onClick={() => {
                       const invite = () => void mutate(async () => {
-                        await api.invite(agreement.id, participant.id);
+                        setEmailStatus(participant.id, (await api.invite(agreement.id, participant.id)).emailStatus);
                         return api.agreement(agreement.id);
                       }, `invite-${participant.id}`);
                       // After the first invitation the document has already been sent.
@@ -2817,11 +2824,11 @@ function AgreementDetail({
                     {busy === `invite-${participant.id}` ? (
                       <>
                         <BusyMark />{" "}
-                        {participant.status === "invited"
+                        {participant.status !== "not_invited"
                           ? "Resending…"
                           : "Sending…"}
                       </>
-                    ) : participant.status === "invited" ? (
+                    ) : participant.status !== "not_invited" ? (
                       "Resend invite"
                     ) : (
                       "Send invite"
@@ -3311,110 +3318,6 @@ const entityRoles: EntityRole[] = [
 ];
 const entityRoleLabel = (role: EntityRole) => role.replace("_", " ");
 
-function MembershipInvitationPage() {
-  const token = new URLSearchParams(window.location.search).get("token");
-  const [preview, setPreview] = useState<{
-    entityName: string;
-    emailHint: string;
-    roles: EntityRole[];
-    expiresAt: string;
-  }>();
-  const [error, setError] = useState<string>();
-  const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    if (!token) {
-      setError("The membership invitation token is missing.");
-      return;
-    }
-    void api
-      .previewEntityMemberInvitation(token)
-      .then(setPreview)
-      .catch((cause) =>
-        setError(
-          cause instanceof Error
-            ? cause.message
-            : "The invitation could not be opened.",
-        ),
-      );
-  }, [token]);
-  async function accept() {
-    if (!token) return;
-    try {
-      setBusy(true);
-      setError(undefined);
-      const result = await api.acceptEntityMemberInvitation(token);
-      api.selectEntity(result.entity.id);
-      window.location.assign("/");
-    } catch (cause) {
-      setError(
-        cause instanceof Error
-          ? cause.message
-          : "The invitation could not be accepted.",
-      );
-    } finally {
-      setBusy(false);
-    }
-  }
-  const returnTo = `${window.location.pathname}${window.location.search}`;
-  return (
-    <main className="membership-invitation">
-      <section>
-        <ProductLogo compact />
-        <span className="bc-eyebrow bc-text-orange">
-          // CUSTOMER ENTITY INVITATION
-        </span>
-        {preview ? (
-          <>
-            <h1>Join {preview.entityName}</h1>
-            <p>
-              This invitation grants{" "}
-              <strong>{preview.roles.map(entityRoleLabel).join(", ")}</strong>{" "}
-              access to the customer entity. Sign in as{" "}
-              <strong>{preview.emailHint}</strong> to accept it.
-            </p>
-            <div className="membership-invite-actions">
-              <button
-                disabled={busy}
-                className="button button-accent"
-                onClick={() => void accept()}
-              >
-                {busy ? (
-                  <>
-                    <BusyMark /> Accepting…
-                  </>
-                ) : (
-                  <>
-                    Accept invitation <ArrowRight />
-                  </>
-                )}
-              </button>
-              <a
-                className="button button-secondary"
-                href={api.loginUrlFor(returnTo)}
-              >
-                Sign in with SSO
-              </a>
-            </div>
-            <small>
-              Expires {new Date(preview.expiresAt).toLocaleString()}
-            </small>
-          </>
-        ) : !error ? (
-          <div className="portal-loading">
-            <BusyMark />
-          </div>
-        ) : null}
-        {error && <div className="inline-error">{error}</div>}
-        {error?.toLowerCase().includes("sign in") && (
-          <a className="button button-accent" href={api.loginUrlFor(returnTo)}>
-            Sign in with the invited email <ArrowRight />
-          </a>
-        )}
-      </section>
-    </main>
-  );
-}
-
 function MemberSettings({
   user,
   onError,
@@ -3613,6 +3516,7 @@ function MemberSettings({
                     {invitation.roles.map(entityRoleLabel).join(", ")} · expires{" "}
                     {new Date(invitation.expiresAt).toLocaleDateString()}
                   </small>
+                  {emailNote(invitation.emailStatus)}
                 </span>
                 <b>invited</b>
               </div>
@@ -3969,7 +3873,7 @@ function CompanySettings({ entity, canManage, onSaved, onError }: { entity: Cust
       </form>
       </div>
       <div {...panel('positions')}><PositionSettings canManage={canManage} onError={onError} /></div>
-      <div {...panel('reminders')}><ReminderSettings entity={entity} canManage={canManage} onSaved={onSaved} onError={onError} /></div>
+      <div {...panel('reminders')}><ReminderSettings entity={entity} canManage={canManage} onSaved={onSaved} onError={onError} /><SignerReminderSettings entity={entity} canManage={canManage} onSaved={onSaved} onError={onError} /></div>
       <div {...panel('signing')}><SigningSettings entity={entity} canManage={canManage} onSaved={onSaved} onError={onError} /></div>
       {canManage && <div {...panel('integrations')}>
       <IntegrationSetupGuide entity={entity} refreshKey={integrationRevision} onNavigate={navigate} />

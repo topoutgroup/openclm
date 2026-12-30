@@ -72,6 +72,12 @@ Expiry and renewal dates (`keyDates` on agreements) are private to the sender, a
 
 An hourly check (`apps/api/src/date-reminders.ts`, run from the list in `hourly-checks.ts`) queues a notification and an email before a signed contract expires or renews. Each company chooses the lead times and which roles get them (`dateReminders` on the company, 60, 30 and 7 days by default). The id of a reminder is derived from the contract, date, lead time and recipient, so restarts and several API instances never send one twice. Days are counted in UTC.
 
+The same hourly list runs `signer-reminders.ts`, which reminds people who still have to sign (`signerReminders` on the company, 3, 7 and 14 days after signatures were requested by default). Someone who has not opened their invitation gets a new link, which replaces the old one; anyone else gets a notification and an email that leads to their inbox. Nothing is sent more than seven days after the last step, to people who were never invited, or to people who sign inside a connected app.
+
+## Outgoing email
+
+Notification emails wait in `notification_outbox`. Emails that carry a link or code (invitations, access links, sign-in codes, security notices) go through `email_outbox` (`apps/api/src/email-queue.ts`). The first attempt is made at once, and later ones follow after 10 seconds, then at doubling intervals of up to an hour, until the link or code expires or two days have passed. The contents are encrypted with `PLUGIN_ENCRYPTION_KEY` and removed once the email is sent or given up. An email is dropped if its link was replaced meanwhile, and not retried if the server refuses the address. The status of the latest email is shown next to each invitation.
+
 ## Signing boundary
 
 Signature orchestration runs through a provider interface. Opening signing freezes immutable JSON and PDF artifacts; every signer record binds the content hash, frozen PDF hash, and envelope ID. Execution renders the adopted marks and an electronic completion page into the document, applies a PAdES-B-B detached CMS organizational seal, verifies the ByteRange and CMS signature, and stores a sealed PDF, standalone completion certificate, validation report, and manifest. Finalization can resume idempotently after an adjacent storage/seal outage.

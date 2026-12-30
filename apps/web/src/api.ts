@@ -17,6 +17,7 @@ import {
   EntityMemberInvitationSchema,
   AccountSchema,
   EntityRoleSchema,
+  EmailStatusSchema,
   PublicPluginInstallationSchema,
   PublicIntegrationSchema,
   PluginKeySchema,
@@ -35,6 +36,7 @@ import {
   UpdateInstallationSettingsSchema,
   type PasskeyProof,
   type DateReminders,
+  type SignerReminders,
   type SigningSettings,
   type UpdateEmailSettings,
   ExternalContractSchema,
@@ -72,7 +74,7 @@ const EntityMemberListSchema = z.object({
   members: z.array(
     z.object({ membership: EntityMembershipSchema, account: AccountSchema }),
   ),
-  invitations: z.array(EntityMemberInvitationSchema.omit({ tokenHash: true })),
+  invitations: z.array(EntityMemberInvitationSchema.omit({ tokenHash: true, signInAccount: true }).extend({ emailStatus: EmailStatusSchema.optional() })),
 });
 const PasskeySchema = z.object({
   id: z.string(),
@@ -97,6 +99,7 @@ export type PasskeyOverview = z.infer<typeof PasskeyOverviewSchema>;
 const SigningPromptSchema = z.object({ required: z.boolean(), hasPasskey: z.boolean(), prompt: PasskeyOptionsSchema.nullable() });
 export type SigningPrompt = z.infer<typeof SigningPromptSchema>;
 export type PasskeyPrompt = z.infer<typeof PasskeyOptionsSchema>;
+const AccountRequestSchema = z.enum(["none", "working", "done", "failed"]);
 const InvitationResponseSchema = z.object({
   id: z.string(),
   tenantId: z.string(),
@@ -107,6 +110,7 @@ const InvitationResponseSchema = z.object({
   expiresAt: z.string(),
   createdAt: z.string(),
   acceptedAt: z.string().nullable(),
+  emailStatus: EmailStatusSchema.optional(),
 });
 const AgreementArtifactSchema = z.object({
   id: z.string(),
@@ -243,6 +247,7 @@ export const api = {
   companyPositions: () => request("/v1/entity/positions", CompanyPositionsSchema),
   saveCompanyPositions: (input: UpdateCompanyPositions) => request("/v1/entity/positions", CompanyPositionsSchema, { method: "PUT", body: JSON.stringify(input) }),
   updateDateReminders: (reminders: DateReminders) => request("/v1/entity/date-reminders", CustomerEntitySchema, { method: "PUT", body: JSON.stringify(reminders) }),
+  updateSignerReminders: (reminders: SignerReminders) => request("/v1/entity/signer-reminders", CustomerEntitySchema, { method: "PUT", body: JSON.stringify(reminders) }),
   updateEntityProfile: (profile: { legalName: string; businessAddress: string | null; registrationNumber: string | null; jurisdiction: string | null }) =>
     request("/v1/entity/profile", CustomerEntitySchema, { method: "PUT", body: JSON.stringify(profile) }),
   updateEmailSettings: (settings: UpdateEmailSettings) => request("/v1/installation/email", InstallationViewSchema, { method: "PUT", body: JSON.stringify(settings) }),
@@ -277,7 +282,8 @@ export const api = {
   inviteEntityMember: (input: { email: string; roles: EntityRole[] }) =>
     request(
       "/v1/entity-members/invitations",
-      EntityMemberInvitationSchema.omit({ tokenHash: true }).extend({
+      EntityMemberInvitationSchema.omit({ tokenHash: true, signInAccount: true }).extend({
+        emailStatus: EmailStatusSchema.optional(),
         invitationUrl: z.string().url().optional(),
       }),
       { method: "POST", body: JSON.stringify(input) },
@@ -299,8 +305,12 @@ export const api = {
         emailHint: z.string(),
         roles: z.array(EntityRoleSchema),
         expiresAt: z.string(),
+        canCreateAccount: z.boolean(),
+        accountRequest: AccountRequestSchema,
       }),
     ),
+  requestMemberAccount: (token: string) =>
+    request("/public/entity-member-invitations/account", z.object({ accountRequest: AccountRequestSchema }), { method: "POST", body: JSON.stringify({ token }) }),
   acceptEntityMemberInvitation: (token: string) =>
     request(
       "/v1/entity-member-invitations/accept",
@@ -520,6 +530,7 @@ export const api = {
   removePasskey: (id: string, proof?: PasskeyProof) => request(`/v1/passkeys/${encodeURIComponent(id)}/remove`, PasskeyOverviewSchema, { method: "POST", body: JSON.stringify({ proof }) }),
   updateSigningRule: (requireStrongSigning: boolean, proof?: PasskeyProof) => request("/v1/entity/signing", CustomerEntitySchema, { method: "PUT", body: JSON.stringify({ requireStrongSigning, proof }) }),
   resetMemberPasskeys: (membershipId: string, proof?: PasskeyProof) => request(`/v1/entity-members/${encodeURIComponent(membershipId)}/reset-passkeys`, z.object({ removed: z.number() }), { method: "POST", body: JSON.stringify({ proof }) }),
+  invitations: (agreementId: string) => request(`/v1/agreements/${agreementId}/invitations`, z.array(InvitationResponseSchema)),
   invite: (agreementId: string, participantId: string) =>
     request(
       `/v1/agreements/${agreementId}/participants/${participantId}/invite`,
