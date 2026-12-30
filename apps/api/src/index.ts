@@ -1,6 +1,7 @@
 import { serve } from '@hono/node-server';
 import { createApp, migrateTenantAgreements } from './app.js';
 import { config } from './config.js';
+import { startHourlyChecks } from './hourly-checks.js';
 import { MemoryRepository, PostgresRepository } from './repository.js';
 import { startNotificationWorker } from './notifications.js';
 import { startWebhookWorker } from './webhooks.js';
@@ -10,6 +11,7 @@ await repository.init();
 const migratedAgreements = await migrateTenantAgreements(repository, 'bytecrunch');
 if (migratedAgreements) console.log(`Migrated ${migratedAgreements} agreement${migratedAgreements === 1 ? '' : 's'} to resolved party variables.`);
 startNotificationWorker(repository);
+startHourlyChecks(repository);
 startWebhookWorker(repository);
 
 serve({ fetch: createApp(repository).fetch, port: config.PORT }, (info) => {

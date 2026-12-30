@@ -90,7 +90,7 @@ describe('contracts API vertical slice', () => {
   it('claims deliveries once and lets entity administrators inspect and replay email dead letters', async () => {
     const repository = new MemoryRepository(); await repository.init(); const app = createApp(repository); const createdAt = new Date().toISOString();
     await repository.createNotification(
-      { id: 'note_delivery_test', tenantId: 'bytecrunch', recipientPersonId: 'person_delivery_test', recipientEmail: 'recipient@example.com', type: 'review.assigned', title: 'Review ready', body: 'Please review.', agreementId: 'agr_delivery_test', threadId: null, actorName: 'Admin', readAt: null, createdAt },
+      { id: 'note_delivery_test', tenantId: 'bytecrunch', recipientPersonId: 'person_delivery_test', recipientEmail: 'recipient@example.com', type: 'review.assigned', title: 'Review ready', body: 'Please review.', agreementId: 'agr_delivery_test', externalContractId: null, threadId: null, actorName: 'Admin', readAt: null, createdAt },
       { tenantId: null, id: 'out_delivery_test', notificationId: 'note_delivery_test', recipientEmail: 'recipient@example.com', subject: 'Review ready', body: 'Please review.', actionUrl: 'http://localhost:3000/invite', status: 'pending', attempts: 0, nextAttemptAt: createdAt, lastError: null, createdAt, deliveredAt: null },
     );
     const firstClaim = await repository.claimPendingOutbox(1); const secondClaim = await repository.claimPendingOutbox(1);

@@ -478,7 +478,7 @@ export function createApp(repository: Repository): Hono {
       : path.startsWith('/v1/external-contracts') ? (method === 'GET' ? 'agreements.read' : method === 'DELETE' ? 'entity.manage' : 'agreements.write')
       : path.startsWith('/v1/notifications') ? 'agreements.read'
       : path === '/v1/entity/positions' ? (method === 'GET' ? 'agreements.read' : 'entity.manage')
-      : path === '/v1/entity/profile' ? 'entity.manage'
+      : path === '/v1/entity/profile' || path === '/v1/entity/date-reminders' ? 'entity.manage'
       : path.startsWith('/v1/integrations') || path.startsWith('/v1/webhooks') || path.startsWith('/v1/webhook-deliveries') || path.startsWith('/v1/notification-deliveries') ? 'entity.manage'
       : path.startsWith('/v1/entity-members') ? 'members.manage'
       : path.startsWith('/v1/entity/branding') || path === '/v1/entity/signing' ? 'entity.manage'
