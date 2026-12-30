@@ -39,6 +39,9 @@ import {
   type SignerReminders,
   type SigningSettings,
   type UpdateEmailSettings,
+  ContractDeletionResultSchema,
+  ContractDeletionSchema,
+  type ContractRef,
   ExternalContractSchema,
   type CreateExternalContract,
   CompanyPositionsSchema,
@@ -175,11 +178,12 @@ async function request<T>(
   return schema.parse(data);
 }
 
-async function fetchFile(path: string): Promise<{ blob: Blob; fileName?: string }> {
+async function fetchFile(path: string, body?: unknown): Promise<{ blob: Blob; fileName?: string }> {
   const activeEntityId = localStorage.getItem("bc-contracts-active-entity");
   const response = await fetch(`${API_URL}${path}`, {
     credentials: "include",
-    headers: activeEntityId ? { "x-bytecrunch-entity-id": activeEntityId } : {},
+    headers: { ...(body === undefined ? {} : { "content-type": "application/json" }), ...(activeEntityId ? { "x-bytecrunch-entity-id": activeEntityId } : {}) },
+    ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }),
   });
   if (!response.ok) {
     const error = z
@@ -195,8 +199,8 @@ async function fetchFile(path: string): Promise<{ blob: Blob; fileName?: string 
   return { blob: await response.blob(), ...(fileName ? { fileName } : {}) };
 }
 
-async function download(path: string): Promise<void> {
-  const { blob, fileName = "agreement-artifact" } = await fetchFile(path);
+async function download(path: string, body?: unknown): Promise<void> {
+  const { blob, fileName = "agreement-artifact" } = await fetchFile(path, body);
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
@@ -389,6 +393,10 @@ export const api = {
       method: "POST",
       body: JSON.stringify(input),
     }),
+  exportContracts: (contracts: ContractRef[]) => download("/v1/contracts/export", { contracts }),
+  checkContractDeletion: (contracts: ContractRef[]) => request("/v1/contracts/delete/check", z.array(ContractDeletionResultSchema), { method: "POST", body: JSON.stringify({ contracts }) }),
+  deleteContracts: (contracts: ContractRef[]) => request("/v1/contracts/delete", z.array(ContractDeletionResultSchema), { method: "POST", body: JSON.stringify({ contracts, confirmation: "DELETE_PERMANENTLY" }) }),
+  contractDeletions: () => request("/v1/contracts/deletions", z.array(ContractDeletionSchema)),
   externalContracts: () => request("/v1/external-contracts", z.array(ExternalContractSchema)),
   createExternalContract: (input: CreateExternalContract) => request("/v1/external-contracts", ExternalContractSchema, { method: "POST", body: JSON.stringify(input) }),
   updateExternalContract: (id: string, input: UpdateExternalContract) => request(`/v1/external-contracts/${id}`, ExternalContractSchema, { method: "PUT", body: JSON.stringify(input) }),

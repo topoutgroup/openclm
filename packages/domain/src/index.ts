@@ -755,6 +755,33 @@ export const ExternalContractSchema = ExternalContractDetailsSchema.extend({
 });
 export type ExternalContract = z.infer<typeof ExternalContractSchema>;
 
+export const MAX_CONTRACTS_PER_REQUEST = 500;
+export const ContractKindSchema = z.enum(['agreement', 'external']);
+const ContractRefSchema = z.object({ kind: ContractKindSchema, id: z.string().min(1).max(200) });
+export type ContractRef = z.infer<typeof ContractRefSchema>;
+/** Agreements made here and contracts signed elsewhere, picked together. */
+export const SelectedContractsSchema = z.object({
+  contracts: z.array(ContractRefSchema).min(1).max(MAX_CONTRACTS_PER_REQUEST)
+    .refine((items) => new Set(items.map((item) => `${item.kind}:${item.id}`)).size === items.length, { message: 'Name each contract once.' }),
+});
+export type SelectedContracts = z.infer<typeof SelectedContractsSchema>;
+export const DeleteContractsSchema = SelectedContractsSchema.extend({ confirmation: z.literal('DELETE_PERMANENTLY') });
+/** `reason` says why a contract has to stay, and is null when it can be, or was, deleted. */
+export const ContractDeletionResultSchema = ContractRefSchema.extend({ title: z.string().nullable(), reason: z.string().nullable() });
+export type ContractDeletionResult = z.infer<typeof ContractDeletionResultSchema>;
+/** What is kept after a contract is deleted: enough to show what it was and who removed it, and none of its content. */
+export const ContractDeletionSchema = z.object({
+  id: z.string().min(1), tenantId: z.string().min(1), kind: ContractKindSchema, contractId: z.string().min(1),
+  title: z.string(), counterparty: z.string().nullable(),
+  /** The agreement's last status. Null for a contract signed elsewhere. */
+  status: AgreementStatusSchema.nullable(),
+  signedOn: z.iso.date().nullable(),
+  /** Digest of the signed PDF, so a copy held by someone else can still be recognised. */
+  fileSha256: z.string().length(64).nullable(),
+  deletedBy: z.string().min(1), deletedAt: z.string().datetime(),
+});
+export type ContractDeletion = z.infer<typeof ContractDeletionSchema>;
+
 const positionText = z.string().trim().max(2000).nullable().default(null);
 /** What the company wants on one contract topic. Internal: the other party must never see any of it. */
 export const CompanyPositionSchema = z.object({

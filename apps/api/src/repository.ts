@@ -1,11 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { Pool } from 'pg';
+import { Pool, type PoolClient } from 'pg';
 import {
   AgreementSchema,
   ExternalContractSchema,
   CompanyPositionsSchema,
   type CompanyPositions,
   type ExternalContract,
+  ContractDeletionSchema,
+  type ContractDeletion,
   type KeyDates,
   InvitationSchema,
   PersonSchema,
@@ -87,6 +89,19 @@ export interface StoredDocument {
   contentBase64: string | null;
 }
 
+/** A deletion, with the storage keys still to be removed. The keys are saved with it, so a crash cannot leave files nobody knows about. */
+export type StoredDeletion = ContractDeletion & { pendingFiles: string[] };
+/** Everything that decides whether an agreement may be deleted, read together. */
+export interface AgreementDeletionState {
+  agreement: Agreement;
+  artifacts: AgreementArtifact[];
+  evidence: SignatureEvidence[];
+  /** Emails and webhooks about it that are still waiting to be sent. */
+  unsent: number;
+}
+/** Looks at the agreement as it is at that moment. A string is the reason it has to stay. */
+export type DecideDeletion = (state: AgreementDeletionState) => string | { deletion: ContractDeletion; event: AgreementAuditEvent };
+
 export interface DeliveryQueueStats {
   notification: { pending: number; failed: number; deadLetter: number; oldestQueuedAt: string | null };
   webhook: { pending: number; failed: number; deadLetter: number; oldestQueuedAt: string | null };
@@ -120,7 +135,14 @@ export interface Repository {
   /** Stores the record and its file together. Leave `file` out to keep the stored one; null removes it. */
   saveExternalContract(contract: ExternalContract, file?: StoredDocument | null): Promise<void>;
   getExternalContractFile(tenantId: string, id: string): Promise<StoredDocument | undefined>;
-  deleteExternalContract(tenantId: string, id: string): Promise<void>;
+  /** Deletes the record and logs it. Returns undefined if it was already gone. */
+  deleteExternalContract(deletion: ContractDeletion): Promise<StoredDeletion | undefined>;
+  getAgreementDeletionState(tenantId: string, id: string): Promise<AgreementDeletionState | undefined>;
+  /** Deletes the agreement and everything stored about it, except its audit events. Returns the reason if it has to stay, or undefined if it was already gone. */
+  deleteAgreement(tenantId: string, id: string, decide: DecideDeletion): Promise<StoredDeletion | string | undefined>;
+  listContractDeletions(tenantId: string, limit: number): Promise<ContractDeletion[]>;
+  listDeletionsWithFiles(limit: number): Promise<StoredDeletion[]>;
+  saveDeletionFiles(id: string, pendingFiles: string[]): Promise<void>;
   listAgreements(tenantId: string): Promise<Agreement[]>;
   getAgreement(tenantId: string, id: string): Promise<Agreement | undefined>;
   findAgreementByVerificationCode(code: string): Promise<Agreement | undefined>;
@@ -241,6 +263,10 @@ export function knownFields(text: string, fields: AgreementFields): AgreementFie
   if (unknown.length) throw new Error(`This document has no field named ${unknown.join(', ')}.`);
   return Object.fromEntries(Object.entries(fields).filter(([, value]) => value.trim()));
 }
+const storageKeys = (files: Array<{ storageKey: string | null } | undefined>) => files.flatMap((file) => file?.storageKey ? [file.storageKey] : []);
+const documentsOf = (agreement: Agreement) => [...new Set([agreement.document?.sha256, agreement.documentDraft?.sha256].filter((sha256) => sha256 !== undefined))];
+const isUnsent = (item: { status: WebhookDelivery['status'] }) => ['pending', 'sending', 'failed'].includes(item.status);
+const webhookIsAbout = (item: WebhookDelivery, agreementId: string) => item.payload.includes(`"agreementId":"${agreementId}"`);
 function assertSigningWriteIsCurrent(stored: Agreement, incoming: Agreement): void {
   if (stored.revision !== incoming.revision || stored.contentSha256 !== incoming.contentSha256 || stored.signingEnvelope?.id !== incoming.signingEnvelope?.id) throw new Error('The signing revision changed. Refresh the agreement before signing.');
   for (const storedParticipant of stored.participants.filter((item) => item.signature)) {
@@ -256,6 +282,7 @@ export class MemoryRepository implements Repository {
   protected companyPositions = new Map<string, CompanyPositions>();
   protected externalContracts = new Map<string, ExternalContract>();
   protected externalContractFiles = new Map<string, StoredDocument>();
+  protected contractDeletions: StoredDeletion[] = [];
   protected agreements: Agreement[] = [];
   protected webhooks: WebhookEndpoint[] = [];
   protected webhookDeliveries: WebhookDelivery[] = [];
@@ -341,9 +368,56 @@ export class MemoryRepository implements Repository {
   async getExternalContractFile(tenantId: string, id: string): Promise<StoredDocument | undefined> {
     return await this.getExternalContract(tenantId, id) ? structuredClone(this.externalContractFiles.get(id)) : undefined;
   }
-  async deleteExternalContract(tenantId: string, id: string): Promise<void> {
-    if (await this.getExternalContract(tenantId, id)) { this.externalContracts.delete(id); this.externalContractFiles.delete(id); }
+  async deleteExternalContract(deletion: ContractDeletion): Promise<StoredDeletion | undefined> {
+    const { tenantId, contractId: id } = deletion;
+    if (this.externalContracts.get(id)?.tenantId !== tenantId) return undefined;
+    const stored = { ...ContractDeletionSchema.parse(deletion), pendingFiles: storageKeys([this.externalContractFiles.get(id)]) };
+    this.externalContracts.delete(id); this.externalContractFiles.delete(id); this.contractDeletions.push(stored);
+    return structuredClone(stored);
   }
+
+  async getAgreementDeletionState(tenantId: string, id: string): Promise<AgreementDeletionState | undefined> {
+    const agreement = this.agreements.find((item) => item.tenantId === tenantId && item.id === id);
+    if (!agreement) return undefined;
+    const notes = new Set(this.notifications.filter((item) => item.agreementId === id).map((item) => item.id));
+    return structuredClone({
+      agreement, artifacts: this.agreementArtifacts.filter((item) => item.agreementId === id), evidence: this.signatureEvidence.filter((item) => item.agreementId === id),
+      unsent: this.notificationOutbox.filter((item) => notes.has(item.notificationId) && isUnsent(item)).length + this.webhookDeliveries.filter((item) => webhookIsAbout(item, id) && isUnsent(item)).length,
+    });
+  }
+
+  async deleteAgreement(tenantId: string, id: string, decide: DecideDeletion): Promise<StoredDeletion | string | undefined> {
+    const state = await this.getAgreementDeletionState(tenantId, id);
+    if (!state) return undefined;
+    const decision = decide(state); if (typeof decision === 'string') return decision;
+    this.agreements = this.agreements.filter((item) => item.id !== id);
+    const documents = documentsOf(state.agreement).filter((sha256) => !this.templates.some((item) => item.id.startsWith(`${tenantId}:`) && item.document?.sha256 === sha256)
+      && !this.agreements.some((item) => item.tenantId === tenantId && documentsOf(item).includes(sha256)));
+    const stored = { ...ContractDeletionSchema.parse(decision.deletion), pendingFiles: storageKeys([...state.artifacts, ...documents.map((sha256) => this.documents.get(`${tenantId}:${sha256}`))]) };
+    for (const sha256 of documents) this.documents.delete(`${tenantId}:${sha256}`);
+    const notes = new Set(this.notifications.filter((item) => item.agreementId === id).map((item) => item.id));
+    this.agreementArtifacts = this.agreementArtifacts.filter((item) => item.agreementId !== id);
+    this.signatureEvidence = this.signatureEvidence.filter((item) => item.agreementId !== id);
+    const invited = new Set(this.invitations.filter((item) => item.agreementId === id).map((item) => item.id));
+    this.emailOutbox = this.emailOutbox.filter((item) => !item.subjectId || !invited.has(item.subjectId));
+    this.invitations = this.invitations.filter((item) => item.agreementId !== id);
+    const access = new Set(this.agreementAccess.filter((item) => item.agreementId === id).map((item) => item.id));
+    this.accessChallenges = this.accessChallenges.filter((item) => !access.has(item.agreementAccessId));
+    this.agreementAccess = this.agreementAccess.filter((item) => !access.has(item.id));
+    this.integrationSessions = this.integrationSessions.filter((item) => item.agreementId !== id);
+    this.passkeyChallenges = this.passkeyChallenges.filter((item) => item.signing?.agreementId !== id);
+    this.notificationOutbox = this.notificationOutbox.filter((item) => !notes.has(item.notificationId));
+    this.notifications = this.notifications.filter((item) => !notes.has(item.id));
+    this.webhookDeliveries = this.webhookDeliveries.filter((item) => !webhookIsAbout(item, id));
+    this.agreementAuditEvents.push(AgreementAuditEventSchema.parse(decision.event)); this.contractDeletions.push(stored);
+    return structuredClone(stored);
+  }
+
+  async listContractDeletions(tenantId: string, limit: number): Promise<ContractDeletion[]> {
+    return this.contractDeletions.filter((item) => item.tenantId === tenantId).sort((a, b) => b.deletedAt.localeCompare(a.deletedAt)).slice(0, limit).map((item) => ContractDeletionSchema.parse(item));
+  }
+  async listDeletionsWithFiles(limit: number): Promise<StoredDeletion[]> { return structuredClone(this.contractDeletions.filter((item) => item.pendingFiles.length).slice(0, limit)); }
+  async saveDeletionFiles(id: string, pendingFiles: string[]): Promise<void> { const deletion = this.contractDeletions.find((item) => item.id === id); if (deletion) deletion.pendingFiles = [...pendingFiles]; }
 
   async listAgreements(tenantId: string): Promise<Agreement[]> {
     return this.agreements.filter((agreement) => agreement.tenantId === tenantId).map((agreement) => structuredClone(agreement));
@@ -675,6 +749,10 @@ export class PostgresRepository extends MemoryRepository {
       CREATE TABLE IF NOT EXISTS external_contract_files (
         contract_id text PRIMARY KEY REFERENCES external_contracts (id) ON DELETE CASCADE, tenant_id text NOT NULL, payload jsonb NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS contract_deletions (
+        id text PRIMARY KEY, tenant_id text NOT NULL, payload jsonb NOT NULL, pending_files text[] NOT NULL DEFAULT '{}', deleted_at timestamptz NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS contract_deletions_tenant_idx ON contract_deletions (tenant_id, deleted_at DESC);
       CREATE TABLE IF NOT EXISTS agreements (
         id text PRIMARY KEY, tenant_id text NOT NULL, payload jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT now()
       );
@@ -849,8 +927,85 @@ export class PostgresRepository extends MemoryRepository {
     return result.rows[0]?.payload as StoredDocument | undefined;
   }
 
-  override async deleteExternalContract(tenantId: string, id: string): Promise<void> {
-    await this.pool.query('DELETE FROM external_contracts WHERE tenant_id = $1 AND id = $2', [tenantId, id]);
+  private async transaction<T>(work: (client: PoolClient) => Promise<T>): Promise<T> {
+    const client = await this.pool.connect();
+    try { await client.query('BEGIN'); const result = await work(client); await client.query('COMMIT'); return result; }
+    catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
+  }
+
+  private async logDeletion(client: PoolClient, deletion: ContractDeletion, files: Array<{ storageKey: string | null } | undefined>): Promise<StoredDeletion> {
+    const parsed = ContractDeletionSchema.parse(deletion); const pendingFiles = storageKeys(files);
+    await client.query('INSERT INTO contract_deletions (id, tenant_id, payload, pending_files, deleted_at) VALUES ($1, $2, $3, $4, $5)', [parsed.id, parsed.tenantId, JSON.stringify(parsed), pendingFiles, parsed.deletedAt]);
+    return { ...parsed, pendingFiles };
+  }
+
+  override async deleteExternalContract(deletion: ContractDeletion): Promise<StoredDeletion | undefined> {
+    const key = [deletion.tenantId, deletion.contractId];
+    return this.transaction(async (client) => {
+      const locked = await client.query('SELECT id FROM external_contracts WHERE tenant_id = $1 AND id = $2 FOR UPDATE', key);
+      if (!locked.rows[0]) return undefined;
+      const file = await client.query('SELECT payload FROM external_contract_files WHERE tenant_id = $1 AND contract_id = $2', key);
+      await client.query('DELETE FROM external_contracts WHERE tenant_id = $1 AND id = $2', key);
+      return this.logDeletion(client, deletion, [file.rows[0]?.payload as StoredDocument | undefined]);
+    });
+  }
+
+  private async deletionState(client: Pool | PoolClient, tenantId: string, id: string, lock = ''): Promise<AgreementDeletionState | undefined> {
+    const key = [tenantId, id];
+    const found = await client.query(`SELECT payload FROM agreements WHERE tenant_id = $1 AND id = $2 ${lock}`, key);
+    if (!found.rows[0]) return undefined;
+    const artifacts = await client.query('SELECT payload FROM agreement_artifacts WHERE tenant_id = $1 AND agreement_id = $2', key);
+    const evidence = await client.query('SELECT payload FROM signature_evidence WHERE tenant_id = $1 AND agreement_id = $2', key);
+    const unsent = await client.query(`SELECT
+      (SELECT count(*) FROM notification_outbox AS outbox JOIN notifications AS note ON note.id = outbox.notification_id WHERE note.tenant_id = $1 AND note.payload->>'agreementId' = $2 AND outbox.status IN ('pending','sending','failed'))
+      + (SELECT count(*) FROM webhook_deliveries WHERE tenant_id = $1 AND status IN ('pending','sending','failed') AND strpos(payload->>'payload', $3) > 0) AS total`, [...key, `"agreementId":"${id}"`]);
+    return {
+      agreement: AgreementSchema.parse(found.rows[0].payload), artifacts: artifacts.rows.map((row) => AgreementArtifactSchema.parse(row.payload)),
+      evidence: evidence.rows.map((row) => SignatureEvidenceSchema.parse(row.payload)), unsent: Number(unsent.rows[0].total),
+    };
+  }
+
+  override async getAgreementDeletionState(tenantId: string, id: string): Promise<AgreementDeletionState | undefined> { return this.deletionState(this.pool, tenantId, id); }
+
+  override async deleteAgreement(tenantId: string, id: string, decide: DecideDeletion): Promise<StoredDeletion | string | undefined> {
+    return this.transaction(async (client) => {
+      const state = await this.deletionState(client, tenantId, id, 'FOR UPDATE');
+      if (!state) return undefined;
+      const decision = decide(state); if (typeof decision === 'string') return decision;
+      const key = [tenantId, id];
+      await client.query("DELETE FROM notification_outbox WHERE notification_id IN (SELECT id FROM notifications WHERE tenant_id = $1 AND payload->>'agreementId' = $2)", key);
+      await client.query("DELETE FROM notifications WHERE tenant_id = $1 AND payload->>'agreementId' = $2", key);
+      await client.query("DELETE FROM webhook_deliveries WHERE tenant_id = $1 AND strpos(payload->>'payload', $2) > 0", [tenantId, `"agreementId":"${id}"`]);
+      await client.query('DELETE FROM email_outbox WHERE subject_id IN (SELECT id FROM invitations WHERE tenant_id = $1 AND agreement_id = $2)', key);
+      for (const table of ['agreement_artifacts', 'signature_evidence', 'invitations']) await client.query(`DELETE FROM ${table} WHERE tenant_id = $1 AND agreement_id = $2`, key);
+      await client.query("DELETE FROM access_challenges WHERE payload->>'agreementAccessId' IN (SELECT id FROM agreement_access WHERE agreement_id = $1)", [id]);
+      await client.query('DELETE FROM agreement_access WHERE agreement_id = $1', [id]);
+      await client.query("DELETE FROM integration_sessions WHERE tenant_id = $1 AND payload->>'agreementId' = $2", key);
+      await client.query("DELETE FROM passkey_challenges WHERE payload->'signing'->>'agreementId' = $1", [id]);
+      await client.query('DELETE FROM agreements WHERE tenant_id = $1 AND id = $2', key);
+      // A Word file is shared by everything with the same bytes, such as the template it came from.
+      const documents = await client.query(`DELETE FROM documents AS document WHERE tenant_id = $1 AND sha256 = ANY($2)
+        AND NOT EXISTS (SELECT 1 FROM templates WHERE tenant_id = $1 AND payload->'document'->>'sha256' = document.sha256)
+        AND NOT EXISTS (SELECT 1 FROM agreements WHERE tenant_id = $1 AND document.sha256 IN (payload->'document'->>'sha256', payload->'documentDraft'->>'sha256'))
+        RETURNING payload`, [tenantId, documentsOf(state.agreement)]);
+      const event = AgreementAuditEventSchema.parse(decision.event);
+      await client.query('INSERT INTO agreement_audit_events (id,tenant_id,agreement_id,event_type,payload,created_at) VALUES ($1,$2,$3,$4,$5,$6)', [event.id, event.tenantId, event.agreementId, event.type, JSON.stringify(event), event.createdAt]);
+      return this.logDeletion(client, decision.deletion, [...state.artifacts, ...documents.rows.map((row) => row.payload as StoredDocument)]);
+    });
+  }
+
+  override async listContractDeletions(tenantId: string, limit: number): Promise<ContractDeletion[]> {
+    const result = await this.pool.query('SELECT payload FROM contract_deletions WHERE tenant_id = $1 ORDER BY deleted_at DESC LIMIT $2', [tenantId, limit]);
+    return result.rows.map((row) => ContractDeletionSchema.parse(row.payload));
+  }
+
+  override async listDeletionsWithFiles(limit: number): Promise<StoredDeletion[]> {
+    const result = await this.pool.query("SELECT payload, pending_files FROM contract_deletions WHERE pending_files <> '{}' ORDER BY deleted_at LIMIT $1", [limit]);
+    return result.rows.map((row) => ({ ...ContractDeletionSchema.parse(row.payload), pendingFiles: row.pending_files as string[] }));
+  }
+
+  override async saveDeletionFiles(id: string, pendingFiles: string[]): Promise<void> {
+    await this.pool.query('UPDATE contract_deletions SET pending_files = $2 WHERE id = $1', [id, pendingFiles]);
   }
 
   override async listAgreements(tenantId: string): Promise<Agreement[]> {

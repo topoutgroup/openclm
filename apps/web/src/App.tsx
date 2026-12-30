@@ -52,6 +52,7 @@ import {
   type AgreementFields,
   type CreateAgreement,
   type CreateTemplate,
+  type ContractRef,
   type ExternalContract,
   type Notification,
   type CustomerEntity,
@@ -85,6 +86,7 @@ import { InstallationSettings } from "./InstallationSettings";
 import { CompanyDetails } from "./CompanyDetails";
 import { PositionSettings } from './PositionSettings';
 import { WebhookManager } from "./WebhookManager";
+import { BulkBar, DeletionLog, contractKey } from "./BulkContracts";
 import { ExternalContractDetail, ExternalContractDialog, SignedElsewhereBadge } from "./ExternalContracts";
 import { KeyDateCell, KeyDatesPanel, UpcomingDates } from "./KeyDates";
 import { WordEditorDialog } from "./WordEditorDialog";
@@ -580,6 +582,13 @@ function AdminApp() {
               externalContracts={externalContracts}
               onOpen={openAgreement}
               onOpenContract={(contract) => openContract(contract.id)}
+              canDelete={Boolean(activeMembership?.permissions.includes("entity.manage"))}
+              onDeleted={(deleted) => {
+                const gone = new Set(deleted.map(contractKey));
+                setAgreements((items) => items.filter((item) => !gone.has(contractKey({ kind: "agreement", id: item.id }))));
+                setExternalContracts((items) => items.filter((item) => !gone.has(contractKey({ kind: "external", id: item.id }))));
+              }}
+              onError={setError}
               {...(canWriteAgreements ? { onAddContract: () => setAddingContract(true) } : {})}
             />
           ))}
@@ -1479,13 +1488,24 @@ function AgreementList({
   onOpen,
   onOpenContract,
   onAddContract,
+  canDelete,
+  onDeleted,
+  onError,
 }: {
   agreements: Agreement[];
   externalContracts: ExternalContract[];
   onOpen: (agreement: Agreement) => void;
   onOpenContract: (contract: ExternalContract) => void;
   onAddContract?: () => void;
+  canDelete: boolean;
+  onDeleted: (contracts: ContractRef[]) => void;
+  onError: (message: string | undefined) => void;
 }) {
+  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+  const contracts: ContractRef[] = [
+    ...agreements.map(({ id }) => ({ kind: "agreement" as const, id })),
+    ...externalContracts.map(({ id }) => ({ kind: "external" as const, id })),
+  ].filter((item) => selected.has(contractKey(item)));
   return (
     <div className="page">
       <div className="page-heading">
@@ -1500,7 +1520,8 @@ function AgreementList({
           </button>
         )}
       </div>
-      <AgreementTable agreements={agreements} externalContracts={externalContracts} onOpen={onOpen} onOpenContract={onOpenContract} />
+      <AgreementTable agreements={agreements} externalContracts={externalContracts} onOpen={onOpen} onOpenContract={onOpenContract} selection={{ selected, onChange: setSelected }} />
+      <BulkBar selected={contracts} canDelete={canDelete} onClear={() => setSelected(new Set())} onDeleted={onDeleted} onError={onError} />
     </div>
   );
 }
@@ -2028,22 +2049,36 @@ function AgreementTable({
   externalContracts = [],
   onOpen,
   onOpenContract,
+  selection,
 }: {
   agreements: Agreement[];
   externalContracts?: ExternalContract[];
   onOpen: (agreement: Agreement) => void;
   onOpenContract?: (contract: ExternalContract) => void;
+  selection?: { selected: ReadonlySet<string>; onChange: (selected: ReadonlySet<string>) => void };
 }) {
   const rows = [
     ...agreements.map((agreement) => ({ updatedAt: agreement.updatedAt, agreement, contract: undefined })),
     ...externalContracts.map((contract) => ({ updatedAt: contract.updatedAt, agreement: undefined, contract })),
   ];
   if (externalContracts.length) rows.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const keys = rows.map(({ agreement, contract }) => contract ? contractKey({ kind: "external", id: contract.id }) : contractKey({ kind: "agreement", id: agreement.id }));
+  const chosen = selection ? keys.filter((key) => selection.selected.has(key)).length : 0;
+  const selectCell = (key: string, title: string) => selection && (
+    <td className="select-cell" onClick={(event) => event.stopPropagation()}>
+      <label><input type="checkbox" aria-label={`Select ${title}`} checked={selection.selected.has(key)} onChange={(event) => {
+        const next = new Set(selection.selected);
+        if (event.target.checked) next.add(key); else next.delete(key);
+        selection.onChange(next);
+      }} /></label>
+    </td>
+  );
   return (
     <div className="table-wrap">
       <table>
         <thead>
           <tr>
+            {selection && <th className="select-cell"><label><input type="checkbox" aria-label="Select all contracts" disabled={!keys.length} checked={chosen > 0 && chosen === keys.length} ref={(input) => { if (input) input.indeterminate = chosen > 0 && chosen < keys.length; }} onChange={(event) => selection.onChange(new Set(event.target.checked ? keys : []))} /></label></th>}
             <th>Agreement</th>
             <th>Status</th>
             <th>Participants</th>
@@ -2056,7 +2091,8 @@ function AgreementTable({
         <tbody>
           {rows.map(({ agreement, contract }) => contract ? (
             <tr key={contract.id} onClick={() => onOpenContract?.(contract)}>
-              <td>
+              {selectCell(contractKey({ kind: "external", id: contract.id }), contract.title)}
+              <td className="title-cell">
                 <strong>{contract.title}</strong>
                 <span>{contract.counterparty} · {contract.platform}</span>
               </td>
@@ -2069,7 +2105,8 @@ function AgreementTable({
             </tr>
           ) : (
             <tr key={agreement.id} onClick={() => onOpen(agreement)}>
-              <td>
+              {selectCell(contractKey({ kind: "agreement", id: agreement.id }), agreement.title)}
+              <td className="title-cell">
                 <strong>{agreement.title}</strong>
                 <span>
                   {agreement.templateKey} · v{agreement.templateVersion}
@@ -3806,7 +3843,7 @@ function SetupStep({ number, complete, title, children }: { number: string; comp
   return <article className={complete ? 'complete' : ''}><div className="setup-step-number">{complete ? <Check /> : number}</div><div><h3>{title}</h3>{children}</div></article>;
 }
 
-const settingsTabs = [['company', 'Company'], ['brand', 'Brand'], ['positions', 'Positions'], ['reminders', 'Reminders'], ['signing', 'Signing'], ['integrations', 'Integrations'], ['developers', 'Developers']] as const;
+const settingsTabs = [['company', 'Company'], ['brand', 'Brand'], ['positions', 'Positions'], ['reminders', 'Reminders'], ['signing', 'Signing'], ['integrations', 'Integrations'], ['developers', 'Developers'], ['deletions', 'Deleted contracts']] as const;
 type SettingsTab = typeof settingsTabs[number][0];
 
 function CompanySettings({ entity, canManage, onSaved, onError }: { entity: CustomerEntity; canManage: boolean; onSaved: (entity: CustomerEntity) => void; onError: (message: string | undefined) => void }) {
@@ -3875,6 +3912,7 @@ function CompanySettings({ entity, canManage, onSaved, onError }: { entity: Cust
       <div {...panel('positions')}><PositionSettings canManage={canManage} onError={onError} /></div>
       <div {...panel('reminders')}><ReminderSettings entity={entity} canManage={canManage} onSaved={onSaved} onError={onError} /><SignerReminderSettings entity={entity} canManage={canManage} onSaved={onSaved} onError={onError} /></div>
       <div {...panel('signing')}><SigningSettings entity={entity} canManage={canManage} onSaved={onSaved} onError={onError} /></div>
+      {canManage && <div {...panel('deletions')}><DeletionLog onError={onError} /></div>}
       {canManage && <div {...panel('integrations')}>
       <IntegrationSetupGuide entity={entity} refreshKey={integrationRevision} onNavigate={navigate} />
       <PluginManager entity={entity} canManage onError={onError} onChanged={() => setIntegrationRevision((value) => value + 1)} />

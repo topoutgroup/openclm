@@ -77,6 +77,7 @@ The same hourly list runs `signer-reminders.ts`, which reminds people who still 
 ## Outgoing email
 
 Notification emails wait in `notification_outbox`. Emails that carry a link or code (invitations, access links, sign-in codes, security notices) go through `email_outbox` (`apps/api/src/email-queue.ts`). The first attempt is made at once, and later ones follow after 10 seconds, then at doubling intervals of up to an hour, until the link or code expires or two days have passed. The contents are encrypted with `PLUGIN_ENCRYPTION_KEY` and removed once the email is sent or given up. An email is dropped if its link was replaced meanwhile, and not retried if the server refuses the address. The status of the latest email is shown next to each invitation.
+Bulk export and deletion (`/v1/contracts/*`) cover both kinds. The rules for what can be deleted, and what stays on record, are in [artifact storage](artifact-storage.md#exporting-and-deleting-contracts).
 
 ## Signing boundary
 
