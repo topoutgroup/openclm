@@ -25,20 +25,23 @@ function dataUrl(blob: Blob): Promise<string> {
 
 async function drawSvg(source: string): Promise<string> {
   const unreadable = new Error('This SVG could not be read. Try exporting it again, or use a PNG.');
-  const root = new DOMParser().parseFromString(source, 'image/svg+xml').documentElement;
-  if (root.localName !== 'svg') throw unreadable;
-  const box = (root.getAttribute('viewBox') ?? '').trim().split(/[\s,]+/).map(Number);
-  const length = (name: string) => { const value = root.getAttribute(name) ?? ''; return value.endsWith('%') ? NaN : parseFloat(value); };
+  // Only the opening tag is changed, as text: the file is never parsed into a document of this app.
+  const tag = /<svg\b(?:"[^"]*"|'[^']*'|[^>"'])*>/i.exec(source);
+  if (!tag) throw unreadable;
+  const attribute = (name: string) => { const match = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`).exec(tag[0]); return match?.[1] ?? match?.[2] ?? ''; };
+  const box = attribute('viewBox').trim().split(/[\s,]+/).map(Number);
+  const length = (name: string) => { const value = attribute(name); return value.endsWith('%') ? NaN : parseFloat(value); };
   const [width, height] = [length('width') || box[2] || 300, length('height') || box[3] || 150];
-  if (box.length !== 4) root.setAttribute('viewBox', `0 0 ${width} ${height}`);
+  const bare = tag[0].slice(4).replace(/\s(?:width|height)\s*=\s*(?:"[^"]*"|'[^']*')/g, '');
+  const sized = (across: number, down: number) => source.slice(0, tag.index)
+    + `<svg width="${across}" height="${down}"${box.length === 4 ? '' : ` viewBox="0 0 ${width} ${height}"`}${bare}` + source.slice(tag.index + tag[0].length);
 
   // An SVG in an image element runs no scripts and loads nothing from elsewhere.
   for (const longest of [2000, 1400, 1000, 700, 480]) {
     const scale = longest / Math.max(width, height); const canvas = document.createElement('canvas');
     canvas.width = Math.max(1, Math.round(width * scale)); canvas.height = Math.max(1, Math.round(height * scale));
     // Some browsers draw an SVG only when it has a size in pixels.
-    root.setAttribute('width', String(canvas.width)); root.setAttribute('height', String(canvas.height));
-    const image = new Image(); image.src = await dataUrl(new Blob([new XMLSerializer().serializeToString(root)], { type: 'image/svg+xml' }));
+    const image = new Image(); image.src = await dataUrl(new Blob([sized(canvas.width, canvas.height)], { type: 'image/svg+xml' }));
     try { await image.decode(); } catch { throw unreadable; }
     canvas.getContext('2d')!.drawImage(image, 0, 0, canvas.width, canvas.height);
     const png = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
