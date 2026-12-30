@@ -627,7 +627,8 @@ export const ReviewTurnSchema = z.object({
 });
 
 // `text` keeps the unfilled placeholders so party details can be applied again.
-export const AgreementDocumentSchema = WordDocumentSchema.extend({ text: z.string().min(1) });
+// `values` are the ones used for the current content, which locates its fields again.
+export const AgreementDocumentSchema = WordDocumentSchema.extend({ text: z.string().min(1), values: z.record(z.string(), z.string()).default({}) });
 export type AgreementDocument = z.infer<typeof AgreementDocumentSchema>;
 
 /** Calendar dates (YYYY-MM-DD) a contract holder wants to keep track of. They never change a contract's status. */

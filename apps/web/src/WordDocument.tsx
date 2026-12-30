@@ -20,6 +20,7 @@ export default function WordDocument({
   source,
   fileName,
   readOnly = false,
+  suggesting = false,
   userName = "Editor",
   onChange,
   onReady,
@@ -28,6 +29,8 @@ export default function WordDocument({
   source: Blob;
   fileName: string;
   readOnly?: boolean;
+  /** Records every edit as a tracked change. */
+  suggesting?: boolean;
   userName?: string;
   onChange?: () => void;
   onReady?: () => void;
@@ -49,7 +52,7 @@ export default function WordDocument({
     const superdoc = new SuperDoc({
       selector: `#word-${id}`,
       document: new File([source], fileName, { type: DOCX_MEDIA_TYPE }),
-      documentMode: readOnly ? "viewing" : "editing",
+      documentMode: readOnly ? "viewing" : suggesting ? "suggesting" : "editing",
       user: { name: userName, email: "" },
       // Contract text must not leave this deployment.
       telemetry: { enabled: false },
@@ -73,7 +76,7 @@ export default function WordDocument({
       instance.current = null;
       superdoc.destroy();
     };
-  }, [source, fileName, readOnly, userName, id]);
+  }, [source, fileName, readOnly, suggesting, userName, id]);
 
   useImperativeHandle(ref, () => ({
     async place() {

@@ -627,6 +627,45 @@ paths:
             '*/*':
               schema:
                 contentMediaType: '*/*'
+  /public/session/redlines:
+    get:
+      operationId: ExternalParticipantOperations_sessionRedlines
+      description: The filled Word file with every open suggestion as a tracked change.
+      parameters: []
+      responses:
+        '200':
+          description: The request has succeeded.
+          headers:
+            content-disposition:
+              required: true
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+            '*/*':
+              schema:
+                contentMediaType: '*/*'
+    put:
+      operationId: ExternalParticipantOperations_saveSessionRedlines
+      description: Compares an edited copy of the Word file with the agreement. The differences in wording replace this side's unsent suggestions; the file is not stored.
+      parameters: []
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/ExternalView'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UploadWordDocument'
   /public/session/reopen-review:
     post:
       operationId: ExternalParticipantOperations_reopenReview
@@ -1495,6 +1534,71 @@ paths:
             '*/*':
               schema:
                 contentMediaType: '*/*'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+  /v1/agreements/{agreementId}/redlines:
+    get:
+      operationId: AgreementOperations_redlines
+      description: The filled Word file with every open suggestion as a tracked change.
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+        - name: agreementId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The request has succeeded.
+          headers:
+            content-disposition:
+              required: true
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+            '*/*':
+              schema:
+                contentMediaType: '*/*'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+    put:
+      operationId: AgreementOperations_saveRedlines
+      description: Compares an edited copy of the Word file with the agreement. The differences in wording replace the sender's unsent suggestions; the file is not stored.
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+        - name: agreementId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/Agreement'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UploadWordDocument'
       security:
         - ContractsOAuth2:
             - agreements:read
@@ -3931,6 +4035,7 @@ components:
         - fileName
         - sizeBytes
         - text
+        - values
       properties:
         sha256:
           type: string
@@ -3941,6 +4046,11 @@ components:
           format: int32
         text:
           type: string
+        values:
+          type: object
+          additionalProperties:
+            type: string
+          description: The field values that the agreement's `content` was filled with.
       description: The text keeps its unfilled fields.
     AgreementParty:
       type: object

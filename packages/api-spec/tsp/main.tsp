@@ -86,6 +86,8 @@ model WordDocument {
 model AgreementDocument {
   ...WordDocument;
   text: string;
+  /** The field values that the agreement's `content` was filled with. */
+  values: Record<string>;
 }
 
 /** An unencrypted .docx file without macros or tracked changes, 15 MB at most. */
@@ -782,6 +784,14 @@ interface AgreementOperations {
   @delete @route("/{agreementId}/document/draft")
   discardDocumentDraft(...EntityContext, @path agreementId: string): Agreement | ErrorResponse;
 
+  /** The filled Word file with every open suggestion as a tracked change. */
+  @get @route("/{agreementId}/redlines")
+  redlines(...EntityContext, @path agreementId: string): FileContentResponse | ErrorResponse;
+
+  /** Compares an edited copy of the Word file with the agreement. The differences in wording replace the sender's unsent suggestions; the file is not stored. */
+  @put @route("/{agreementId}/redlines")
+  saveRedlines(...EntityContext, @path agreementId: string, @body body: UploadWordDocument): Agreement | ErrorResponse;
+
   /** Replaces the custom field values of a Word agreement. During review the change stays private until it is sent. */
   @put @route("/{agreementId}/fields")
   saveFields(...EntityContext, @path agreementId: string, @body body: UpdateAgreementFields): Agreement | ErrorResponse;
@@ -1011,6 +1021,14 @@ interface ExternalParticipantOperations {
   /** The current PDF of a Word agreement. */
   @get @route("/session/preview")
   sessionPreview(): FileContentResponse | ErrorResponse;
+
+  /** The filled Word file with every open suggestion as a tracked change. */
+  @get @route("/session/redlines")
+  sessionRedlines(): FileContentResponse | ErrorResponse;
+
+  /** Compares an edited copy of the Word file with the agreement. The differences in wording replace this side's unsent suggestions; the file is not stored. */
+  @put @route("/session/redlines")
+  saveSessionRedlines(@body body: UploadWordDocument): ExternalView | ErrorResponse;
 
   @get @route("/session/artifacts")
   sessionArtifacts(): AgreementArtifact[] | ErrorResponse;

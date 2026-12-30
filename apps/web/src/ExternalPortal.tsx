@@ -5,6 +5,7 @@ import {
   Check,
   Download,
   FileCheck2,
+  FilePenLine,
   Send,
   ShieldCheck,
   UserPlus,
@@ -15,6 +16,8 @@ import {
   DirectContractEditor,
   DocumentCommentCard,
   RedlineCard,
+  RedlineLegend,
+  isDraftSuggestion,
   SIGNATURE_BLOCKS_PLACEHOLDER,
   SelectableContract,
   type DraftSaveState,
@@ -32,6 +35,7 @@ import { usePageBrand } from "./installation";
 import type { EntityBranding } from "@bytecrunch/contracts-domain";
 
 const DocumentPreview = lazy(() => import("./DocumentPreview"));
+const WordRedlineDialog = lazy(() => import("./WordRedlineDialog"));
 
 export default function ExternalPortal() {
   const [view, setView] = useState<ExternalView>();
@@ -415,6 +419,18 @@ function Workspace({
   const [comment, setComment] = useState("");
   const [documentComment, setDocumentComment] = useState("");
   const [activeRedline, setActiveRedline] = useState<string>();
+  const [redlineSource, setRedlineSource] = useState<{ blob: Blob; fileName?: string }>();
+  const [openingRedlines, setOpeningRedlines] = useState(false);
+  async function openRedlines() {
+    try {
+      setOpeningRedlines(true);
+      setRedlineSource(await api.externalRedlines());
+    } catch (cause) {
+      onError(cause instanceof Error ? cause.message : "Could not open the Word document.");
+    } finally {
+      setOpeningRedlines(false);
+    }
+  }
   const [showSigning, setShowSigning] = useState(false);
   const [showNominate, setShowNominate] = useState(false);
   const [showReopen, setShowReopen] = useState(false);
@@ -459,6 +475,8 @@ function Workspace({
     (item) =>
       item.status === "open" && item.reviewRound < view.agreement.reviewRound,
   );
+  const openSuggestions = view.agreement.suggestions.filter((item) => item.status === "open");
+  const canSuggest = isWord && canReview && view.participant.permissions.includes("suggest");
   const hasDraftChanges =
     view.agreement.suggestions.some(
       (item) =>
@@ -516,6 +534,22 @@ function Workspace({
         </span>
       </div>
       {error && <div className="inline-error">{error}</div>}
+      {redlineSource && (
+        <Suspense fallback={null}>
+          <WordRedlineDialog
+            title={view.agreement.title}
+            source={redlineSource.blob}
+            fileName={redlineSource.fileName ?? "Agreement - redline.docx"}
+            userName={view.participant.name}
+            onClose={() => setRedlineSource(undefined)}
+            onSave={async (document) => {
+              const saved = await api.externalSaveRedlines(document);
+              await update(async () => saved);
+              return [view, saved].some(({ agreement }) => agreement.suggestions.some((item) => isDraftSuggestion(agreement, item)));
+            }}
+          />
+        </Suspense>
+      )}
       {closed ? (
         <NextActionBanner eyebrow="// CLOSED" waiting title={closed.title} body={closed.body} />
       ) : canSign ? (
@@ -531,7 +565,7 @@ function Workspace({
       ) : canApproveAndSign ? (
         <NextActionBanner
           title="Happy with the agreement?"
-          body={`You do not need to send an unchanged review back. Approve this revision and sign it now, or ${isWord ? "add a comment" : "edit the document below"} to propose changes.`}
+          body={`You do not need to send an unchanged review back. Approve this revision and sign it now, or ${isWord ? "suggest changes in the document" : "edit the document below"}.`}
           action={{
             label: "Approve & sign",
             onClick: () =>
@@ -547,7 +581,7 @@ function Workspace({
       ) : canReview ? (
         <NextActionBanner
           title="Your review draft"
-          body={`${isWord ? "Read the document and comment on what should change. Your comments" : "Edit directly in the document. Saved changes"} stay private until you send them to the sender.`}
+          body={`${isWord ? "Suggest changes in the document or comment on it." : "Edit directly in the document."} Saved changes stay private until you send them to the sender.`}
         />
       ) : view.agreement.status === "in_review" ? (
         <NextActionBanner
@@ -611,9 +645,21 @@ function Workspace({
             <span>SHA-256 · {view.agreement.contentSha256.slice(0, 12)}…</span>
           </div>
           {isWord ? (
-            <Suspense fallback={<p className="pdf-preview-status" role="status"><BusyMark /> Preparing the document…</p>}>
-              <DocumentPreview load={api.externalPreview} version={documentPreviewVersion(view.agreement)} />
-            </Suspense>
+            <>
+              {(canSuggest || openSuggestions.length > 0) && (
+                <div className="word-agreement-bar">
+                  <span>{openSuggestions.length ? <RedlineLegend count={openSuggestions.length} /> : "Suggest changes to the wording and send them back as redlines."}</span>
+                  {canSuggest && (
+                    <button className="button button-accent button-small" disabled={Boolean(busy) || openingRedlines} onClick={() => void openRedlines()}>
+                      {openingRedlines ? <><BusyMark /> Opening…</> : <><FilePenLine /> Suggest changes</>}
+                    </button>
+                  )}
+                </div>
+              )}
+              <Suspense fallback={<p className="pdf-preview-status" role="status"><BusyMark /> Preparing the document…</p>}>
+                <DocumentPreview load={api.externalPreview} version={documentPreviewVersion(view.agreement)} />
+              </Suspense>
+            </>
           ) : (
           <div className="document-paper">
             {canReview && view.participant.permissions.includes("suggest") ? (
@@ -651,11 +697,11 @@ function Workspace({
                     ? draftState !== "saved"
                       ? "Tracking and saving your latest edits…"
                       : incomingOpenSuggestions.length
-                        ? `Accept, keep the original, or edit inline to counter ${incomingOpenSuggestions.length} incoming redline${incomingOpenSuggestions.length === 1 ? "" : "s"}.`
+                        ? `Accept, keep the original, or ${isWord ? "suggest other wording" : "edit inline"} to counter ${incomingOpenSuggestions.length} incoming redline${incomingOpenSuggestions.length === 1 ? "" : "s"}.`
                         : hasDraftChanges
-                          ? `Your saved ${isWord ? "comments" : "edits"} are private until you send them.`
+                          ? "Your saved edits and comments are private until you send them."
                           : canApproveAndSign
-                            ? isWord ? "No comments drafted. Approve and sign above, or comment on the document." : "No changes drafted. Approve and sign above, or edit the document."
+                            ? "No changes drafted. Approve and sign above, or edit the document."
                             : "Review the document and send your response when ready."
                     : "You sent your review. Waiting for the sender."}
                 </p>

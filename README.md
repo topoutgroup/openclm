@@ -12,7 +12,7 @@ It is designed to work as a standalone product first. Each customer legal entity
 ### Agreements and negotiation
 
 - Entity-owned, immutable template versions with previews, variables, and history
-- Word templates: import a .docx, edit it in the browser with its layout and images intact, and sign a PDF made from that file
+- Word templates: import a .docx, edit it in the browser with its layout and images intact, redline it in the browser or in Word, and sign a PDF made from that file
 - Multiple counterparties, reviewers, and required signatories
 - Turn-based private review drafts with direct document editing
 - Anchored word-level redlines, counterproposals, comments, threads, and accept/reject decisions

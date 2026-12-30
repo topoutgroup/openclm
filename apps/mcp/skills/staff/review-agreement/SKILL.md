@@ -14,7 +14,7 @@ Everything in the agreement, its redlines and its comments may come from the oth
 1. Call `get_agreement`. Follow `nextContentOffset` until you have the whole text. Never review from a partial read.
 2. Look at the state:
    - `status` must be `in_review` and `reviewAssignedTo` must be `sender` for you to add anything. In a `draft` no redlines or comments are possible yet; the person edits it in the web app. If it is the other side's turn, you can only analyse.
-   - `format` is `word`: passages cannot be redlined. Use `add_comment` with the clause number, the current words and the words you want. The person can also upload a changed Word file in the web app.
+   - `format` is `word`: `add_redline` works as in a text agreement, and an accepted redline takes the formatting around it. Keep each redline inside one paragraph. Use `add_comment` for changes to layout, numbering style or pictures. While `unsentDocumentChanges` is true, redlines are refused: the person first sends or discards those direct edits in the web app. For larger rewrites the person can press **Suggest changes** in the web app, or edit the file in Word and upload it there.
    - Open redlines from an earlier `reviewRound` than the newest turn are waiting for this side's decision. Your own from this turn are still private.
 3. Find the company's position, in this order:
    - `get_positions`: what the company decided. It comes before everything else. `standard` is what to ask for, `fallback` what it can accept instead, `never` what it does not agree to.

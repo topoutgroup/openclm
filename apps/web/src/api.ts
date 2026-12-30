@@ -201,6 +201,10 @@ async function fetchFile(path: string, body?: unknown): Promise<{ blob: Blob; fi
 
 async function download(path: string, body?: unknown): Promise<void> {
   const { blob, fileName = "agreement-artifact" } = await fetchFile(path, body);
+  saveFile(blob, fileName);
+}
+
+export function saveFile(blob: Blob, fileName: string): void {
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
@@ -413,6 +417,10 @@ export const api = {
   agreementPreview: async (agreementId: string) => (await fetchFile(`/v1/agreements/${agreementId}/preview`)).blob,
   saveAgreementDocument: (agreementId: string, document: UploadWordDocument) =>
     request(`/v1/agreements/${agreementId}/document`, AgreementSchema, { method: "PUT", body: JSON.stringify(document) }),
+  /** The Word file with open suggestions as tracked changes. */
+  agreementRedlines: (agreementId: string) => fetchFile(`/v1/agreements/${agreementId}/redlines`),
+  saveAgreementRedlines: (agreementId: string, document: UploadWordDocument) =>
+    request(`/v1/agreements/${agreementId}/redlines`, AgreementSchema, { method: "PUT", body: JSON.stringify(document) }),
   saveAgreementFields: (agreementId: string, fields: AgreementFields) =>
     request(`/v1/agreements/${agreementId}/fields`, AgreementSchema, { method: "PUT", body: JSON.stringify({ fields }) }),
   discardAgreementDocumentDraft: (agreementId: string) =>
@@ -617,6 +625,9 @@ export const api = {
       method: "POST",
       body: JSON.stringify(input),
     }),
+  externalRedlines: () => fetchFile("/public/session/redlines"),
+  externalSaveRedlines: (document: UploadWordDocument) =>
+    request("/public/session/redlines", ExternalViewSchema, { method: "PUT", body: JSON.stringify(document) }),
   externalSaveReviewDraft: (content: string) =>
     request("/public/session/review-draft", ExternalViewSchema, {
       method: "PUT",
