@@ -104,7 +104,7 @@ Here Keycloak is the authorization server. Use 26.8.4 (the compose file pins it)
 KEYCLOAK_URL=https://your-keycloak KEYCLOAK_ADMIN_PASSWORD=... node infra/keycloak/enable-mcp.mjs
 ```
 
-With Docker Compose the `keycloak-mcp` service runs it for you. It:
+With Docker Compose the `keycloak-mcp` service runs it for you, and keeps running to copy the brand and email server from the app (see `docs/identity-and-access.md`). It:
 
 - adds a default client scope `openclm-api`, so self-registered clients get the API's audience and `tenant_id` claim (`TENANT_ID`, default `bytecrunch`);
 - lets assistants on known hosts and local apps register (DCR). The registering address is no longer checked, only where the client sends people back to. Keycloak still asks each person for consent;

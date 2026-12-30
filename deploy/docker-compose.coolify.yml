@@ -53,10 +53,12 @@ services:
   keycloak-mcp:
     mem_limit: 128m
     image: ghcr.io/topoutgroup/openclm-keycloak-mcp:${OPENCLM_REF:?}
-    restart: "no"
+    restart: unless-stopped
     command: ["node", "/setup/enable-mcp.mjs"]
     environment:
       KEYCLOAK_URL: http://keycloak:8080
+      # Keeps running, to copy the brand and email server saved in the app to Keycloak.
+      OPENCLM_API_URL: http://api:3001
       KEYCLOAK_ADMIN_PASSWORD: ${SERVICE_PASSWORD_64_KCADMIN}
     depends_on:
       - keycloak

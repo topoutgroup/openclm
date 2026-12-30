@@ -21,6 +21,13 @@ function savedTransport(settings: StoredEmailSettings) {
   });
 }
 
+/** The same choice of server as `mailer`, for the sign-in server, which sends its own emails. */
+export function smtpSettings(saved: StoredEmailSettings | null) {
+  if (saved) return { host: saved.host, port: saved.port, security: saved.security, from: saved.from, username: saved.username, password: saved.passwordCiphertext ? decryptSecrets(saved.passwordCiphertext).password ?? '' : '' };
+  if (config.SMTP_HOST) return { host: config.SMTP_HOST, port: config.SMTP_PORT, security: 'none' as const, from: config.SMTP_FROM, username: '', password: '' };
+  return null;
+}
+
 /** Settings saved in the app win over the server's SMTP variables. Email sent for a company carries that company's brand. */
 async function mailer(repository: Repository, entityId?: string | null) {
   const { settings, email } = await repository.getInstallation();
