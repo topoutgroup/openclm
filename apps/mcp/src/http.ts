@@ -1,5 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from 'node:http';
-import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { toNodeHandler } from '@modelcontextprotocol/node';
+import { createMcpHandler, type McpServer } from '@modelcontextprotocol/server';
 import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from 'jose';
 import { OpenClmClient, type Fetch } from './api.js';
 import type { MetadataFetcher } from './client/cimd.js';
@@ -8,7 +9,6 @@ import { Recipient } from './client/recipient.js';
 import { createClientServer } from './client/server.js';
 import type { Config } from './config.js';
 import { createMcpServer } from './server.js';
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { Tickets } from './tickets.js';
 
 const MAX_BODY = 1_000_000;
@@ -70,14 +70,14 @@ export function createHttpServer(config: Config, options: HttpOptions = {}): Ser
     return JSON.parse(Buffer.concat(chunks).toString('utf8'));
   }
 
-  async function serve(server: McpServer, request: IncomingMessage, response: ServerResponse): Promise<void> {
+  /** Answers one request, in the protocol version the assistant speaks. Skills need 2026-07-28; older assistants still get the rest. */
+  async function serve(createServer: () => McpServer, request: IncomingMessage, response: ServerResponse): Promise<void> {
     if (request.method !== 'POST') return send(response, 405, { error: 'method_not_allowed' }, { allow: 'POST' });
     let body: unknown;
     try { body = await readBody(request); } catch (error) { return send(response, error instanceof RangeError ? 413 : 400, { error: 'invalid_request' }); }
-    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined as never, enableJsonResponse: true });
-    response.on('close', () => { void transport.close(); void server.close(); });
-    await server.connect(transport as never);
-    await transport.handleRequest(request, response, body);
+    const handler = createMcpHandler(createServer, { onerror: (error) => console.error(error) });
+    response.on('close', () => { void handler.close(); });
+    await toNodeHandler(handler)(request as Parameters<ReturnType<typeof toNodeHandler>>[0], response, body);
   }
 
   async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
@@ -90,7 +90,7 @@ export function createHttpServer(config: Config, options: HttpOptions = {}): Ser
         const identity = await clientAuth.identify(request.headers.authorization);
         if (!identity) return send(response, 401, { error: 'unauthorized' }, { 'www-authenticate': `Bearer resource_metadata="${clientAuth.metadataUrl}"` });
         const recipient = new Recipient(config, identity.session, options.fetcher ?? fetch);
-        return serve(createClientServer({ recipient, accountId: identity.accountId, email: identity.email, name: identity.name, config, tickets }), request, response);
+        return serve(() => createClientServer({ recipient, accountId: identity.accountId, email: identity.email, name: identity.name, config, tickets }), request, response);
       }
     }
     if (!config.staffEnabled) return send(response, 404, { error: 'not_found' });
@@ -114,7 +114,7 @@ export function createHttpServer(config: Config, options: HttpOptions = {}): Ser
     }
     // Stateless: each request gets its own server bound to the caller's token.
     const client = new OpenClmClient(config.apiUrl, identity.token, undefined, options.fetcher);
-    await serve(createMcpServer({ client, subject: identity.subject, config, tickets }), request, response);
+    await serve(() => createMcpServer({ client, subject: identity.subject, config, tickets }), request, response);
   }
 
   return createServer((request, response) => {

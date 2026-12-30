@@ -2024,6 +2024,53 @@ paths:
             - templates:read
             - templates:write
             - webhooks:manage
+  /v1/entity/positions:
+    get:
+      operationId: EntityPositionOperations_get
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/CompanyPositions'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+    put:
+      operationId: EntityPositionOperations_update
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/CompanyPositions'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateCompanyPositions'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
   /v1/entity/signing:
     put:
       operationId: EntitySigningOperations_update
@@ -3612,6 +3659,52 @@ components:
         - declined
         - voided
         - expired
+    CompanyPosition:
+      type: object
+      required:
+        - topic
+        - standard
+      properties:
+        topic:
+          type: string
+          maxLength: 100
+        standard:
+          type: string
+          maxLength: 2000
+          description: What the company asks for.
+        fallback:
+          anyOf:
+            - type: string
+            - type: 'null'
+          maxLength: 2000
+          description: What it can accept instead.
+        never:
+          anyOf:
+            - type: string
+            - type: 'null'
+          maxLength: 2000
+          description: What it does not agree to.
+      description: What the company wants on one contract topic.
+    CompanyPositions:
+      type: object
+      required:
+        - positions
+        - updatedBy
+        - updatedAt
+      properties:
+        positions:
+          type: array
+          items:
+            $ref: '#/components/schemas/CompanyPosition'
+        updatedBy:
+          anyOf:
+            - type: string
+            - type: 'null'
+        updatedAt:
+          anyOf:
+            - type: string
+              format: date-time
+            - type: 'null'
     ConditionEvaluation:
       type: object
       required:
@@ -6303,6 +6396,23 @@ components:
           type: object
           additionalProperties:
             type: string
+    UpdateCompanyPositions:
+      type: object
+      required:
+        - positions
+        - updatedAt
+      properties:
+        positions:
+          type: array
+          items:
+            $ref: '#/components/schemas/CompanyPosition'
+          maxItems: 60
+        updatedAt:
+          anyOf:
+            - type: string
+              format: date-time
+            - type: 'null'
+      description: Replaces the whole list. Send the `updatedAt` you last read; if someone changed the list since then, the answer is 409.
     UpdateDocumentComment:
       type: object
       required:

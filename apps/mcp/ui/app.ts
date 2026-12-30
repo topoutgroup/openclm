@@ -1,5 +1,5 @@
 import { App, applyDocumentTheme, applyHostFonts, applyHostStyleVariables } from '@modelcontextprotocol/ext-apps';
-import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import type { CallToolResult } from '@modelcontextprotocol/client';
 
 type Data = Record<string, any>;
 type Child = Node | string | false | null | undefined;
@@ -393,9 +393,11 @@ function templatesView(): Child[] {
   const name = field('Their signer’s name');
   const email = field('Their signer’s email', 'email');
   title.input.value = chosen.name;
+  const details = [...new Set([...String(chosen.content).matchAll(/\{\{custom\.([a-z0-9_]{1,80})\}\}/g)].map((match) => match[1]!))]
+    .map((key) => ({ key, ...field(label(key)) }));
   const create = async () => {
     if (!title.input.value.trim() || !email.input.validity.valid || !email.input.value) { failure = 'Enter a title and a valid signer email.'; render(); return; }
-    const result = await call('create_agreement', { title: title.input.value.trim(), templateKey: chosen.key, counterparty: {
+    const result = await call('create_agreement', { title: title.input.value.trim(), templateKey: chosen.key, fields: Object.fromEntries(details.map((item) => [item.key, item.input.value.trim()])), counterparty: {
       ...(company.input.value.trim() ? { legalName: company.input.value.trim() } : {}),
       people: [{ email: email.input.value.trim(), ...(name.input.value.trim() ? { name: name.input.value.trim() } : {}), role: 'signatory', required: true }],
     } });
@@ -405,7 +407,8 @@ function templatesView(): Child[] {
     h('button', { class: 'link', onclick: () => { selected = null; render(); } }, '← All templates'),
     h('h1', {}, chosen.name), h('p', { class: 'muted' }, chosen.description),
     h('div', { class: 'document' }, chosen.content),
-    h('h2', {}, 'New agreement from this template'), title.element, company.element, name.element, email.element,
+    h('h2', {}, 'New agreement from this template'), title.element, company.element, name.element, email.element, ...details.map((item) => item.element),
+    details.length > 0 && h('p', { class: 'muted' }, 'Details you leave empty become blank lines.'),
     h('button', { class: 'primary', onclick: create }, 'Create draft'),
     h('p', { class: 'muted' }, 'Nothing is sent when you create a draft.'),
   ];

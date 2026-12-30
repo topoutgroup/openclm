@@ -740,6 +740,26 @@ export const ExternalContractSchema = ExternalContractDetailsSchema.extend({
 });
 export type ExternalContract = z.infer<typeof ExternalContractSchema>;
 
+const positionText = z.string().trim().max(2000).nullable().default(null);
+/** What the company wants on one contract topic. Internal: the other party must never see any of it. */
+export const CompanyPositionSchema = z.object({
+  topic: z.string().trim().min(1).max(100),
+  /** What the company asks for. */
+  standard: z.string().trim().min(1).max(2000),
+  /** What it can accept instead. */
+  fallback: positionText,
+  /** What it does not agree to. */
+  never: positionText,
+});
+export type CompanyPosition = z.infer<typeof CompanyPositionSchema>;
+const CompanyPositionListSchema = z.array(CompanyPositionSchema).max(60).refine(
+  (items) => new Set(items.map((item) => item.topic.toLowerCase())).size === items.length, { message: 'Use each topic once.' });
+export const CompanyPositionsSchema = z.object({ positions: CompanyPositionListSchema, updatedBy: z.string().nullable(), updatedAt: z.string().datetime().nullable() });
+export type CompanyPositions = z.infer<typeof CompanyPositionsSchema>;
+/** Replaces the whole list. `updatedAt` is the value last read, so that nobody overwrites a colleague's change unseen. */
+export const UpdateCompanyPositionsSchema = z.object({ positions: CompanyPositionListSchema, updatedAt: z.string().datetime().nullable() });
+export type UpdateCompanyPositions = z.infer<typeof UpdateCompanyPositionsSchema>;
+
 const endsAfterSigning = (value: { signedOn: string; expiresOn: string | null }) => !value.expiresOn || value.expiresOn >= value.signedOn;
 const endsAfterSigningIssue = { path: ['expiresOn'], message: 'The expiry date cannot be before the signing date.' };
 export const CreateExternalContractSchema = ExternalContractDetailsSchema.extend({ file: UploadContractPdfSchema.optional() })

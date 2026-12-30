@@ -57,6 +57,7 @@ import { notifyParticipants } from './notifications.js';
 import { registerPlatformRoutes } from './routes/platform.js';
 import { registerEntityRoutes } from './routes/entities.js';
 import { registerExternalContractRoutes } from './routes/external-contracts.js';
+import { registerPositionRoutes } from './routes/positions.js';
 import { registerPluginRoutes } from './routes/plugins.js';
 import { registerInstallationRoutes, registerPublicInstallationRoute } from './routes/installation.js';
 import { clearRecipientSession, createRecipientLoginCode, currentRecipientSession, recipientSessionMiddleware, setRecipientSession, verifyRecipientLoginCode } from './recipient-auth.js';
@@ -469,6 +470,7 @@ export function createApp(repository: Repository): Hono {
       : path.startsWith('/v1/agreements') ? (method === 'GET' ? 'agreements.read' : path.endsWith('/sign') || path.endsWith('/sign/passkey') ? 'agreements.sign' : 'agreements.write')
       : path.startsWith('/v1/external-contracts') ? (method === 'GET' ? 'agreements.read' : method === 'DELETE' ? 'entity.manage' : 'agreements.write')
       : path.startsWith('/v1/notifications') ? 'agreements.read'
+      : path === '/v1/entity/positions' ? (method === 'GET' ? 'agreements.read' : 'entity.manage')
       : path === '/v1/entity/profile' ? 'entity.manage'
       : path.startsWith('/v1/integrations') || path.startsWith('/v1/webhooks') || path.startsWith('/v1/webhook-deliveries') || path.startsWith('/v1/notification-deliveries') ? 'entity.manage'
       : path.startsWith('/v1/entity-members') ? 'members.manage'
@@ -483,6 +485,7 @@ export function createApp(repository: Repository): Hono {
   registerEntityRoutes(app, repository, { now: isoNow, personalInbox: async (user) => (await buildPersonalInbox(repository, user.id, user.email, false)).filter((item) => sessionCanReachEntity(user, item.tenantId)), publicInvitation: publicEntityMemberInvitation, assertAnotherAdministrator: (membership) => assertAnotherAdministrator(repository, membership) });
   registerPluginRoutes(app, repository);
   registerExternalContractRoutes(app, repository);
+  registerPositionRoutes(app, repository);
   registerInstallationRoutes(app, repository);
   registerStrongSigningRoutes(app, repository);
 

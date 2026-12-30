@@ -20,6 +20,13 @@ export interface Agreement {
   documentComments: DocumentComment[]; reviewRound: number; reviewAssignedTo: 'sender' | 'counterparty' | null;
   createdByParticipantId: string | null; createdAt: string; updatedAt: string; executedAt: string | null;
   verificationCode: string | null; keyDates: { expiresOn: string | null; renewsOn: string | null } | null;
+  /** Set when the agreement uses a Word file. Drafts are the sender's unsent changes. */
+  document?: { fileName: string; text: string } | null; documentDraft?: { fileName: string; text: string } | null;
+  fields?: Record<string, string>; fieldsDraft?: Record<string, string> | null;
+}
+export interface CompanyPositions {
+  positions: Array<{ topic: string; standard: string; fallback: string | null; never: string | null }>;
+  updatedBy: string | null; updatedAt: string | null;
 }
 export interface ExternalContract {
   id: string; tenantId: string; title: string; counterparty: string; platform: string; signedOn: string; link: string | null; reference: string | null;

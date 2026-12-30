@@ -1,6 +1,6 @@
-import { auth, type OAuthClientProvider } from '@modelcontextprotocol/sdk/client/auth.js';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { auth, Client, StreamableHTTPClientTransport, type OAuthClientProvider } from '@modelcontextprotocol/client';
+import { clientSkills } from './skills.js';
+import { SkillsClient } from '@modelcontextprotocol/client/ext/skills';
 import type { Server } from 'node:http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../api/src/app.js';
@@ -93,7 +93,7 @@ async function signInAs(email: string, invitation: string, metadataDocument?: st
   const callback = new URL(done.headers.get('location')!);
   expect(callback.searchParams.get('state')).toBe('xyz');
   const code = callback.searchParams.get('code')!;
-  expect(await auth(provider, { ...options, authorizationCode: code })).toBe('AUTHORIZED');
+  expect(await auth(provider, { ...options, authorizationCode: code, iss: callback.searchParams.get('iss')! })).toBe('AUTHORIZED');
   return { state, code };
 }
 
@@ -152,6 +152,24 @@ describe('counterparty sign-in', () => {
 });
 
 describe('counterparty tools', () => {
+  it('delivers only the skills meant for the recipient', async () => {
+    const { link } = await sent();
+    const { state } = await signInAs('sam@acme.test', link);
+    const client = new Client({ name: 'test', version: '1' }, { versionNegotiation: { mode: 'auto' } });
+    await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/client/mcp`), { requestInit: { headers: { authorization: `Bearer ${state.tokens.access_token}` } } }));
+    const { skills } = await new SkillsClient(client).list();
+    expect(skills.map((item) => item.frontmatter.name)).toEqual(['review-received-agreement', 'sign-received-agreement']);
+    expect((await client.listTools()).tools.map((tool) => tool.name)).not.toContain('get_positions');
+    for (const skill of clientSkills.skills) for (const [, text] of skill.files) expect(text).not.toContain('get_positions');
+    const agreement = (await client.callTool({ name: 'my_agreements', arguments: {} })) as any;
+    const detail = (await client.callTool({ name: 'get_agreement', arguments: { agreementId: JSON.parse(agreement.content[0].text)[0].id } })) as any;
+    const shown = JSON.parse(detail.content[0].text);
+    expect(shown.format).toBe('text');
+    // The sender's values and unsent changes are theirs alone.
+    for (const key of ['fields', 'missingFields', 'unsentDocumentChanges']) expect(shown).not.toHaveProperty(key);
+    await client.close();
+  });
+
   it('redlines, answers, confirms details and signs', async () => {
     const agreement = await sent();
     const { state } = await signInAs('sam@acme.test', agreement.link);
