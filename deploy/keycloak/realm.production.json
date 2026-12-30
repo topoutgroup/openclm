@@ -2,6 +2,7 @@
   "realm": "bytecrunch",
   "enabled": true,
   "displayName": "Contracts",
+  "loginTheme": "openclm",
   "registrationAllowed": false,
   "loginWithEmailAllowed": true,
   "duplicateEmailsAllowed": false,

@@ -1,0 +1,42 @@
+/* Colours follow the app's own light and dark themes. brand-1.js sets the --brand-* values. */
+:root {
+  --page: #ffffff; --card: #f5f5f5; --ink: #0a0a0a; --line: rgba(10, 10, 10, .12);
+  --brand-accent: #3a3a3a; --brand-on-accent: #ffffff;
+  --keycloak-card-top-color: var(--brand-accent);
+  --pf-v5-global--primary-color--100: var(--ink);
+}
+:root.pf-v5-theme-dark {
+  --page: #0a0a0a; --card: #1a1a1a; --ink: #ffffff; --line: rgba(255, 255, 255, .1);
+  --brand-accent: #d3d3d3; --brand-on-accent: #0a0a0a;
+}
+.login-pf body { background: var(--page); }
+.pf-v5-c-login__main { background-color: var(--card); border: 1px solid var(--line); border-top: 0; box-shadow: none; }
+
+#kc-header-wrapper {
+  display: flex; align-items: center; justify-content: center; gap: 14px;
+  color: var(--ink) !important; font-size: 24px; font-weight: 500; letter-spacing: normal; text-transform: none;
+}
+.brand-pending #kc-header-wrapper { visibility: hidden; }
+.brand-lockup { max-width: min(300px, 80vw); max-height: 72px; }
+/* A logo that would vanish on the page gets the opposite colour behind it, as in emails and PDFs. */
+.plate-on-light, .pf-v5-theme-dark .plate-on-dark { padding: 10px 14px; border-radius: 4px; }
+.plate-on-light { background: #0a0a0a; }
+.pf-v5-theme-dark .plate-on-light { background: none; }
+.pf-v5-theme-dark .plate-on-dark { background: #ffffff; }
+.brand-symbol { max-width: 60px; max-height: 60px; min-height: 36px; object-fit: contain; }
+
+.pf-v5-c-button.pf-m-primary {
+  --pf-v5-c-button--m-primary--BackgroundColor: var(--brand-accent);
+  --pf-v5-c-button--m-primary--hover--BackgroundColor: var(--brand-accent);
+  --pf-v5-c-button--m-primary--focus--BackgroundColor: var(--brand-accent);
+  --pf-v5-c-button--m-primary--active--BackgroundColor: var(--brand-accent);
+  --pf-v5-c-button--m-primary--Color: var(--brand-on-accent);
+  --pf-v5-c-button--m-primary--hover--Color: var(--brand-on-accent);
+  --pf-v5-c-button--m-primary--focus--Color: var(--brand-on-accent);
+  --pf-v5-c-button--m-primary--active--Color: var(--brand-on-accent);
+}
+.pf-v5-c-button.pf-m-secondary, .pf-v5-c-button.pf-m-link { color: var(--ink); }
+.pf-v5-c-button.pf-m-secondary::after { border-color: var(--ink); }
+.pf-v5-c-button.pf-m-primary:hover { filter: brightness(.92); }
+/* A brand colour may be unreadable as text, so links use the text colour. */
+.pf-v5-c-login__main a:not(.pf-v5-c-button) { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }

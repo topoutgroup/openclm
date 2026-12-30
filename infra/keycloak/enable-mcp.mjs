@@ -1,7 +1,8 @@
 /**
  * Lets MCP clients (AI assistants) sign staff in: Client ID Metadata Documents and Dynamic Client
  * Registration. Also makes the realm report how a person signed in, for companies that require two
- * factors to sign. Safe to run again, and on a realm that already exists (realm import would skip it).
+ * factors to sign, and puts the installation's brand on the sign-in page. Safe to run again, and on a
+ * realm that already exists (realm import would skip it).
  *
  *   KEYCLOAK_URL=http://localhost:8080 KEYCLOAK_ADMIN_PASSWORD=admin node infra/keycloak/enable-mcp.mjs
  *
@@ -130,7 +131,19 @@ try {
   console.warn(`Could not make the realm report two-factor sign-in: ${error.message}`);
 }
 
-// 4. Keycloak gives every new account the realm's default role, except accounts from a realm file.
+// 5. The sign-in page with the installation's brand. A theme that an administrator chose is left alone,
+//    and so is a Keycloak that does not have this one installed.
+try {
+  const { loginTheme } = await admin('GET', '');
+  const response = await fetch(`${base}/admin/serverinfo`, { headers: { authorization: `Bearer ${bearer}` } });
+  const installed = response.ok && (await response.json()).themes?.login?.some((theme) => theme.name === 'openclm');
+  if (!loginTheme && installed) await admin('PUT', '', { loginTheme: 'openclm' });
+  else if (!loginTheme) console.warn('The "openclm" sign-in theme is not installed in Keycloak, so the stock page stays.');
+} catch (error) {
+  console.warn(`Could not switch on the branded sign-in page: ${error.message}`);
+}
+
+// 6. Keycloak gives every new account the realm's default role, except accounts from a realm file.
 //    Without it an assistant's request to stay connected (offline access) is refused after sign-in.
 const { id, name } = (await admin('GET', '')).defaultRole;
 const PAGE = 100;
