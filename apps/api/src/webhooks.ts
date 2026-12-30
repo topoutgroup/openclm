@@ -1,16 +1,46 @@
-import { createHash, createHmac, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { BlockList, isIP } from "node:net";
 import {
   AgreementAuditEventSchema,
   SignatureEvidenceSchema,
   WebhookDeliverySchema,
+  WebhookEndpointSchema,
   type Agreement,
 } from "@bytecrunch/contracts-domain";
 import { config } from "./config.js";
-import type { Repository } from "./repository.js";
+import { decryptSecrets, encryptSecrets } from "./integration-plugins.js";
+import type { Repository, WebhookEndpoint } from "./repository.js";
 
 const now = () => new Date().toISOString();
+
+// Each endpoint has its own secret. With one shared by the whole installation, a company
+// that could verify its own events could also forge them for every other company.
+export function newWebhookSecret() {
+  const signingSecret = `whsec_${randomBytes(32).toString("base64url")}`;
+  return { signingSecret, secretCiphertext: encryptSecrets({ signingSecret }) };
+}
+
+const signingSecretOf = (endpoint: WebhookEndpoint) =>
+  endpoint.secretCiphertext ? decryptSecrets(endpoint.secretCiphertext).signingSecret! : config.WEBHOOK_SIGNING_SECRET;
+
+export const publicWebhook = (endpoint: WebhookEndpoint) =>
+  WebhookEndpointSchema.parse({ ...endpoint, enabled: endpoint.enabled !== false, hasOwnSecret: Boolean(endpoint.secretCiphertext) });
+
+function newDelivery(endpoint: WebhookEndpoint, event: { id: string; type: string; createdAt: string }, payload: string) {
+  return WebhookDeliverySchema.parse({
+    id: `whd_${randomUUID()}`, tenantId: endpoint.tenantId, endpointId: endpoint.id, eventId: event.id, eventType: event.type,
+    url: endpoint.url, payload, status: "pending", attempts: 0, nextAttemptAt: event.createdAt,
+    responseStatus: null, lastError: null, createdAt: event.createdAt, deliveredAt: null,
+  });
+}
+
+export async function queueTestEvent(repository: Repository, endpoint: WebhookEndpoint) {
+  const event = { id: `evt_${randomUUID()}`, type: "webhook.test", createdAt: now(), tenantId: endpoint.tenantId, data: { message: "This is a test event." } };
+  const delivery = newDelivery(endpoint, event, JSON.stringify(event));
+  await repository.createWebhookDeliveries([delivery]);
+  return delivery;
+}
 
 function evidenceId(providerSignatureId: string | null, participantId: string, signedAt: string, contentSha256: string, event: 'active' | 'invalidated'): string {
   return `sigev_${createHash('sha256').update(`${providerSignatureId ?? 'unattributed'}:${participantId}:${signedAt}:${contentSha256}:${event}`).digest('hex')}`;
@@ -131,26 +161,9 @@ export async function emitAgreementEvent(
       createdAt,
   });
   const endpoints = (await repository.listWebhooks(agreement.tenantId)).filter(
-    (endpoint) => endpoint.events.includes(type),
+    (endpoint) => endpoint.enabled !== false && endpoint.events.includes(type),
   );
-  const deliveries = endpoints.map((endpoint) =>
-      WebhookDeliverySchema.parse({
-        id: `whd_${randomUUID()}`,
-        tenantId: agreement.tenantId,
-        endpointId: endpoint.id,
-        eventId,
-        eventType: type,
-        url: endpoint.url,
-        payload,
-        status: "pending",
-        attempts: 0,
-        nextAttemptAt: createdAt,
-        responseStatus: null,
-        lastError: null,
-        createdAt,
-        deliveredAt: null,
-      }),
-    );
+  const deliveries = endpoints.map((endpoint) => newDelivery(endpoint, event, payload));
   await repository.commitAgreementEvent(agreement, auditEvent, deliveries, signatureEvidence(agreement));
 }
 
@@ -160,10 +173,19 @@ export async function deliverWebhookOutbox(
   const deliveries = await repository.claimPendingWebhookDeliveries(25);
   let delivered = 0;
   for (const item of deliveries) {
+    const endpoint = await repository.getWebhook(item.tenantId, item.endpointId);
+    if (!endpoint || endpoint.enabled === false) {
+      item.status = "dead_letter";
+      item.lastError = endpoint ? "This webhook is paused." : "This webhook was removed.";
+      await repository.saveWebhookDelivery(item);
+      continue;
+    }
+    // A retry goes to the address as it is now, so correcting a wrong one is enough.
+    item.url = endpoint.url;
     try {
       await assertWebhookUrlAllowed(item.url);
       const timestamp = Math.floor(Date.now() / 1000).toString();
-      const signature = createHmac("sha256", config.WEBHOOK_SIGNING_SECRET)
+      const signature = createHmac("sha256", signingSecretOf(endpoint))
         .update(`${timestamp}.${item.payload}`)
         .digest("hex");
       const response = await fetch(item.url, {

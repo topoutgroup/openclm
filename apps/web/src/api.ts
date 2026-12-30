@@ -34,6 +34,11 @@ import {
   PublicInstallationSchema,
   UpdateInstallationSettingsSchema,
   type UpdateEmailSettings,
+  type CreateWebhook,
+  type UpdateWebhook,
+  WebhookDeliverySchema,
+  WebhookEndpointSchema,
+  WebhookEndpointWithSecretSchema,
 } from "@bytecrunch/contracts-domain";
 
 const API_URL = import.meta.env.VITE_API_URL ?? "http://localhost:3001";
@@ -236,6 +241,14 @@ export const api = {
   integrations: () => request('/v1/integrations', z.array(PublicIntegrationSchema)),
   createIntegration: (input: { key: string; name: string; mappingStrategy: 'host_asserted' | 'shared_oidc'; allowedRedirectUris: string[]; identityProviderKey?: 'participant-oidc'; scopes?: Array<'conditions:read' | 'signing_sessions:write'> }) => request('/v1/integrations', IntegrationCredentialSchema, { method: 'POST', body: JSON.stringify(input) }),
   rotateIntegrationSecret: (key: string) => request(`/v1/integrations/${encodeURIComponent(key)}/rotate-secret`, IntegrationCredentialSchema, { method: 'POST' }),
+  webhooks: () => request('/v1/webhooks', z.array(WebhookEndpointSchema)),
+  createWebhook: (input: CreateWebhook) => request('/v1/webhooks', WebhookEndpointWithSecretSchema, { method: 'POST', body: JSON.stringify(input) }),
+  updateWebhook: (id: string, input: UpdateWebhook) => request(`/v1/webhooks/${encodeURIComponent(id)}`, WebhookEndpointSchema, { method: 'PUT', body: JSON.stringify(input) }),
+  removeWebhook: (id: string) => request(`/v1/webhooks/${encodeURIComponent(id)}`, z.object({ removed: z.literal(true) }), { method: 'DELETE' }),
+  rotateWebhookSecret: (id: string) => request(`/v1/webhooks/${encodeURIComponent(id)}/rotate-secret`, WebhookEndpointWithSecretSchema, { method: 'POST' }),
+  testWebhook: (id: string) => request(`/v1/webhooks/${encodeURIComponent(id)}/test`, WebhookDeliverySchema, { method: 'POST' }),
+  webhookDeliveries: () => request('/v1/webhook-deliveries?limit=30', z.array(WebhookDeliverySchema)),
+  replayWebhookDelivery: (id: string) => request(`/v1/webhook-deliveries/${encodeURIComponent(id)}/replay`, WebhookDeliverySchema, { method: 'POST' }),
   participantOidcCallbackUrl: () => new URL('/auth/participant-callback', API_URL).toString(),
   entityMembers: () => request("/v1/entity-members", EntityMemberListSchema),
   inviteEntityMember: (input: { email: string; roles: EntityRole[] }) =>
