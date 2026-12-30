@@ -6,6 +6,7 @@ import {
   InviteEntityMemberSchema,
   UpdateEntityMemberSchema,
   UpdateEntityBrandingSchema,
+  DateRemindersSchema,
   UpdateEntityProfileSchema,
   permissionsForEntityRoles,
   type EntityMemberInvitation,
@@ -105,6 +106,15 @@ export function registerEntityRoutes(
     const entity = await repository.getCustomerEntity(user.tenantId);
     if (!entity) throw new Error("The active customer entity could not be found.");
     const updated = { ...entity, ...profile };
+    await repository.saveCustomerEntity(updated);
+    return context.json(updated);
+  });
+
+  app.put("/v1/entity/date-reminders", async (context) => {
+    const dateReminders = DateRemindersSchema.parse(await context.req.json());
+    const entity = await repository.getCustomerEntity(currentUser(context).tenantId);
+    if (!entity) throw new Error("The active customer entity could not be found.");
+    const updated = { ...entity, dateReminders };
     await repository.saveCustomerEntity(updated);
     return context.json(updated);
   });

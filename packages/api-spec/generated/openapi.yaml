@@ -2024,6 +2024,33 @@ paths:
             - templates:read
             - templates:write
             - webhooks:manage
+  /v1/entity/date-reminders:
+    put:
+      operationId: EntityDateReminderOperations_update
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/CustomerEntity'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DateReminders'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
   /v1/entity/positions:
     get:
       operationId: EntityPositionOperations_get
@@ -4102,6 +4129,7 @@ components:
         - jurisdiction
         - branding
         - requireStrongSigning
+        - dateReminders
         - createdAt
       properties:
         id:
@@ -4127,9 +4155,32 @@ components:
         requireStrongSigning:
           type: boolean
           description: Members must confirm with a passkey, or be signed in with two factors, to sign.
+        dateReminders:
+          $ref: '#/components/schemas/DateReminders'
         createdAt:
           type: string
           format: date-time
+    DateReminders:
+      type: object
+      required:
+        - daysBefore
+        - roles
+      properties:
+        daysBefore:
+          type: array
+          items:
+            type: integer
+            format: int32
+          maxItems: 6
+        roles:
+          type: array
+          items:
+            type: string
+            enum:
+              - administrator
+              - contract_manager
+          minItems: 1
+      description: Emails before a signed contract expires or renews. Leave daysBefore empty to send none.
     DocumentComment:
       type: object
       required:
@@ -5238,6 +5289,7 @@ components:
         - title
         - body
         - agreementId
+        - externalContractId
         - threadId
         - actorName
         - readAt
@@ -5258,7 +5310,13 @@ components:
         body:
           type: string
         agreementId:
-          type: string
+          anyOf:
+            - type: string
+            - type: 'null'
+        externalContractId:
+          anyOf:
+            - type: string
+            - type: 'null'
         threadId:
           anyOf:
             - type: string

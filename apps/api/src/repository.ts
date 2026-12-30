@@ -90,7 +90,8 @@ export interface DeliveryQueueStats {
   webhook: { pending: number; failed: number; deadLetter: number; oldestQueuedAt: string | null };
 }
 const noPositions: CompanyPositions = { positions: [], updatedBy: null, updatedAt: null };
-type CreateCustomerEntityInput = Omit<CustomerEntity, 'id' | 'createdAt' | 'branding' | 'requireStrongSigning'> & {
+export type DatedContract = { source: 'agreement' | 'external'; id: string; title: string; counterparty: string | null; keyDates: KeyDates };
+type CreateCustomerEntityInput = Omit<CustomerEntity, 'id' | 'createdAt' | 'branding' | 'requireStrongSigning' | 'dateReminders'> & {
   id?: string;
   branding?: CustomerEntity['branding'];
 };
@@ -165,7 +166,10 @@ export interface Repository {
   saveIntegrationSession(session: IntegrationSession): Promise<void>;
   listNotifications(tenantId: string, recipientPersonId: string): Promise<Notification[]>;
   saveNotification(notification: Notification): Promise<void>;
-  createNotification(notification: Notification, outbox: NotificationOutbox): Promise<void>;
+  /** Does nothing and returns false when a notification with this id already exists. */
+  createNotification(notification: Notification, outbox: NotificationOutbox): Promise<boolean>;
+  /** Signed contracts, made here or elsewhere, with a key date in the range (both ends included). */
+  listContractsWithKeyDates(tenantId: string, from: string, until: string): Promise<DatedContract[]>;
   listNotificationDeliveries(tenantId: string, limit: number): Promise<NotificationOutbox[]>;
   getNotificationDelivery(tenantId: string, id: string): Promise<NotificationOutbox | undefined>;
   claimPendingOutbox(limit: number): Promise<NotificationOutbox[]>;
@@ -179,6 +183,7 @@ export interface Repository {
   getCustomerEntity(id: string): Promise<CustomerEntity | undefined>;
   findCustomerEntityBySlug(slug: string): Promise<CustomerEntity | undefined>;
   createCustomerEntity(input: CreateCustomerEntityInput): Promise<CustomerEntity>;
+  listCustomerEntities(): Promise<CustomerEntity[]>;
   saveCustomerEntity(entity: CustomerEntity): Promise<void>;
   getInstallation(): Promise<InstallationRecord>;
   changeInstallation(change: InstallationChange): Promise<InstallationRecord>;
@@ -513,7 +518,14 @@ export class MemoryRepository implements Repository {
   async saveIntegrationSession(session: IntegrationSession) { const index = this.integrationSessions.findIndex((item) => item.id === session.id); if (index < 0) throw new Error('Integration session not found.'); this.integrationSessions[index] = IntegrationSessionSchema.parse(session); }
   async listNotifications(tenantId: string, recipientPersonId: string) { return this.notifications.filter((item) => item.tenantId === tenantId && item.recipientPersonId === recipientPersonId).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map((item) => structuredClone(item)); }
   async saveNotification(notification: Notification) { const index = this.notifications.findIndex((item) => item.id === notification.id); if (index < 0) throw new Error('Notification not found.'); this.notifications[index] = NotificationSchema.parse(notification); }
-  async createNotification(notification: Notification, outbox: NotificationOutbox) { this.notifications.push(NotificationSchema.parse(notification)); this.notificationOutbox.push(NotificationOutboxSchema.parse(outbox)); }
+  async listContractsWithKeyDates(tenantId: string, from: string, until: string): Promise<DatedContract[]> {
+    const due = (dates: KeyDates | null) => [dates?.expiresOn, dates?.renewsOn].some((date) => date && date >= from && date <= until);
+    return [
+      ...this.agreements.filter((item) => item.tenantId === tenantId && item.status === 'executed' && due(item.keyDates)).map((item) => ({ source: 'agreement' as const, id: item.id, title: item.title, counterparty: null, keyDates: structuredClone(item.keyDates!) })),
+      ...[...this.externalContracts.values()].filter((item) => item.tenantId === tenantId && due(item)).map((item) => ({ source: 'external' as const, id: item.id, title: item.title, counterparty: item.counterparty, keyDates: { expiresOn: item.expiresOn, renewsOn: item.renewsOn } })),
+    ];
+  }
+  async createNotification(notification: Notification, outbox: NotificationOutbox) { if (this.notifications.some((item) => item.id === notification.id)) return false; this.notifications.push(NotificationSchema.parse(notification)); this.notificationOutbox.push(NotificationOutboxSchema.parse(outbox)); return true; }
   async listNotificationDeliveries(tenantId: string, limit: number) { const ids = new Set(this.notifications.filter((item) => item.tenantId === tenantId).map((item) => item.id)); return this.notificationOutbox.filter((item) => ids.has(item.notificationId)).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, limit).map((item) => structuredClone(item)); }
   async getNotificationDelivery(tenantId: string, id: string) { const ids = new Set(this.notifications.filter((item) => item.tenantId === tenantId).map((item) => item.id)); const item = this.notificationOutbox.find((value) => value.id === id && ids.has(value.notificationId)); return item ? structuredClone(item) : undefined; }
   async claimPendingOutbox(limit: number) { const claimed = this.notificationOutbox.filter((item) => ['pending', 'failed', 'sending'].includes(item.status) && item.nextAttemptAt <= now()).sort((a, b) => a.nextAttemptAt.localeCompare(b.nextAttemptAt)).slice(0, limit); for (const item of claimed) { item.status = 'sending'; item.attempts += 1; item.nextAttemptAt = new Date(Date.now() + 60_000).toISOString(); } return claimed.map((item) => structuredClone(item)); }
@@ -563,6 +575,7 @@ export class MemoryRepository implements Repository {
     if (this.customerEntities.some((item) => item.slug === input.slug)) throw new Error('An entity with this slug already exists.');
     const value = CustomerEntitySchema.parse({ ...input, id: input.id ?? `org_${randomUUID()}`, createdAt: now() }); this.customerEntities.push(value); return structuredClone(value);
   }
+  async listCustomerEntities() { return structuredClone(this.customerEntities); }
   async saveCustomerEntity(entity: CustomerEntity) {
     const value = CustomerEntitySchema.parse(entity);
     const index = this.customerEntities.findIndex((item) => item.id === value.id);
@@ -1014,7 +1027,18 @@ export class PostgresRepository extends MemoryRepository {
   override async saveIntegrationSession(session: IntegrationSession) { IntegrationSessionSchema.parse(session); await this.pool.query('UPDATE integration_sessions SET payload=$1 WHERE id=$2',[JSON.stringify(session),session.id]); }
   override async listNotifications(tenantId: string, recipientPersonId: string) { const result = await this.pool.query('SELECT payload FROM notifications WHERE tenant_id=$1 AND recipient_person_id=$2 ORDER BY created_at DESC LIMIT 100',[tenantId,recipientPersonId]); return result.rows.map((row) => NotificationSchema.parse(row.payload)); }
   override async saveNotification(notification: Notification) { NotificationSchema.parse(notification); await this.pool.query('UPDATE notifications SET payload=$1 WHERE id=$2',[JSON.stringify(notification),notification.id]); }
-  override async createNotification(notification: Notification, outbox: NotificationOutbox) { NotificationSchema.parse(notification); NotificationOutboxSchema.parse(outbox); const client = await this.pool.connect(); try { await client.query('BEGIN'); await client.query('INSERT INTO notifications (id,tenant_id,recipient_person_id,payload) VALUES ($1,$2,$3,$4)',[notification.id,notification.tenantId,notification.recipientPersonId,JSON.stringify(notification)]); await client.query('INSERT INTO notification_outbox (id,notification_id,status,next_attempt_at,payload) VALUES ($1,$2,$3,$4,$5)',[outbox.id,outbox.notificationId,outbox.status,outbox.nextAttemptAt,JSON.stringify(outbox)]); await client.query('COMMIT'); } catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); } }
+  override async listContractsWithKeyDates(tenantId: string, from: string, until: string): Promise<DatedContract[]> {
+    // Dates are stored as YYYY-MM-DD, so they compare correctly as text.
+    const result = await this.pool.query(`
+      SELECT 'agreement' AS source, id, payload->>'title' AS title, NULL AS counterparty, payload->'keyDates'->>'expiresOn' AS expires_on, payload->'keyDates'->>'renewsOn' AS renews_on
+        FROM agreements WHERE tenant_id = $1 AND payload->>'status' = 'executed'
+          AND (payload->'keyDates'->>'expiresOn' BETWEEN $2 AND $3 OR payload->'keyDates'->>'renewsOn' BETWEEN $2 AND $3)
+      UNION ALL
+      SELECT 'external', id, payload->>'title', payload->>'counterparty', payload->>'expiresOn', payload->>'renewsOn'
+        FROM external_contracts WHERE tenant_id = $1 AND (payload->>'expiresOn' BETWEEN $2 AND $3 OR payload->>'renewsOn' BETWEEN $2 AND $3)`, [tenantId, from, until]);
+    return result.rows.map((row) => ({ source: row.source, id: row.id, title: row.title, counterparty: row.counterparty, keyDates: { expiresOn: row.expires_on, renewsOn: row.renews_on } }));
+  }
+  override async createNotification(notification: Notification, outbox: NotificationOutbox) { NotificationSchema.parse(notification); NotificationOutboxSchema.parse(outbox); const client = await this.pool.connect(); try { await client.query('BEGIN'); const added = await client.query('INSERT INTO notifications (id,tenant_id,recipient_person_id,payload) VALUES ($1,$2,$3,$4) ON CONFLICT (id) DO NOTHING',[notification.id,notification.tenantId,notification.recipientPersonId,JSON.stringify(notification)]); if (added.rowCount) await client.query('INSERT INTO notification_outbox (id,notification_id,status,next_attempt_at,payload) VALUES ($1,$2,$3,$4,$5)',[outbox.id,outbox.notificationId,outbox.status,outbox.nextAttemptAt,JSON.stringify(outbox)]); await client.query('COMMIT'); return Boolean(added.rowCount); } catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); } }
   override async listNotificationDeliveries(tenantId: string, limit: number) { const result = await this.pool.query('SELECT outbox.payload FROM notification_outbox outbox JOIN notifications notification ON notification.id=outbox.notification_id WHERE notification.tenant_id=$1 ORDER BY outbox.created_at DESC LIMIT $2', [tenantId, limit]); return result.rows.map((row) => NotificationOutboxSchema.parse(row.payload)); }
   override async getNotificationDelivery(tenantId: string, id: string) { const result = await this.pool.query('SELECT outbox.payload FROM notification_outbox outbox JOIN notifications notification ON notification.id=outbox.notification_id WHERE notification.tenant_id=$1 AND outbox.id=$2', [tenantId, id]); return result.rows[0] ? NotificationOutboxSchema.parse(result.rows[0].payload) : undefined; }
   override async claimPendingOutbox(limit: number) { const client = await this.pool.connect(); try { await client.query('BEGIN'); const result = await client.query("SELECT id,payload FROM notification_outbox WHERE status IN ('pending','failed','sending') AND next_attempt_at <= now() ORDER BY next_attempt_at FOR UPDATE SKIP LOCKED LIMIT $1", [limit]); const claimed = result.rows.map((row) => { const item = NotificationOutboxSchema.parse(row.payload); item.status = 'sending'; item.attempts += 1; item.nextAttemptAt = new Date(Date.now() + 60_000).toISOString(); return item; }); for (const item of claimed) await client.query('UPDATE notification_outbox SET payload=$1,status=$2,next_attempt_at=$3 WHERE id=$4', [JSON.stringify(item), item.status, item.nextAttemptAt, item.id]); await client.query('COMMIT'); return claimed; } catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); } }
@@ -1059,6 +1083,7 @@ export class PostgresRepository extends MemoryRepository {
   override async getCustomerEntity(id: string) { const result = await this.pool.query('SELECT payload FROM customer_entities WHERE id=$1', [id]); return result.rows[0] ? CustomerEntitySchema.parse(result.rows[0].payload) : undefined; }
   override async findCustomerEntityBySlug(slug: string) { const result = await this.pool.query('SELECT payload FROM customer_entities WHERE slug=$1', [slug]); return result.rows[0] ? CustomerEntitySchema.parse(result.rows[0].payload) : undefined; }
   override async createCustomerEntity(input: CreateCustomerEntityInput) { const entity = CustomerEntitySchema.parse({ ...input, id: input.id ?? `org_${randomUUID()}`, createdAt: now() }); await this.pool.query('INSERT INTO customer_entities (id,slug,payload) VALUES ($1,$2,$3)', [entity.id, entity.slug, JSON.stringify(entity)]); return entity; }
+  override async listCustomerEntities() { const result = await this.pool.query('SELECT payload FROM customer_entities'); return result.rows.map((row) => CustomerEntitySchema.parse(row.payload)); }
   override async saveCustomerEntity(entity: CustomerEntity) { const value = CustomerEntitySchema.parse(entity); await this.pool.query('UPDATE customer_entities SET payload=$1 WHERE id=$2', [JSON.stringify(value), value.id]); }
   override async getInstallation() { const result = await this.pool.query("SELECT payload FROM installation WHERE id='default'"); return InstallationRecordSchema.parse(result.rows[0]?.payload ?? {}); }
   override async changeInstallation(change: InstallationChange) {
