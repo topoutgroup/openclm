@@ -38,6 +38,7 @@
       "enabled": true,
       "firstName": "${OWNER_FIRST_NAME}",
       "lastName": "${OWNER_LAST_NAME}",
+      "realmRoles": ["default-roles-bytecrunch"],
       "requiredActions": ["UPDATE_PASSWORD"],
       "credentials": [{ "type": "password", "value": "${OWNER_INITIAL_PASSWORD}", "temporary": true }]
     }

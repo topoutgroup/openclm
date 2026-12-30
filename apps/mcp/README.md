@@ -88,7 +88,8 @@ With Docker Compose the `keycloak-mcp` service runs it for you. It:
 - adds a default client scope `openclm-api`, so self-registered clients get the API's audience and `tenant_id` claim (`TENANT_ID`, default `bytecrunch`);
 - lets assistants on known hosts and local apps register (DCR). The registering address is no longer checked, only where the client sends people back to. Keycloak still asks each person for consent;
 - accepts metadata documents (CIMD) from the same hosts. Claude's document lists the JWT bearer grant, which Keycloak allows only for clients with a secret, so that grant is dropped instead of refusing Claude with "invalid request" (needs Keycloak 26.8 or later);
-- requires PKCE (S256) from every client in the realm that has no secret.
+- requires PKCE (S256) from every client in the realm that has no secret;
+- gives the realm's default role to any account that lacks it. Keycloak skips it for accounts from a realm file, and then refuses an assistant's request to stay connected (offline access).
 
 Change the hosts with `MCP_CLIENT_HOSTS`. Back up an existing Keycloak database before upgrading it: Keycloak migrates the schema on start and cannot go back.
 
