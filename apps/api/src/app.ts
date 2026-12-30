@@ -247,6 +247,8 @@ function materializePartyVariables(agreement: Agreement): boolean {
   if (withSignatures !== agreement.content) { agreement.content = withSignatures; agreement.contentSha256 = hashContent(withSignatures); agreement.updatedAt = isoNow(); changed = true; }
   return changed;
 }
+// A closed agreement is evidence: the names and people in it must stay as they were signed.
+function assertAgreementOpen(agreement: Agreement): void { if (['executed', 'declined', 'voided', 'expired'].includes(agreement.status)) throw new Error('This agreement is closed and can no longer be changed.'); }
 function assertActiveReviewSide(agreement: Agreement, side: 'sender' | 'counterparty') { if (agreement.status !== 'in_review' || agreement.reviewAssignedTo !== side) throw new Error('This review turn is no longer editable.'); }
 function assertDraftOwner(agreement: Agreement, reviewRound: number, authorId: string, actorId: string, side: 'sender' | 'counterparty') { assertActiveReviewSide(agreement, side); if (reviewRound !== agreement.reviewRound || authorId !== actorId) throw new Error('Submitted review items are immutable. Only your changes from the active turn can be edited or removed.'); }
 function assertIncomingSuggestionsResolved(agreement: Agreement): void {
@@ -585,6 +587,8 @@ export function createApp(repository: Repository): Hono {
     }
     const participant = agreement.participants.find((item) => item.id === session.participantId);
     if (!participant) throw new Error('Participant not found.');
+    if (participant.signature) throw new Error('You have already signed. The details you signed with cannot be changed.');
+    assertAgreementOpen(agreement);
     participant.name = input.name; participant.title = input.title; participant.capacity = input.capacity;
     participant.authorityConfirmed = input.authorityConfirmed; participant.onboardingCompletedAt = isoNow(); participant.status = 'reviewed';
     const party = agreement.parties.find((item) => item.id === participant.partyId);
@@ -725,6 +729,7 @@ export function createApp(repository: Repository): Hono {
     const input = NominateSignatorySchema.parse(await context.req.json());
     const session = currentExternalSession(context);
     const agreement = await requiredAgreement(repository, session.tenantId, session.agreementId);
+    assertAgreementOpen(agreement);
     const nominator = agreement.participants.find((item) => item.id === session.participantId);
     if (!nominator?.permissions.includes('nominate_signatory') || !nominator.partyId) throw new Error('You cannot nominate a signatory for this party.');
     const person = await repository.findPersonByEmail(session.tenantId, input.email) ?? await repository.createPerson(session.tenantId, input.email, input.name);
@@ -938,6 +943,7 @@ export function createApp(repository: Repository): Hono {
     const agreement = await requiredAgreement(repository, currentUser(context).tenantId, context.req.param('agreementId'));
     const party = agreement.parties.find((item) => item.id === context.req.param('partyId'));
     if (!party?.entity.proposedDetails) throw new Error('There are no proposed entity details to accept.');
+    if (!['draft', 'in_review', 'ready_for_signature'].includes(agreement.status)) throw new Error('Company details cannot change once signing has started.');
     Object.assign(party.entity, party.entity.proposedDetails);
     party.entity.proposedDetails = null; party.entity.verificationStatus = 'confirmed'; agreement.updatedAt = isoNow(); materializePartyVariables(agreement);
     await repository.saveAgreement(agreement); return context.json(agreement);
