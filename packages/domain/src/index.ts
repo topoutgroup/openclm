@@ -173,6 +173,12 @@ export const EntityBrandingSchema = z.object({
 });
 export type EntityBranding = z.infer<typeof EntityBrandingSchema>;
 export const UpdateEntityBrandingSchema = EntityBrandingSchema;
+/** Emails before a signed contract expires or renews. No days means no reminders. */
+export const DateRemindersSchema = z.strictObject({
+  daysBefore: z.array(z.number().int().min(1).max(365)).max(6).default([60, 30, 7]).transform((days) => [...new Set(days)].sort((a, b) => b - a)),
+  roles: z.array(z.enum(['administrator', 'contract_manager'])).min(1).default(['administrator', 'contract_manager']).transform((roles) => [...new Set(roles)]),
+});
+export type DateReminders = z.infer<typeof DateRemindersSchema>;
 export const CustomerEntitySchema = z.object({
   id: z.string().min(1),
   slug: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
@@ -183,6 +189,7 @@ export const CustomerEntitySchema = z.object({
   branding: EntityBrandingSchema.default({ displayName: null, primaryColor: '#ed650f', secondaryColor: '#05a9ef', logoDataUrl: null, markDataUrl: null }),
   // The company's own members must confirm with a passkey, or have signed in with two factors, to sign.
   requireStrongSigning: z.boolean().default(false),
+  dateReminders: DateRemindersSchema.prefault({}),
   createdAt: z.string().datetime(),
 });
 export type CustomerEntity = z.infer<typeof CustomerEntitySchema>;
@@ -797,11 +804,13 @@ export const SendReviewSchema = z.object({ message: z.string().max(2000).default
 export const UpdateReviewDraftSchema = z.object({ content: z.string().min(1).max(500_000) });
 export const ReopenReviewSchema = z.object({ invalidateSignatures: z.literal(true), confirmation: z.literal('VOID_SIGNATURES_AND_REOPEN') });
 
-export const NotificationTypeSchema = z.enum(['review.assigned', 'review.returned', 'redline.created', 'redline.replied', 'redline.resolved', 'comment.created', 'participant.mentioned', 'signature.requested', 'signature.completed', 'signature.invalidated', 'agreement.executed']);
+export const NotificationTypeSchema = z.enum(['review.assigned', 'review.returned', 'redline.created', 'redline.replied', 'redline.resolved', 'comment.created', 'participant.mentioned', 'signature.requested', 'signature.completed', 'signature.invalidated', 'agreement.executed', 'contract.expiring', 'contract.renewing']);
 export type NotificationType = z.infer<typeof NotificationTypeSchema>;
 export const NotificationSchema = z.object({
   id: z.string().min(1), tenantId: z.string().min(1), recipientPersonId: z.string().min(1), recipientEmail: z.string().email(),
-  type: NotificationTypeSchema, title: z.string().min(1).max(240), body: z.string().max(2000), agreementId: z.string().min(1),
+  type: NotificationTypeSchema, title: z.string().min(1).max(240), body: z.string().max(2000),
+  // One of the two is set: an agreement made here, or a contract signed elsewhere.
+  agreementId: z.string().min(1).nullable(), externalContractId: z.string().min(1).nullable().default(null),
   threadId: z.string().nullable(), actorName: z.string().min(1).max(160), readAt: z.string().datetime().nullable(), createdAt: z.string().datetime(),
 });
 export type Notification = z.infer<typeof NotificationSchema>;

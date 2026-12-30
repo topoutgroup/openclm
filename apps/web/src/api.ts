@@ -34,6 +34,7 @@ import {
   PublicInstallationSchema,
   UpdateInstallationSettingsSchema,
   type PasskeyProof,
+  type DateReminders,
   type SigningSettings,
   type UpdateEmailSettings,
   ExternalContractSchema,
@@ -241,6 +242,7 @@ export const api = {
     }),
   companyPositions: () => request("/v1/entity/positions", CompanyPositionsSchema),
   saveCompanyPositions: (input: UpdateCompanyPositions) => request("/v1/entity/positions", CompanyPositionsSchema, { method: "PUT", body: JSON.stringify(input) }),
+  updateDateReminders: (reminders: DateReminders) => request("/v1/entity/date-reminders", CustomerEntitySchema, { method: "PUT", body: JSON.stringify(reminders) }),
   updateEntityProfile: (profile: { legalName: string; businessAddress: string | null; registrationNumber: string | null; jurisdiction: string | null }) =>
     request("/v1/entity/profile", CustomerEntitySchema, { method: "PUT", body: JSON.stringify(profile) }),
   updateEmailSettings: (settings: UpdateEmailSettings) => request("/v1/installation/email", InstallationViewSchema, { method: "PUT", body: JSON.stringify(settings) }),

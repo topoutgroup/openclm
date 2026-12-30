@@ -515,7 +515,9 @@ model EntityBranding {
   @doc("Complete horizontal company lockup containing its symbol and name. Accepts PNG, JPEG, WebP, or safe self-contained SVG data URLs.")
   markDataUrl: string | null;
 }
-model CustomerEntity { id: string; slug: string; legalName: string; businessAddress: string | null; registrationNumber: string | null; jurisdiction: string | null; branding: EntityBranding; @doc("Members must confirm with a passkey, or be signed in with two factors, to sign.") requireStrongSigning: boolean; createdAt: utcDateTime; }
+@doc("Emails before a signed contract expires or renews. Leave daysBefore empty to send none.")
+model DateReminders { @maxItems(6) daysBefore: int32[]; @minItems(1) roles: ("administrator" | "contract_manager")[]; }
+model CustomerEntity { id: string; slug: string; legalName: string; businessAddress: string | null; registrationNumber: string | null; jurisdiction: string | null; branding: EntityBranding; @doc("Members must confirm with a passkey, or be signed in with two factors, to sign.") requireStrongSigning: boolean; dateReminders: DateReminders; createdAt: utcDateTime; }
 model CreateCustomerEntity { slug: string; legalName: string; businessAddress?: string; registrationNumber?: string; jurisdiction?: string; }
 enum PluginKey { google_drive: "google-drive", enterprise_oidc: "enterprise-oidc", participant_oidc: "participant-oidc" }
 model PluginField { key: string; label: string; kind: "text" | "url" | "email" | "password" | "textarea" | "string_list"; required: boolean; secret: boolean; help: string; }
@@ -600,7 +602,7 @@ model CreateIntegrationSession {
 model IntegrationSessionResult { agreementId: string; expiresAt: utcDateTime; handoffUrl: url; }
 model ExchangeIntegrationResult { accepted: true; returnUrl: url; }
 model IntegrationAuthenticationRequired { accepted: false; authenticationRequired: true; authenticationUrl: url; }
-model Notification { id: string; tenantId: string; recipientPersonId: string; recipientEmail: string; type: string; title: string; body: string; agreementId: string; threadId: string | null; actorName: string; readAt: utcDateTime | null; createdAt: utcDateTime; }
+model Notification { id: string; tenantId: string; recipientPersonId: string; recipientEmail: string; type: string; title: string; body: string; agreementId: string | null; externalContractId: string | null; threadId: string | null; actorName: string; readAt: utcDateTime | null; createdAt: utcDateTime; }
 model NotificationDelivery {
   id: string; notificationId: string; recipientEmail: string; subject: string; body: string; actionUrl: url;
   status: "pending" | "sending" | "delivered" | "failed" | "dead_letter"; attempts: int32;
@@ -635,6 +637,10 @@ interface EntityOperations { @post create(@body body: CreateCustomerEntity): Cus
 @route("/v1/entity/branding")
 @useAuth(ContractsOAuth2)
 interface EntityBrandingOperations { @put update(...EntityContext, @body body: EntityBranding): CustomerEntity | ErrorResponse; }
+
+@route("/v1/entity/date-reminders")
+@useAuth(ContractsOAuth2)
+interface EntityDateReminderOperations { @put update(...EntityContext, @body body: DateReminders): CustomerEntity | ErrorResponse; }
 
 @route("/v1/entity/signing")
 @useAuth(ContractsOAuth2)
