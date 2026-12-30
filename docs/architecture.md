@@ -68,6 +68,8 @@ The content hash of a Word agreement covers the file's digest and the filled tex
 
 A contract signed on another platform is an `ExternalContract`, not an agreement. It has its own tables and routes (`/v1/external-contracts`), so it can never satisfy an `agreement_executed` condition, receive the platform seal or a certificate, or appear in public verification. The app checks only that an uploaded file is a PDF of at most 15 MB. The PDF uses the same artifact storage as executed agreements. Reading needs `agreements.read`, adding and editing need `agreements.write`, and deleting needs `entity.manage`.
 
+Bulk export and deletion (`/v1/contracts/*`) cover both kinds. The rules for what can be deleted, and what stays on record, are in [artifact storage](artifact-storage.md#exporting-and-deleting-contracts).
+
 Expiry and renewal dates (`keyDates` on agreements) are private to the sender, are not part of the content hash, and trigger no notifications.
 
 ## Signing boundary

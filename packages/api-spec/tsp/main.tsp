@@ -320,6 +320,27 @@ model ExternalContract {
   updatedAt: utcDateTime;
 }
 
+enum ContractKind { agreement, external }
+model ContractRef { kind: ContractKind; id: string; }
+model SelectedContracts { @minItems(1) @maxItems(500) contracts: ContractRef[]; }
+model DeleteContracts { ...SelectedContracts; confirmation: "DELETE_PERMANENTLY"; }
+/** `reason` says why a contract has to stay, and is null when it can be, or was, deleted. */
+model ContractDeletionResult { ...ContractRef; title: string | null; reason: string | null; }
+/** What is kept after a contract is deleted. */
+model ContractDeletion {
+  id: string;
+  tenantId: string;
+  kind: ContractKind;
+  contractId: string;
+  title: string;
+  counterparty: string | null;
+  status: AgreementStatus | null;
+  signedOn: plainDate | null;
+  fileSha256: string | null;
+  deletedBy: string;
+  deletedAt: utcDateTime;
+}
+
 model CreateAgreement {
   title: string;
   templateKey: string;
@@ -827,6 +848,20 @@ interface ExternalContractOperations {
   /** Deletes the record and its PDF for good. Administrators only. */
   @delete @route("/{contractId}") remove(...EntityContext, @path contractId: string): { removed: true; } | ErrorResponse;
   @get @route("/{contractId}/file") file(...EntityContext, @path contractId: string): FileContentResponse | ErrorResponse;
+}
+
+/** Work on many contracts at once, both agreements and contracts signed elsewhere. */
+@route("/v1/contracts")
+@useAuth(ContractsOAuth2)
+interface ContractOperations {
+  /** A ZIP with a folder for each contract and a contracts.csv that lists them all. */
+  @post @route("/export") export(...EntityContext, @body body: SelectedContracts): FileContentResponse | ErrorResponse;
+  /** Says which contracts could be deleted, and changes nothing. Administrators only. */
+  @post @route("/delete/check") checkDeletion(...EntityContext, @body body: SelectedContracts): ContractDeletionResult[] | ErrorResponse;
+  /** Deletes for good every contract that may be deleted. The answer covers each one. Administrators only. */
+  @post @route("/delete") delete(...EntityContext, @body body: DeleteContracts): ContractDeletionResult[] | ErrorResponse;
+  /** The 200 most recent deletions. Administrators only. */
+  @get @route("/deletions") deletions(...EntityContext): ContractDeletion[] | ErrorResponse;
 }
 
 @route("/v1/integrations")

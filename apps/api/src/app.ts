@@ -57,6 +57,7 @@ import { notifyParticipants } from './notifications.js';
 import { registerPlatformRoutes } from './routes/platform.js';
 import { registerEntityRoutes } from './routes/entities.js';
 import { registerExternalContractRoutes } from './routes/external-contracts.js';
+import { registerContractRoutes } from './routes/contracts.js';
 import { registerPositionRoutes } from './routes/positions.js';
 import { registerPluginRoutes } from './routes/plugins.js';
 import { registerInstallationRoutes, registerPublicInstallationRoute } from './routes/installation.js';
@@ -284,7 +285,7 @@ export function createApp(repository: Repository): Hono {
   app.use('*', logger());
   app.use('*', metricsMiddleware);
   app.use('*', secureHeaders());
-  app.use('*', cors({ origin: config.WEB_URL, credentials: true }));
+  app.use('*', cors({ origin: config.WEB_URL, credentials: true, exposeHeaders: ['content-disposition'] }));
   app.use('*', async (context, next) => {
     if (!['GET', 'HEAD', 'OPTIONS'].includes(context.req.method)) {
       const origin = context.req.header('origin');
@@ -471,6 +472,7 @@ export function createApp(repository: Repository): Hono {
     const requiredPermission = path.startsWith('/v1/templates') ? (method === 'GET' ? 'templates.read' : 'templates.write')
       : path.startsWith('/v1/agreements') ? (method === 'GET' ? 'agreements.read' : path.endsWith('/sign') || path.endsWith('/sign/passkey') ? 'agreements.sign' : 'agreements.write')
       : path.startsWith('/v1/external-contracts') ? (method === 'GET' ? 'agreements.read' : method === 'DELETE' ? 'entity.manage' : 'agreements.write')
+      : path.startsWith('/v1/contracts/') ? (path === '/v1/contracts/export' ? 'agreements.read' : 'entity.manage')
       : path.startsWith('/v1/notifications') ? 'agreements.read'
       : path === '/v1/entity/positions' ? (method === 'GET' ? 'agreements.read' : 'entity.manage')
       : path === '/v1/entity/profile' ? 'entity.manage'
@@ -487,6 +489,7 @@ export function createApp(repository: Repository): Hono {
   registerEntityRoutes(app, repository, { now: isoNow, personalInbox: async (user) => (await buildPersonalInbox(repository, user.id, user.email, false)).filter((item) => sessionCanReachEntity(user, item.tenantId)), publicInvitation: publicEntityMemberInvitation, assertAnotherAdministrator: (membership) => assertAnotherAdministrator(repository, membership) });
   registerPluginRoutes(app, repository);
   registerExternalContractRoutes(app, repository);
+  registerContractRoutes(app, repository, (agreement) => { materializePartyVariables(agreement); return agreementForReviewSide(agreement, 'sender'); });
   registerPositionRoutes(app, repository);
   registerInstallationRoutes(app, repository);
   registerStrongSigningRoutes(app, repository);

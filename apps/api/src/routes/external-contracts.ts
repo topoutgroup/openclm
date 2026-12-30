@@ -1,7 +1,8 @@
 import type { Context, Hono } from 'hono';
 import { CreateExternalContractSchema, UpdateExternalContractSchema } from '@bytecrunch/contracts-domain';
 import { currentUser } from '../auth.js';
-import { addExternalContract, deleteExternalContract, readExternalContractFile, updateExternalContract } from '../external-contracts.js';
+import { deleteExternalContract } from '../contract-deletion.js';
+import { addExternalContract, readExternalContractFile, updateExternalContract } from '../external-contracts.js';
 import { fileResponse } from '../file-response.js';
 import type { Repository } from '../repository.js';
 
@@ -26,7 +27,7 @@ export function registerExternalContractRoutes(app: Hono, repository: Repository
   app.delete('/v1/external-contracts/:contractId', async (context) => {
     const contract = await find(context);
     if (!contract) return notFound(context);
-    await deleteExternalContract(repository, contract); return context.json({ removed: true });
+    await deleteExternalContract(repository, currentUser(context), contract); return context.json({ removed: true });
   });
   app.get('/v1/external-contracts/:contractId/file', async (context) => {
     const contract = await find(context); const bytes = contract?.file && await readExternalContractFile(repository, contract);

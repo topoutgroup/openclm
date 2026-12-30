@@ -1794,6 +1794,124 @@ paths:
             - templates:read
             - templates:write
             - webhooks:manage
+  /v1/contracts/delete:
+    post:
+      operationId: ContractOperations_delete
+      description: Deletes for good every contract that may be deleted. The answer covers each one. Administrators only.
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - type: array
+                    items:
+                      $ref: '#/components/schemas/ContractDeletionResult'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeleteContracts'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+  /v1/contracts/delete/check:
+    post:
+      operationId: ContractOperations_checkDeletion
+      description: Says which contracts could be deleted, and changes nothing. Administrators only.
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - type: array
+                    items:
+                      $ref: '#/components/schemas/ContractDeletionResult'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SelectedContracts'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+  /v1/contracts/deletions:
+    get:
+      operationId: ContractOperations_deletions
+      description: The 200 most recent deletions. Administrators only.
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - type: array
+                    items:
+                      $ref: '#/components/schemas/ContractDeletion'
+                  - $ref: '#/components/schemas/ErrorResponse'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
+  /v1/contracts/export:
+    post:
+      operationId: ContractOperations_export
+      description: A ZIP with a folder for each contract and a contracts.csv that lists them all.
+      parameters:
+        - $ref: '#/components/parameters/EntityContext'
+      responses:
+        '200':
+          description: The request has succeeded.
+          headers:
+            content-disposition:
+              required: true
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+            '*/*':
+              schema:
+                contentMediaType: '*/*'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SelectedContracts'
+      security:
+        - ContractsOAuth2:
+            - agreements:read
+            - agreements:write
+            - templates:read
+            - templates:write
+            - webhooks:manage
   /v1/entities:
     post:
       operationId: EntityOperations_create
@@ -3786,6 +3904,90 @@ components:
         proof:
           $ref: '#/components/schemas/VerifyPasskey'
           description: An answer to the prompt from /v1/passkeys/confirm. Not needed after a two-factor sign-in.
+    ContractDeletion:
+      type: object
+      required:
+        - id
+        - tenantId
+        - kind
+        - contractId
+        - title
+        - counterparty
+        - status
+        - signedOn
+        - fileSha256
+        - deletedBy
+        - deletedAt
+      properties:
+        id:
+          type: string
+        tenantId:
+          type: string
+        kind:
+          $ref: '#/components/schemas/ContractKind'
+        contractId:
+          type: string
+        title:
+          type: string
+        counterparty:
+          anyOf:
+            - type: string
+            - type: 'null'
+        status:
+          anyOf:
+            - $ref: '#/components/schemas/AgreementStatus'
+            - type: 'null'
+        signedOn:
+          anyOf:
+            - type: string
+              format: date
+            - type: 'null'
+        fileSha256:
+          anyOf:
+            - type: string
+            - type: 'null'
+        deletedBy:
+          type: string
+        deletedAt:
+          type: string
+          format: date-time
+      description: What is kept after a contract is deleted.
+    ContractDeletionResult:
+      type: object
+      required:
+        - kind
+        - id
+        - title
+        - reason
+      properties:
+        kind:
+          $ref: '#/components/schemas/ContractKind'
+        id:
+          type: string
+        title:
+          anyOf:
+            - type: string
+            - type: 'null'
+        reason:
+          anyOf:
+            - type: string
+            - type: 'null'
+      description: '`reason` says why a contract has to stay, and is null when it can be, or was, deleted.'
+    ContractKind:
+      type: string
+      enum:
+        - agreement
+        - external
+    ContractRef:
+      type: object
+      required:
+        - kind
+        - id
+      properties:
+        kind:
+          $ref: '#/components/schemas/ContractKind'
+        id:
+          type: string
     CreateAgreement:
       type: object
       required:
@@ -4130,6 +4332,22 @@ components:
         createdAt:
           type: string
           format: date-time
+    DeleteContracts:
+      type: object
+      required:
+        - contracts
+        - confirmation
+      properties:
+        contracts:
+          type: array
+          items:
+            $ref: '#/components/schemas/ContractRef'
+          minItems: 1
+          maxItems: 500
+        confirmation:
+          type: string
+          enum:
+            - DELETE_PERMANENTLY
     DocumentComment:
       type: object
       required:
@@ -6033,6 +6251,17 @@ components:
             - type: string
               format: date-time
             - type: 'null'
+    SelectedContracts:
+      type: object
+      required:
+        - contracts
+      properties:
+        contracts:
+          type: array
+          items:
+            $ref: '#/components/schemas/ContractRef'
+          minItems: 1
+          maxItems: 500
     SendReview:
       type: object
       properties:

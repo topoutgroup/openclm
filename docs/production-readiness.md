@@ -27,7 +27,7 @@ Use `deploy/docker-compose.production.yml` with the variables in `deploy/product
 - Shared-OIDC handoffs require Authorization Code + PKCE and validate state, nonce, ID-token signature, issuer, audience, verified email, and exact expected subject before issuing an agreement-scoped participant session. The issuer, subject, authentication method, and provider authentication time are retained in signature evidence.
 - Staff signing is bound to the authenticated account's own creator-participant record; external subject identifiers cannot be used at the staff signing boundary.
 - Artifact bytes use a provider-neutral, content-addressed storage capability with integrity verification. Production rejects inline database storage; the filesystem/PVC adapter is available for deployment testing.
-- Every new evidence artifact records a configurable earliest-disposal date (seven years by default) and legal-hold metadata; no automatic deletion path exists.
+- Every new evidence artifact records a configurable earliest-disposal date (seven years by default) and legal-hold metadata; nothing is deleted automatically, and an administrator can delete a signed agreement only after that date (see [artifact storage](artifact-storage.md#exporting-and-deleting-contracts)).
 - Prometheus request/latency/process metrics are bearer-protected, and delivery attempts become explicit dead letters after a configurable bound.
 - Replicated workers claim email and webhook records with PostgreSQL row locks; both delivery channels have entity-scoped inspection/replay APIs and queue depth/age metrics.
 - Dependency audit, CodeQL, secret/misconfiguration scanning, container scanning, and automated dependency updates are configured in GitHub Actions.
@@ -48,7 +48,7 @@ The European Commission distinguishes simple, advanced, and qualified electronic
 - For a future external/QTSP mode, extend normalized evidence with verified callback payloads and provider transaction references.
 - Make initial agreement creation, invitation issuance, notification enqueue, and signing-artifact creation participate in explicit workflow transactions. Lifecycle aggregate updates, audit appends, and webhook enqueue are already atomic, but these adjacent records currently use separate transactions and require idempotent recovery.
 - Select and implement the deployment's durable storage adapter and infrastructure retention policy. The application boundary is provider-neutral; filesystem/PVC is built in, while GCS, OCI, S3-compatible object lock, or Arweave require provider-specific adapters and recovery tests.
-- Approve jurisdiction/customer-specific retention, deletion, legal-hold, export, and data-residency policies. The application records retention/hold metadata and supports evidence download, but final policy and controlled disposal require an accountable operator and the selected storage backend.
+- Approve jurisdiction/customer-specific retention, deletion, legal-hold, export, and data-residency policies. The application records retention/hold metadata and supports evidence download, and lets administrators export and delete contracts, but final policy and disposal from backups require an accountable operator and the selected storage backend.
 
 ### Operations and security
 

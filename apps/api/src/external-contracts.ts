@@ -48,9 +48,3 @@ export async function readExternalContractFile(repository: Repository, contract:
   const stored = await repository.getExternalContractFile(contract.tenantId, contract.id);
   return stored && artifactStorage().get({ ...stored, expectedSha256: stored.sha256 });
 }
-
-export async function deleteExternalContract(repository: Repository, contract: ExternalContract): Promise<void> {
-  const stored = await repository.getExternalContractFile(contract.tenantId, contract.id);
-  await repository.deleteExternalContract(contract.tenantId, contract.id);
-  await discard(stored);
-}
