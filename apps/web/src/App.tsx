@@ -32,6 +32,7 @@ import {
   LayoutDashboard,
   LogOut,
   Mail,
+  Menu,
   Plus,
   Save,
   Server,
@@ -175,6 +176,7 @@ function AdminApp() {
   const [openContractId, setOpenContractId] = useState<string>();
   const [addingContract, setAddingContract] = useState(false);
   const [creatingEntity, setCreatingEntity] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [setupSkipped, setSetupSkipped] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string>();
@@ -260,6 +262,14 @@ function AdminApp() {
     );
     return () => window.clearInterval(timer);
   }, [user]);
+
+  // The menu exists only where the sidebar is hidden, so widening the window closes it.
+  useEffect(() => {
+    const wide = window.matchMedia("(min-width: 1001px)");
+    const close = () => { if (wide.matches) setMenuOpen(false); };
+    wide.addEventListener("change", close);
+    return () => wide.removeEventListener("change", close);
+  }, []);
 
   // Leaving the agreements page or changing company closes the open contract.
   useEffect(() => {
@@ -347,140 +357,91 @@ function AdminApp() {
       />
     );
 
+  function go(next: View) {
+    // Agreements goes back to whatever was open there.
+    if (next !== "agreements") setSelected(undefined);
+    setView(next);
+    setMenuOpen(false);
+  }
+  const navigation = (
+    <nav className="side-nav" aria-label="Primary navigation">
+      <NavButton icon={<LayoutDashboard />} active={view === "dashboard"} onClick={() => go("dashboard")}>Overview</NavButton>
+      <NavButton icon={<Inbox />} active={view === "my-work"} onClick={() => go("my-work")}>My work</NavButton>
+      <NavButton icon={<Files />} active={view === "agreements"} onClick={() => go("agreements")}>Agreements</NavButton>
+      {activeMembership?.permissions.includes("templates.read") && (
+        <NavButton icon={<BookOpen />} active={view === "templates"} onClick={() => go("templates")}>Templates</NavButton>
+      )}
+      {activeMembership?.permissions.includes("members.manage") && (
+        <NavButton icon={<UsersRound />} active={view === "members"} onClick={() => go("members")}>People</NavButton>
+      )}
+      <NavButton icon={<Settings />} active={view === "settings"} onClick={() => go("settings")}>Settings</NavButton>
+      {user?.installationOwner && (
+        <NavButton icon={<Server />} active={view === "installation"} onClick={() => go("installation")}>Installation</NavButton>
+      )}
+    </nav>
+  );
+  const signedInAs = (
+    <div className="sidebar-foot">
+      <EnvironmentLabel />
+      <div className="user-block">
+        <CircleUserRound />
+        <div>
+          <strong>{user?.name}</strong>
+          <span>{user?.email}</span>
+        </div>
+      </div>
+    </div>
+  );
+  // Most accounts belong to one company, so there is nothing to choose between.
+  const companySwitcher = user && user.entities.length > 1 && (
+    <label className="company-switcher">
+      <Building2 />
+      <select
+        aria-label="Company you are acting for"
+        value={user.activeEntityId ?? ""}
+        onChange={(event) => {
+          api.selectEntity(event.target.value);
+          setSelected(undefined);
+          setOpenContractId(undefined);
+          setMenuOpen(false);
+          void refresh();
+        }}
+      >
+        {user.entities.map((membership) => (
+          <option key={membership.entityId} value={membership.entityId}>
+            {membership.entity.legalName}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+
   return (
     <div className="app-shell">
       <aside className="sidebar">
-        <button
-          className="brand"
-          onClick={() => {
-            setView("dashboard");
-            setSelected(undefined);
-          }}
-        >
+        <button className="brand" onClick={() => go("dashboard")}>
           <BrandIdentity branding={activeMembership?.entity.branding} />
         </button>
-        <nav className="side-nav" aria-label="Primary navigation">
-          <NavButton
-            icon={<LayoutDashboard />}
-            active={view === "dashboard"}
-            onClick={() => {
-              setView("dashboard");
-              setSelected(undefined);
-            }}
-          >
-            Overview
-          </NavButton>
-          <NavButton
-            icon={<Inbox />}
-            active={view === "my-work"}
-            onClick={() => {
-              setView("my-work");
-              setSelected(undefined);
-            }}
-          >
-            My work
-          </NavButton>
-          <NavButton
-            icon={<Files />}
-            active={view === "agreements"}
-            onClick={() => setView("agreements")}
-          >
-            Agreements
-          </NavButton>
-          {activeMembership?.permissions.includes("templates.read") && (
-            <NavButton
-              icon={<BookOpen />}
-              active={view === "templates"}
-              onClick={() => {
-                setView("templates");
-                setSelected(undefined);
-              }}
-            >
-              Templates
-            </NavButton>
-          )}
-          {activeMembership?.permissions.includes("members.manage") && (
-            <NavButton
-              icon={<UsersRound />}
-              active={view === "members"}
-              onClick={() => {
-                setView("members");
-                setSelected(undefined);
-              }}
-            >
-              People
-            </NavButton>
-          )}
-          <NavButton
-            icon={<Settings />}
-            active={view === "settings"}
-            onClick={() => {
-              setView("settings");
-              setSelected(undefined);
-            }}
-          >
-            Settings
-          </NavButton>
-          {user?.installationOwner && (
-            <NavButton
-              icon={<Server />}
-              active={view === "installation"}
-              onClick={() => {
-                setView("installation");
-                setSelected(undefined);
-              }}
-            >
-              Installation
-            </NavButton>
-          )}
-        </nav>
-        <div className="sidebar-foot">
-          <EnvironmentLabel />
-          <div className="user-block">
-            <CircleUserRound />
-            <div>
-              <strong>{user?.name}</strong>
-              <span>{user?.email}</span>
-            </div>
-          </div>
-        </div>
+        {navigation}
+        {signedInAs}
       </aside>
 
       <main className="main-panel">
         <header className="topbar">
-          <div className="entity-context">
-            <span className="bc-eyebrow">// ACTING FOR</span>
-            {user && (
-              <label>
-                <Building2 />
-                <select
-                  aria-label="Active customer entity"
-                  value={user.activeEntityId ?? ""}
-                  onChange={(event) => {
-                    api.selectEntity(event.target.value);
-                    setSelected(undefined);
-                    setOpenContractId(undefined);
-                    void refresh();
-                  }}
-                >
-                  {user.entities.map((membership) => (
-                    <option
-                      key={membership.entityId}
-                      value={membership.entityId}
-                    >
-                      {membership.entity.legalName}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
-            <button
-              className="text-button"
-              onClick={() => setCreatingEntity(true)}
+          <div className="topbar-menu">
+            <IconButton
+              label="Open menu"
+              aria-haspopup="dialog"
+              aria-expanded={menuOpen}
+              onClick={() => { setShowNotifications(false); setMenuOpen(true); }}
             >
-              Add entity
+              <Menu />
+            </IconButton>
+            <button className="topbar-brand" onClick={() => go("dashboard")}>
+              <BrandIdentity branding={activeMembership?.entity.branding} />
             </button>
           </div>
+          {companySwitcher}
           <div className="top-actions">
             <button
               className="icon-button notification-trigger"
@@ -562,6 +523,7 @@ function AdminApp() {
         )}
         {view === "my-work" && (
           <PersonalWork
+            severalCompanies={Boolean(user && user.entities.length > 1)}
             onOpen={(item) => void openPersonalWork(item)}
             onError={setError}
           />
@@ -623,7 +585,7 @@ function AdminApp() {
           <TemplateWorkspace
             key={user.activeEntityId}
             templates={templates}
-            entityName={activeMembership?.entity.legalName ?? "Customer entity"}
+            entityName={activeMembership?.entity.legalName ?? "Your company"}
             userName={user.name}
             canWrite={Boolean(
               activeMembership?.permissions.includes("templates.write"),
@@ -652,6 +614,7 @@ function AdminApp() {
             key={activeMembership.entityId}
             entity={activeMembership.entity}
             canManage={activeMembership.permissions.includes("entity.manage")}
+            onAddCompany={() => setCreatingEntity(true)}
             onSaved={(entity) => setUser((current) => current ? {
               ...current,
               entities: current.entities.map((membership) => membership.entityId === entity.id ? { ...membership, entity } : membership),
@@ -660,6 +623,18 @@ function AdminApp() {
           />
         )}
       </main>
+      {menuOpen && (
+        <Dialog labelledBy="menu-heading" onClose={() => setMenuOpen(false)} overlayClassName="menu-backdrop" className="menu-drawer">
+          <header>
+            <h2 id="menu-heading">Menu</h2>
+            <ThemeToggle />
+            <IconButton label="Close menu" onClick={() => setMenuOpen(false)}><X /></IconButton>
+          </header>
+          {companySwitcher}
+          {navigation}
+          {signedInAs}
+        </Dialog>
+      )}
       {creating && (
         <CreateAgreementModal
           templates={latestTemplates(templates)}
@@ -823,9 +798,11 @@ function SignIn({ error }: { error?: string }) {
 }
 
 function PersonalWork({
+  severalCompanies,
   onOpen,
   onError,
 }: {
+  severalCompanies: boolean;
   onOpen: (item: RecipientInboxItem) => void;
   onError: (message: string) => void;
 }) {
@@ -845,12 +822,12 @@ function PersonalWork({
       <div className="page-heading">
         <div>
           <span className="bc-eyebrow bc-text-orange">
-            // CROSS-ENTITY INBOX
+            // YOUR INBOX
           </span>
           <h1>My work</h1>
           <p>
-            Reviews, approvals and signatures assigned to you, regardless of which customer
-            entity is currently selected.
+            Reviews, approvals and signatures assigned to you
+            {severalCompanies ? ", across all your companies" : ""}.
           </p>
         </div>
       </div>
@@ -1287,7 +1264,7 @@ function CustomerEntityOnboarding({
       setError(
         cause instanceof Error
           ? cause.message
-          : "Could not create the customer entity.",
+          : "Could not create the company.",
       );
     } finally {
       setBusy(false);
@@ -1301,10 +1278,10 @@ function CustomerEntityOnboarding({
         <span className="bc-eyebrow bc-text-orange">
           // WELCOME, {user.name.toUpperCase()}
         </span>
-        <h1>Who are you acting for?</h1>
+        <h1>Set up your company.</h1>
         <p>
-          Create the first customer entity you represent. This becomes an
-          independent workspace with its own agreements, people, and branding.
+          Add the company you make agreements for. Its agreements, people, and
+          branding live in one workspace.
         </p>
         <ol className="onboarding-steps"><li className={step >= 1 ? 'active' : ''}>Company</li><li className={step >= 2 ? 'active' : ''}>Brand</li><li className={step >= 3 ? 'active' : ''}>Integrations</li></ol>
       </section>
@@ -1312,7 +1289,7 @@ function CustomerEntityOnboarding({
         className="entity-onboarding-form"
         onSubmit={(event) => void submitEntity(event)}
       >
-        <span className="bc-eyebrow bc-text-blue">// CUSTOMER ENTITY</span>
+        <span className="bc-eyebrow bc-text-blue">// COMPANY</span>
         <h2>Set up your workspace</h2>
         <label>
           Legal name
@@ -1329,7 +1306,7 @@ function CustomerEntityOnboarding({
           />
         </label>
         <label>
-          Entity identifier
+          Workspace identifier
           <input
             required
             pattern="[a-z0-9]+(?:-[a-z0-9]+)*"
@@ -1374,7 +1351,7 @@ function CustomerEntityOnboarding({
             </>
           ) : (
             <>
-              Create customer entity <ArrowRight />
+              Create company <ArrowRight />
             </>
           )}
         </button>
@@ -1646,8 +1623,7 @@ function TemplateWorkspace({
           </span>
           <h1>Reusable agreements.</h1>
           <p>
-            Templates belong only to the customer entity you’re acting for.
-            Published versions remain immutable so existing agreements never
+            Templates belong to {entityName}. Published versions remain immutable so existing agreements never
             change underneath their participants.
           </p>
         </div>
@@ -3501,7 +3477,7 @@ function MemberSettings({
   const [busy, setBusy] = useState<string>();
   const entityName =
     user.entities.find((item) => item.entityId === user.activeEntityId)?.entity
-      .legalName ?? "this entity";
+      .legalName ?? "this company";
   async function refreshMembers() {
     try {
       setLoading(true);
@@ -3510,7 +3486,7 @@ function MemberSettings({
       onError(
         cause instanceof Error
           ? cause.message
-          : "Could not load entity members.",
+          : "Could not load members.",
       );
     } finally {
       setLoading(false);
@@ -3566,7 +3542,7 @@ function MemberSettings({
   async function suspendMember(id: string) {
     if (
       !window.confirm(
-        "Suspend this person’s access to the active customer entity? Their account and other entity memberships will remain active.",
+        `Suspend this person’s access to ${entityName}? Their account stays active.`,
       )
     )
       return;
@@ -3593,8 +3569,8 @@ function MemberSettings({
           </span>
           <h1>{entityName}</h1>
           <p>
-            Manage who can create templates, run agreements, and sign for this
-            customer entity.
+            Manage who can create templates, run agreements, and sign for the
+            company.
           </p>
         </div>
       </div>
@@ -3605,7 +3581,7 @@ function MemberSettings({
         >
           <UserPlus />
           <span className="bc-eyebrow bc-text-orange">// INVITE MEMBER</span>
-          <h2>Add someone to this entity</h2>
+          <h2>Add someone to the company</h2>
           <label>
             Email address
             <input
@@ -3636,7 +3612,7 @@ function MemberSettings({
           <div className="section-title">
             <div>
               <span className="bc-eyebrow">// ACTIVE MEMBERS</span>
-              <h2>Entity access</h2>
+              <h2>Who has access</h2>
             </div>
             <b className="attention-count">
               {String(
@@ -3832,7 +3808,7 @@ function CreateEntityModal({
       onError(
         cause instanceof Error
           ? cause.message
-          : "Could not create customer entity.",
+          : "Could not create the company.",
       );
     } finally {
       setBusy(false);
@@ -3842,10 +3818,10 @@ function CreateEntityModal({
     <Dialog labelledBy="create-entity-heading" onClose={onClose} busy={busy}>
       <header>
         <div>
-          <span className="bc-eyebrow bc-text-orange">// CUSTOMER ENTITY</span>
-          <h2 id="create-entity-heading">Add an entity you represent</h2>
+          <span className="bc-eyebrow bc-text-orange">// COMPANY</span>
+          <h2 id="create-entity-heading">Add another company</h2>
         </div>
-        <IconButton disabled={busy} label="Close entity form" onClick={onClose}>
+        <IconButton disabled={busy} label="Close company form" onClick={onClose}>
           <X />
         </IconButton>
       </header>
@@ -3865,7 +3841,7 @@ function CreateEntityModal({
           />
         </label>
         <label>
-          Entity identifier
+          Workspace identifier
           <input
             required
             pattern="[a-z0-9]+(?:-[a-z0-9]+)*"
@@ -3917,7 +3893,7 @@ function CreateEntityModal({
               </>
             ) : (
               <>
-                Add entity <ArrowRight />
+                Add company <ArrowRight />
               </>
             )}
           </button>
@@ -3976,7 +3952,7 @@ function SetupStep({ number, complete, title, children }: { number: string; comp
 const settingsTabs = [['company', 'Company'], ['brand', 'Brand'], ['contracts', 'Contract rules'], ['positions', 'Positions'], ['reminders', 'Reminders'], ['signing', 'Signing'], ['integrations', 'Integrations'], ['developers', 'Developers'], ['deletions', 'Deleted contracts']] as const;
 type SettingsTab = typeof settingsTabs[number][0];
 
-function CompanySettings({ entity, canManage, onSaved, onError }: { entity: CustomerEntity; canManage: boolean; onSaved: (entity: CustomerEntity) => void; onError: (message: string | undefined) => void }) {
+function CompanySettings({ entity, canManage, onAddCompany, onSaved, onError }: { entity: CustomerEntity; canManage: boolean; onAddCompany: () => void; onSaved: (entity: CustomerEntity) => void; onError: (message: string | undefined) => void }) {
   const [branding, setBranding] = useState<EntityBranding>(entity.branding);
   const [busy, setBusy] = useState(false);
   const [integrationRevision, setIntegrationRevision] = useState(0);
@@ -4001,20 +3977,26 @@ function CompanySettings({ entity, canManage, onSaved, onError }: { entity: Cust
   const save = async (event: FormEvent) => {
     event.preventDefault(); setBusy(true);
     try { onSaved(await api.updateEntityBranding(branding)); }
-    catch (cause) { onError(cause instanceof Error ? cause.message : 'Could not save entity branding.'); }
+    catch (cause) { onError(cause instanceof Error ? cause.message : 'Could not save the branding.'); }
     finally { setBusy(false); }
   };
   return (
     <div className="page">
       <div className="page-heading">
         <div>
-          <span className="bc-eyebrow bc-text-blue">// ENTITY SETTINGS</span>
+          <span className="bc-eyebrow bc-text-blue">// SETTINGS</span>
           <h1>Company settings</h1>
-          <p>These settings apply to {entity.legalName} only.</p>
+          <p>These settings apply to {entity.legalName}.</p>
         </div>
       </div>
       <div className="settings-tabs" role="tablist" aria-label="Company settings">{tabs.map(([key, label], index) => <button key={key} type="button" role="tab" id={`settings-tab-${key}`} aria-controls={`settings-panel-${key}`} aria-selected={tab === key} tabIndex={tab === key ? 0 : -1} onKeyDown={(event) => moveTab(event, index)} onClick={() => setTab(key)}>{label}</button>)}</div>
-      <div {...panel('company')}><CompanyDetails entity={entity} canManage={canManage} onSaved={onSaved} onError={onError} /></div>
+      <div {...panel('company')}><CompanyDetails entity={entity} canManage={canManage} onSaved={onSaved} onError={onError} />
+        {canManage && <section className="settings-form">
+          <h2>Another company</h2>
+          <p>Only needed if you also sign contracts for a separate legal entity. It gets its own agreements, templates, people and branding, and a menu to switch between companies appears.</p>
+          <footer><button type="button" className="button button-secondary" onClick={onAddCompany}><Plus /> Add another company</button></footer>
+        </section>}
+      </div>
       <div {...panel('brand')}>
       <form className="branding-settings" onSubmit={(event) => void save(event)}>
         <div className="branding-preview" style={{ '--preview-primary': branding.primaryColor, '--preview-secondary': branding.secondaryColor } as CSSProperties}>
@@ -4023,9 +4005,9 @@ function CompanySettings({ entity, canManage, onSaved, onError }: { entity: Cust
           <span>CONTRACTS</span>
         </div>
         <div className="branding-fields">
-          <span className="bc-eyebrow bc-text-orange">// ENTITY BRANDING</span>
+          <span className="bc-eyebrow bc-text-orange">// BRANDING</span>
           <h2>Make the workspace recognisably yours.</h2>
-          <p>Branding follows this customer entity into its workspace and participant-facing contract experience.</p>
+          <p>Your brand appears in the workspace and on the pages the other party sees.</p>
           <label>Display name<input disabled={!canManage} value={branding.displayName ?? ''} onChange={(event) => setBranding((value) => ({ ...value, displayName: event.target.value || null }))} /></label>
           <div className="form-split">
             <label>Primary colour<input disabled={!canManage} type="color" value={branding.primaryColor} onChange={(event) => setBranding((value) => ({ ...value, primaryColor: event.target.value }))} /></label>
@@ -4110,7 +4092,7 @@ function PluginManager({ entity, canManage, onError, onboarding = false, onConti
   const test = async (key: PluginManifest['key']) => { setBusy(`test-${key}`); try { const result = await api.testPlugin(key); setInstallations((items) => [...items.filter((item) => item.pluginKey !== key), result]); onChanged?.(); } catch (cause) { onError(cause instanceof Error ? cause.message : 'Could not test integration.'); } finally { setBusy(undefined); } };
   const remove = async (key: PluginManifest['key']) => { if (!window.confirm('Disconnect this integration and remove its stored credentials?')) return; setBusy(`remove-${key}`); try { await api.removePlugin(key); setInstallations((items) => items.filter((item) => item.pluginKey !== key)); onChanged?.(); } catch (cause) { onError(cause instanceof Error ? cause.message : 'Could not disconnect integration.'); } finally { setBusy(undefined); } };
   return <section id="identity-connections" className={`plugin-manager ${onboarding ? 'onboarding' : ''}`}>
-    <div className="plugin-manager-heading"><div><span className="bc-eyebrow bc-text-blue">// AVAILABLE INTEGRATIONS</span><h2>{onboarding ? 'Connect the tools your company uses.' : 'Installed per entity.'}</h2><p>The operators of this installation make trusted plugins available. Entity administrators control their configuration and credentials.</p></div>{onContinue && <button className="button button-accent" onClick={onContinue}>Finish setup <ArrowRight /></button>}</div>
+    <div className="plugin-manager-heading"><div><span className="bc-eyebrow bc-text-blue">// AVAILABLE INTEGRATIONS</span><h2>{onboarding ? 'Connect the tools your company uses.' : 'Connect your tools.'}</h2><p>The operators of this installation make trusted plugins available. Entity administrators control their configuration and credentials.</p></div>{onContinue && <button className="button button-accent" onClick={onContinue}>Finish setup <ArrowRight /></button>}</div>
     <div className="plugin-catalog">{catalog.map((manifest) => { const installation = installationFor(manifest.key); return <article key={manifest.key} className="plugin-card"><div className="plugin-icon">{manifest.key === 'google-drive' ? <Cloud /> : <ShieldCheck />}</div><span className={`plugin-status ${installation?.status ?? 'available'}`}>{installation?.status ?? 'available'}</span><h3>{manifest.name}</h3><p>{manifest.description}</p>{manifest.key === 'enterprise-oidc' && installation && <code>{api.entitySsoUrl(entity.slug)}</code>}<div className="plugin-actions"><button disabled={!canManage || Boolean(busy)} className="button button-secondary button-small" onClick={() => open(manifest)}>{installation ? 'Configure' : 'Set up'}</button>{installation && <button disabled={Boolean(busy)} className="button button-secondary button-small" onClick={() => void test(manifest.key)}>{busy === `test-${manifest.key}` ? <><BusyMark /> Testing…</> : 'Test connection'}</button>}{installation && <button disabled={Boolean(busy)} className="icon-button" aria-label={`Disconnect ${manifest.name}`} onClick={() => void remove(manifest.key)}>{busy === `remove-${manifest.key}` ? <BusyMark /> : <Trash2 />}</button>}</div>{installation?.lastError && <small className="plugin-error">{installation.lastError}</small>}</article>; })}</div>
     {editing && <Dialog labelledBy="plugin-config-heading" onClose={() => setEditing(undefined)} busy={Boolean(busy)}><header><div><span className="bc-eyebrow bc-text-orange">// {editing.capability.replaceAll('_', ' ')}</span><h2 id="plugin-config-heading">Configure {editing.name}</h2></div><IconButton label="Close integration form" onClick={() => setEditing(undefined)}><X /></IconButton></header><form onSubmit={(event) => void savePlugin(event)}>{editing.key === 'enterprise-oidc' && <div className="inline-note"><strong>Callback URL</strong><code>{new URL('/auth/entity-callback', api.entitySsoUrl(entity.slug)).toString()}</code></div>}{editing.key === 'participant-oidc' && <div className="inline-note"><strong>Callback URL</strong><code>{api.participantOidcCallbackUrl()}</code><span>Register this as an authorization-code callback in the participant identity provider.</span></div>}{editing.fields.map((field) => <label key={field.key}>{field.label}{field.kind === 'textarea' ? <textarea required={field.required && !(field.secret && installationFor(editing.key)?.configuredSecretFields.includes(field.key))} rows={7} value={values[field.key] ?? ''} placeholder={field.secret && installationFor(editing.key) ? 'Configured — leave blank to keep it' : ''} onChange={(event) => setValues((current) => ({ ...current, [field.key]: event.target.value }))} /> : <input required={field.required && !(field.secret && installationFor(editing.key)?.configuredSecretFields.includes(field.key))} type={field.kind === 'password' ? 'password' : field.kind === 'email' ? 'email' : field.kind === 'url' ? 'url' : 'text'} value={values[field.key] ?? ''} placeholder={field.secret && installationFor(editing.key) ? 'Configured — leave blank to keep it' : ''} onChange={(event) => setValues((current) => ({ ...current, [field.key]: event.target.value }))} />}<small>{field.help}</small></label>)}<footer><button type="button" className="button button-secondary" onClick={() => setEditing(undefined)}>Cancel</button><button className="button button-accent" disabled={Boolean(busy)}>{busy ? <><BusyMark /> Saving…</> : <><Save /> Save and enable</>}</button></footer></form></Dialog>}
   </section>;

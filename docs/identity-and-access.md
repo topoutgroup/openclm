@@ -28,7 +28,7 @@ Customer entity membership must never be inferred from agreement onboarding. A r
 2. Resolve the global account by the stable authentication identity.
 3. Resolve active customer-entity memberships.
 4. Automatically use the only entity or restore the last authorized choice.
-5. Display **Acting for: Entity** on every entity-scoped screen.
+5. Show the company selector in the header, or in the menu on small screens, only to accounts that belong to several entities.
 6. Authorize the chosen membership and permission on the server for every operation.
 
 A verified SSO user with no memberships can create their first independent customer entity and becomes its administrator. This is customer onboarding for the hosted or self-hosted product; it does not create a ByteCrunch subsidiary or place the customer beneath a ByteCrunch workspace. A user arriving through an entity invitation accepts that scoped membership instead.

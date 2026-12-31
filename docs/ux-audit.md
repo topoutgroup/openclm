@@ -43,7 +43,7 @@ This pass adds an explicit next-action layer, touch-friendly typed/drawn signing
 - Added a document-native closing signature section with entity, signature, name, title/capacity, and date fields.
 - Added responsive signing layouts for desktop and phone.
 - Kept an explicit local-development witness disclaimer.
-- Added a persistent **Acting for** selector so sender identity, templates, and agreements follow the selected customer entity.
+- Added a company selector so sender identity, templates, and agreements follow the selected customer entity. It shows only for people who belong to several.
 - Separated global accounts, customer-entity memberships, agreement participants, and durable agreement access.
 - Replaced the accepted-invite dead end with a fresh, single-use 15-minute return link delivered to the invited email.
 - Added a permission-aware **People** workspace for verified-email member invitations, multi-role assignment, and entity-scoped suspension.
