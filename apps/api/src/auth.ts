@@ -74,7 +74,9 @@ async function getMetadata(): Promise<OidcMetadata> {
         ...(config.OIDC_TOKEN_ENDPOINT ? { token_endpoint: config.OIDC_TOKEN_ENDPOINT } : {}),
         ...(config.OIDC_JWKS_URI ? { jwks_uri: config.OIDC_JWKS_URI } : {}),
       };
-    });
+    })
+    // A provider that was down for a moment must be asked again next time.
+    .catch((error: unknown) => { metadataPromise = undefined; throw error; });
   return metadataPromise;
 }
 
@@ -310,6 +312,10 @@ export function registerAuthRoutes(app: import('hono').Hono, repository: Reposit
       setCookie(context, 'bc_contracts_session', session, {
         httpOnly: true, sameSite: 'Lax', secure: config.WEB_URL.startsWith('https://'), path: '/', maxAge: 28_800,
       });
+      // Kept only so that signing out can end the provider's own session without asking again.
+      setCookie(context, 'bc_contracts_id_token', tokens.id_token, {
+        httpOnly: true, sameSite: 'Lax', secure: config.WEB_URL.startsWith('https://'), path: '/auth', maxAge: 28_800,
+      });
       deleteCookie(context, 'bc_contracts_auth_state');
       const returnUrl = new URL(String(authState.returnTo ?? '/'), config.WEB_URL);
       return context.redirect(returnUrl.origin === new URL(config.WEB_URL).origin ? returnUrl.toString() : config.WEB_URL);
@@ -327,7 +333,7 @@ export function registerAuthRoutes(app: import('hono').Hono, repository: Reposit
       if (!response.ok) throw new Error(`Token endpoint returned ${response.status}`); const tokens = await response.json() as { id_token: string }; const jwks = createRemoteJWKSet(new URL(internalUrl(connection.metadata.jwks_uri))); const { payload } = await jwtVerify(tokens.id_token, jwks, { issuer: connection.issuer, audience: connection.clientId });
       if (payload.nonce !== authState.nonce) throw new Error('Nonce does not match'); if (typeof payload.email !== 'string' || payload.email_verified !== true) throw new Error('A verified email address is required'); const emailDomain = payload.email.toLowerCase().split('@')[1] ?? ''; if (!connection.emailDomains.includes(emailDomain)) throw new Error('This verified email domain is not allowed for the customer entity.');
       const session = await new SignJWT({ email: payload.email, emailVerified: true, name: payload.name ?? payload.preferred_username ?? payload.email, issuer: connection.issuer, strongSignIn: isStrongSignIn(payload.amr), tenantId: authState.entityId, scopes: ['agreements:read', 'agreements:write', 'templates:write'] }).setProtectedHeader({ alg: 'HS256' }).setSubject(String(payload.sub)).setIssuedAt().setExpirationTime('8h').sign(secret);
-      setCookie(context, 'bc_contracts_session', session, { httpOnly: true, sameSite: 'Lax', secure: config.WEB_URL.startsWith('https://'), path: '/', maxAge: 28_800 }); deleteCookie(context, 'bc_contracts_auth_state'); const returnUrl = new URL(String(authState.returnTo ?? '/'), config.WEB_URL); return context.redirect(returnUrl.origin === new URL(config.WEB_URL).origin ? returnUrl.toString() : config.WEB_URL);
+      setCookie(context, 'bc_contracts_session', session, { httpOnly: true, sameSite: 'Lax', secure: config.WEB_URL.startsWith('https://'), path: '/', maxAge: 28_800 }); deleteCookie(context, 'bc_contracts_id_token', { path: '/auth' }); deleteCookie(context, 'bc_contracts_auth_state'); const returnUrl = new URL(String(authState.returnTo ?? '/'), config.WEB_URL); return context.redirect(returnUrl.origin === new URL(config.WEB_URL).origin ? returnUrl.toString() : config.WEB_URL);
     } catch (error) { return context.text(`Authentication failed: ${error instanceof Error ? error.message : 'Unknown error'}`, 401); }
   });
 
@@ -367,9 +373,24 @@ export function registerAuthRoutes(app: import('hono').Hono, repository: Reposit
     } catch (error) { return context.text(`Participant authentication failed: ${error instanceof Error ? error.message : 'Unknown error'}`, 401); }
   });
 
-  app.post('/auth/logout', (context) => {
+  /**
+   * Ends the workspace session. The deployment's own identity provider keeps a session too, and would sign the
+   * next person at this browser straight back in, so the browser is sent on to end that one as well. A company's
+   * SSO is left alone: it covers the person's other work tools.
+   */
+  app.post('/auth/logout', async (context) => {
+    const session = getCookie(context, 'bc_contracts_session'); const idToken = getCookie(context, 'bc_contracts_id_token');
     deleteCookie(context, 'bc_contracts_session', { path: '/' });
-    return context.json({ ok: true });
+    deleteCookie(context, 'bc_contracts_id_token', { path: '/auth' });
+    const usedPlatform = Boolean(idToken) || Boolean(session && (await readSession(session).catch(() => undefined))?.platformIdentity);
+    if (config.AUTH_MODE === 'dev' || !usedPlatform) return context.json({ ok: true, continueUrl: null });
+    const endpoint = (await getMetadata().catch(() => undefined))?.end_session_endpoint;
+    if (!endpoint) return context.json({ ok: true, continueUrl: null });
+    const url = new URL(endpoint);
+    url.searchParams.set('client_id', config.OIDC_CLIENT_ID);
+    url.searchParams.set('post_logout_redirect_uri', new URL('/', config.WEB_URL).toString());
+    if (idToken) url.searchParams.set('id_token_hint', idToken);
+    return context.json({ ok: true, continueUrl: url.toString() });
   });
 
   app.get('/auth/me', authMiddleware(), (context) => context.json(currentUser(context)));

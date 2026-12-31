@@ -99,7 +99,7 @@ The stack has no required hosted identity, database, email, font, telemetry, or 
 ## Exercise the main workflow
 
 1. Sign in at http://localhost:3000 with the test user.
-2. Choose the customer entity under **Acting for**. Open **Templates** to import a Word document, or to create or version an entity-owned agreement template.
+2. Open **Templates** to import a Word document, or to create or version an entity-owned agreement template.
 3. Create an agreement and add one or more counterparty representatives as reviewers or signatories.
 4. Open the agreement and send its participant invitation.
 5. Find the email in Mailpit and open **Review agreement** in a private browser window.
@@ -110,7 +110,7 @@ The stack has no required hosted identity, database, email, font, telemetry, or 
 10. Download the sealed PDF, open **Verify**, and confirm its SHA-256 and CMS integrity. The PDF includes its verification URL and electronic completion record.
 11. Close the recipient session and return through `/inbox` with a Mailpit code; optionally enroll a passkey and use it for the next return.
 
-Create another customer entity with **Add entity** to verify that templates, agreements, people, and sender identity change with the selected context. Open **People** to test member invitations and role assignment.
+A person who belongs to one company sees no company selector. Create a second one under **Settings → Company → Add another company**, and a selector appears in the header (in the menu on small screens). Use it to verify that templates, agreements, people, and sender identity change with the selected context. Open **People** to test member invitations and role assignment.
 
 To exercise self-service onboarding, sign out and use `founder@acme.test` / `onboarding`. Complete the company and brand steps, then configure Enterprise SSO with issuer `http://localhost:8080/realms/bytecrunch`, client ID `bytecrunch-contracts`, client secret `local-development-secret`, and allowed domain `acme.test`. After finishing, sign out and use the company SSO field with the entity slug. Existing Compose volumes created before this user was added must be recreated or the user added through Keycloak administration because realm imports only run on initial setup.
 
