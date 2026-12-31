@@ -11,8 +11,8 @@ button, input, textarea, select { font: inherit; }
 button { color: inherit; }
 
 .app-shell { min-height: 100vh; display: grid; grid-template-columns: 248px minmax(0, 1fr); background: var(--bg); }
-.sidebar { position: sticky; top: 0; height: 100vh; border-right: 1px solid var(--border-1); display: flex; flex-direction: column; background: color-mix(in oklab, var(--bg) 96%, transparent); z-index: 5; }
-.brand { height: 82px; padding: 0 var(--space-6); display: flex; align-items: center; border: 0; border-bottom: 1px solid var(--border-1); background: transparent; cursor: pointer; text-align: left; }
+.sidebar { position: sticky; top: 0; height: 100vh; overflow-y: auto; border-right: 1px solid var(--border-1); display: flex; flex-direction: column; background: color-mix(in oklab, var(--bg) 96%, transparent); z-index: 5; }
+.brand { height: 82px; flex: none; padding: 0 var(--space-6); display: flex; align-items: center; border: 0; border-bottom: 1px solid var(--border-1); background: transparent; cursor: pointer; text-align: left; }
 .brand-identity { min-width: 0; display: inline-flex; align-items: center; gap: var(--space-2); }
 .brand > .brand-identity { width: 100%; }
 .brand-logo-image { width: 35px; height: 35px; flex: none; object-fit: contain; }
@@ -20,16 +20,17 @@ button { color: inherit; }
 .brand-compact-image { display: none; }
 .brand-display-name { min-width: 0; overflow: hidden; color: var(--text-1); font-size: 13px; font-weight: 600; letter-spacing: .04em; text-overflow: ellipsis; white-space: nowrap; }
 .brand-product-name { flex: none; color: var(--bc-orange); font: 500 9px var(--font-mono); letter-spacing: .12em; }
-.side-nav { display: grid; gap: 3px; padding: var(--space-6) var(--space-4); }
+.side-nav { flex: none; display: grid; gap: 3px; padding: var(--space-6) var(--space-4); }
 .nav-button { height: 44px; display: flex; align-items: center; gap: var(--space-3); padding: 0 var(--space-3); border: 1px solid transparent; background: transparent; color: var(--text-3); cursor: pointer; text-align: left; font-size: var(--fs-sm); transition: all var(--dur-fast) var(--ease-standard); }
 .nav-button svg { width: 17px; }
 .nav-button:hover { color: var(--text-1); background: var(--surface-hover); }
 .nav-button.active { color: var(--text-1); border-color: var(--border-1); background: var(--surface-2); }
 .nav-button.active svg { color: var(--bc-orange); }
-.sidebar-foot { margin-top: auto; border-top: 1px solid var(--border-1); }
+.sidebar-foot { flex: none; margin-top: auto; border-top: 1px solid var(--border-1); }
 .environment { padding: var(--space-4) var(--space-5); border-bottom: 1px solid var(--border-1); color: var(--text-3); font: 10px var(--font-mono); letter-spacing: .09em; text-transform: uppercase; display: flex; align-items: center; gap: var(--space-2); }
 .status-dot { width: 6px; height: 6px; background: var(--bc-success); border-radius: 50%; }
 .status-dot.not-live { background: var(--bc-orange); }
+.sign-out { width: calc(100% - var(--space-4) * 2); margin: 0 var(--space-4) var(--space-4); flex: none; }
 .user-block { padding: var(--space-5); display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
 .user-block > svg { width: 28px; color: var(--text-3); }
 .user-block div { display: grid; min-width: 0; }

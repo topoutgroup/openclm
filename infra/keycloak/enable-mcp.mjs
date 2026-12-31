@@ -147,7 +147,21 @@ try {
   console.warn(`Could not switch on the branded sign-in page: ${error.message}`);
 }
 
-// 6. Keycloak gives every new account the realm's default role, except accounts from a realm file.
+// 6. Signing out of the app ends the Keycloak session too, and Keycloak then sends the person back to the app.
+//    It only returns people to addresses it was told about. Its own default, "+", allows only the
+//    sign-in callbacks. Addresses that an administrator set are left alone.
+const RETURN = 'post.logout.redirect.uris';
+try {
+  const [client] = await admin('GET', `/clients?clientId=${encodeURIComponent(audience)}`);
+  const origins = (client?.webOrigins ?? []).filter((origin) => /^https?:/.test(origin));
+  if (client && origins.length && ['', '+'].includes(client.attributes?.[RETURN] ?? '')) {
+    await admin('PUT', `/clients/${client.id}`, { ...client, attributes: { ...client.attributes, [RETURN]: origins.map((origin) => `${origin.replace(/\/$/, '')}/`).join('##') } });
+  }
+} catch (error) {
+  console.warn(`Could not set where people return to after signing out: ${error.message}`);
+}
+
+// 7. Keycloak gives every new account the realm's default role, except accounts from a realm file.
 //    Without it an assistant's request to stay connected (offline access) is refused after sign-in.
 const { id, name } = (await admin('GET', '')).defaultRole;
 const PAGE = 100;
@@ -162,7 +176,7 @@ for (let first = 0; ; first += PAGE) {
 
 console.log(`Realm "${realm}" accepts MCP clients (CIMD and DCR) from: ${hosts.join(', ')}, and local apps.`);
 
-// 7. The brand and email server saved in the app. Keycloak has settings of its own for both, so this copies
+// 8. The brand and email server saved in the app. Keycloak has settings of its own for both, so this copies
 //    them over and keeps looking for changes. What an administrator set by hand in Keycloak is left alone:
 //    the realm remembers, in its attributes, which values came from here.
 const api = env.OPENCLM_API_URL?.replace(/\/$/, '');
@@ -230,7 +244,7 @@ async function copySettings() {
   console.log('Keycloak now has the name, logo and email server saved in the app.');
 }
 
-// 8. Accounts for invited people. Open registration stays off, and the app itself has no rights in Keycloak:
+// 9. Accounts for invited people. Open registration stays off, and the app itself has no rights in Keycloak:
 //    it only lists who asked. Keycloak emails each one a link to choose a password. Opening that link is what
 //    proves the address is theirs, so the account starts out unverified and without a password.
 const handled = new Set();

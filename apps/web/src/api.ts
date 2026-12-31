@@ -407,6 +407,12 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ accessId }),
     }),
+  /** Ends this session, then leaves for the sign-in page, by way of the identity provider when it has a session to end. */
+  signOut: async () => {
+    const { continueUrl } = await request("/auth/logout", z.object({ ok: z.literal(true), continueUrl: z.string().url().nullable() }), { method: "POST" });
+    localStorage.removeItem("bc-contracts-active-entity");
+    window.location.assign(continueUrl ?? "/");
+  },
   logoutRecipient: () =>
     request("/public/recipient/logout", z.object({ ok: z.literal(true) }), {
       method: "POST",

@@ -177,6 +177,7 @@ function AdminApp() {
   const [addingContract, setAddingContract] = useState(false);
   const [creatingEntity, setCreatingEntity] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
   const [setupSkipped, setSetupSkipped] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string>();
@@ -390,6 +391,23 @@ function AdminApp() {
           <span>{user?.email}</span>
         </div>
       </div>
+      {user && (
+        <button
+          className="nav-button sign-out"
+          disabled={signingOut}
+          onClick={() => {
+            setSigningOut(true);
+            void api.signOut().catch((cause) => {
+              setSigningOut(false);
+              setMenuOpen(false);
+              setError(cause instanceof Error ? cause.message : "Could not sign you out. Try again.");
+            });
+          }}
+        >
+          <LogOut />
+          <span>{signingOut ? "Signing out…" : "Sign out"}</span>
+        </button>
+      )}
     </div>
   );
   // Most accounts belong to one company, so there is nothing to choose between.

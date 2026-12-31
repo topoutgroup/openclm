@@ -32,7 +32,7 @@ ARTIFACT_STORAGE_PATH=/var/lib/bytecrunch/artifacts
 
 The artifact path may be a Kubernetes persistent volume, a managed container volume, or a mounted network filesystem. Confirm that its platform-level backup, encryption, retention, replication, and residency settings match the intended test. A successful application readiness check verifies the mount is readable and writable; it does not replace a restore drill.
 
-The web and API origins may differ. Configure the OIDC client with the exact API callback URI, the web origin, and the expected logout/redirect URIs. `WEBAUTHN_RP_ID` is the web registrable host and `WEBAUTHN_ORIGIN` is its exact HTTPS origin. Set `TRUST_PROXY=true` only when the edge proxy removes client-supplied forwarding headers and writes trusted values itself.
+The web and API origins may differ. Configure the OIDC client with the exact API callback URI, the web origin, and the web origin with a trailing slash (`https://contracts.example.com/`) as the allowed post-logout redirect URI. Signing out ends the provider's session through its `end_session_endpoint` and returns there; without one, only the workspace session ends. `WEBAUTHN_RP_ID` is the web registrable host and `WEBAUTHN_ORIGIN` is its exact HTTPS origin. Set `TRUST_PROXY=true` only when the edge proxy removes client-supplied forwarding headers and writes trusted values itself.
 
 ## Deployment checks
 

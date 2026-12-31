@@ -23,7 +23,7 @@
       "redirectUris": ["${API_URL}/auth/callback", "${API_URL}/auth/entity-callback"],
       "webOrigins": ["${WEB_URL}"],
       "protocol": "openid-connect",
-      "attributes": { "pkce.code.challenge.method": "S256" },
+      "attributes": { "pkce.code.challenge.method": "S256", "post.logout.redirect.uris": "${WEB_URL}/" },
       "protocolMappers": [
         { "name": "contracts audience", "protocol": "openid-connect", "protocolMapper": "oidc-audience-mapper", "config": { "included.client.audience": "bytecrunch-contracts", "id.token.claim": "true", "access.token.claim": "true" } },
         { "name": "tenant", "protocol": "openid-connect", "protocolMapper": "oidc-hardcoded-claim-mapper", "config": { "claim.name": "tenant_id", "claim.value": "bytecrunch", "jsonType.label": "String", "id.token.claim": "true", "access.token.claim": "true" } }
