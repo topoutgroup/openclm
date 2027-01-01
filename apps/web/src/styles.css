@@ -61,6 +61,7 @@ button { color: inherit; }
 .metric-icon svg { width: 20px; }
 .metric strong { grid-column: 1 / -1; margin-top: var(--space-5); color: var(--text-1); font: 300 2.7rem/1 var(--font-mono); }
 .metric span { grid-column: 1 / -1; color: var(--text-3); margin-top: var(--space-2); font-size: var(--fs-sm); }
+.metric small { display: block; margin-top: 2px; color: var(--text-3); font-size: 11px; }
 .section-block { margin-top: var(--space-16); }
 .section-title { display: flex; justify-content: space-between; margin-bottom: var(--space-6); }
 .section-title h2 { font-size: var(--fs-h3); margin-top: var(--space-2); }

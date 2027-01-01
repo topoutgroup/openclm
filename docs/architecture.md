@@ -72,7 +72,7 @@ Accepting a suggestion writes it into the .docx with the formatting around it, r
 
 ## Contracts signed elsewhere
 
-A contract signed on another platform is an `ExternalContract`, not an agreement. It has its own tables and routes (`/v1/external-contracts`), so it can never satisfy an `agreement_executed` condition, receive the platform seal or a certificate, or appear in public verification. The app checks only that an uploaded file is a PDF of at most 15 MB. The PDF uses the same artifact storage as executed agreements. Reading needs `agreements.read`, adding and editing need `agreements.write`, and deleting needs `entity.manage`.
+A contract signed on another platform is an `ExternalContract`, not an agreement. It has its own tables and routes (`/v1/external-contracts`), so it can never satisfy an `agreement_executed` condition, receive the platform seal or a certificate, or appear in public verification. The dashboard counts it under Executed and says how many of those were signed elsewhere. The app checks only that an uploaded file is a PDF of at most 15 MB. The PDF uses the same artifact storage as executed agreements. Reading needs `agreements.read`, adding and editing need `agreements.write`, and deleting needs `entity.manage`.
 
 Expiry and renewal dates (`keyDates` on agreements) are private to the sender, are not part of the content hash.
 
