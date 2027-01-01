@@ -321,9 +321,9 @@ function AdminApp() {
       signing: agreements.filter((item) =>
         ["out_for_signature", "partially_signed"].includes(item.status),
       ).length,
-      executed: agreements.filter((item) => item.status === "executed").length,
+      executed: agreements.filter((item) => item.status === "executed").length + externalContracts.length,
     }),
-    [agreements],
+    [agreements, externalContracts],
   );
   const activeMembership = user?.entities.find(
     (item) => item.entityId === user.activeEntityId,
@@ -1439,6 +1439,7 @@ function Dashboard({
         <Metric
           label="Executed"
           value={counts.executed ?? 0}
+          {...(externalContracts.length ? { note: `${externalContracts.length} signed elsewhere` } : {})}
           icon={<FileCheck2 />}
         />
       </section>
@@ -1478,8 +1479,8 @@ function Dashboard({
             <h2>Latest agreements</h2>
           </div>
         </div>
-        {agreements.length ? (
-          <AgreementTable agreements={agreements.slice(0, 6)} onOpen={onOpen} />
+        {agreements.length || externalContracts.length ? (
+          <AgreementTable agreements={agreements} externalContracts={externalContracts} limit={6} onOpen={onOpen} onOpenContract={onOpenContract} />
         ) : (
           <EmptyState onCreate={onCreate} />
         )}
@@ -1491,17 +1492,19 @@ function Dashboard({
 function Metric({
   label,
   value,
+  note,
   icon,
 }: {
   label: string;
   value: number;
+  note?: string;
   icon: React.ReactNode;
 }) {
   return (
     <article className="metric">
       <div className="metric-icon">{icon}</div>
       <strong>{String(value).padStart(2, "0")}</strong>
-      <span>{label}</span>
+      <span>{label}{note && <small>{note}</small>}</span>
     </article>
   );
 }
@@ -2070,21 +2073,24 @@ function TemplateEditorModal({
 function AgreementTable({
   agreements,
   externalContracts = [],
+  limit,
   onOpen,
   onOpenContract,
   selection,
 }: {
   agreements: Agreement[];
   externalContracts?: ExternalContract[];
+  limit?: number;
   onOpen: (agreement: Agreement) => void;
   onOpenContract?: (contract: ExternalContract) => void;
   selection?: { selected: ReadonlySet<string>; onChange: (selected: ReadonlySet<string>) => void };
 }) {
-  const rows = [
+  const allRows = [
     ...agreements.map((agreement) => ({ updatedAt: agreement.updatedAt, agreement, contract: undefined })),
     ...externalContracts.map((contract) => ({ updatedAt: contract.updatedAt, agreement: undefined, contract })),
   ];
-  if (externalContracts.length) rows.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  if (externalContracts.length) allRows.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const rows = allRows.slice(0, limit);
   const keys = rows.map(({ agreement, contract }) => contract ? contractKey({ kind: "external", id: contract.id }) : contractKey({ kind: "agreement", id: agreement.id }));
   const chosen = selection ? keys.filter((key) => selection.selected.has(key)).length : 0;
   const selectCell = (key: string, title: string) => selection && (
